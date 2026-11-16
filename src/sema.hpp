@@ -74,7 +74,19 @@ struct TemplateValue {
     bool is_type = true;
     Type type;
     int64_t value = 0;
+    bool is_pack = false;               // Parameterpack: `elems` enthält die Werte
+    std::vector<TemplateValue> elems;
 };
+
+/// Packs am Ende einer Argumentliste auflösen: `<int, Pack{double, char}>` → `<int, double, char>`.
+inline std::vector<TemplateValue> flatten(const std::vector<TemplateValue>& vals) {
+    std::vector<TemplateValue> out;
+    for (const auto& v : vals) {
+        if (v.is_pack) out.insert(out.end(), v.elems.begin(), v.elems.end());
+        else out.push_back(v);
+    }
+    return out;
+}
 
 struct PartialSpec {
     const ast::ClassDecl* decl = nullptr;                     // mit `spec_args` als Muster
@@ -152,6 +164,9 @@ struct Func {
     std::optional<Implicit> implicit;
     bool builtin = false, variadic = false;
     bool from_template = false;  // Instanz eines Funktionstemplates
+    bool from_variadic = false;  // ... eines variadischen Funktionstemplates
+    bool auto_ret = false;       // Rückgabetyp `auto`: wird aus dem ersten `return` abgeleitet
+    bool ret_deducing = false;
     bool lazy = false;           // nur übersetzen, wenn benutzt (Template-Instanzen)
     bool used = false;
     std::string context;         // Zusatz für Fehlermeldungen, z. B. "bei der Instanziierung von ..."
@@ -188,6 +203,8 @@ struct Local {
 
 /// Kontext der gerade geprüften Funktion.
 struct Ctx {
+    std::optional<size_t> fid;  // geprüfte Funktion
+    bool auto_ret = false;      // Rückgabetyp wird beim ersten `return` festgelegt
     std::optional<ClassId> cls;
     bool has_this = false;
     bool this_const = false;
@@ -232,6 +249,8 @@ private:
                     std::map<std::string, TemplateValue>& b, Span span);
     bool match_spec_arg(const ast::TemplateArg& pat, const TemplateValue& v, const std::set<std::string>& names,
                         std::map<std::string, TemplateValue>& b, Span span);
+    bool match_spec_list(const std::vector<ast::TemplateArg>& pats, const std::vector<TemplateValue>& vals,
+                         const std::set<std::string>& names, std::map<std::string, TemplateValue>& b, Span span);
     bool more_specialized(const PartialSpec& a, const PartialSpec& b);
     std::vector<TemplateValue> template_values(const std::vector<ast::TemplateParam>& params,
                                                const std::vector<ast::TemplateArg>& args, Span span,
@@ -340,6 +359,8 @@ private:
     void var_decl(const ast::VarDecl& d, std::vector<TStmt>& out);
     void ref_decl(const ast::VarDecl& d, const Type& t, bool c, std::vector<TStmt>& out);
     TFunction check_function(FnId fid);
+    std::map<FnId, TFunction> prechecked_;  // für `auto`-Rückgabe vorab geprüfte Funktionen
+    void ensure_return_type(FnId f, Span span);
     TExprP this_part(const std::string& path, const Type& ty) const;
     std::vector<TStmt> ctor_prologue(ClassId c, const std::vector<ast::MemInit>& inits, Span span);
     TExprP other_part(ClassId c, const std::string& path, const Type& ty) const;

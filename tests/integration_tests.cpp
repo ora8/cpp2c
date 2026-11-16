@@ -406,6 +406,55 @@ TEST(konstanten_zur_uebersetzungszeit) {
              std::string("16 7 1024\n"));
 }
 
+TEST(variadisch_ueberladung_ordnung_und_objekte) {
+    wie_gpp("variadisch2", R"(#include <iostream>
+using namespace std;
+
+struct Spur {
+    int v;
+    Spur(int x) : v(x) { cout << "+" << v << " "; }
+    Spur(const Spur& o) : v(o.v) { cout << "c" << v << " "; }
+    ~Spur() { cout << "-" << v << " "; }
+};
+ostream& operator<<(ostream& os, const Spur& s) { return os << "S" << s.v; }
+
+template <class T> void f(T x) { cout << "eins "; }
+template <class T, class... R> void f(T x, R... r) { cout << "viele(" << sizeof...(R) << ") "; }
+
+template <class... Ts> struct Liste {};
+template <class... Ts> int laenge(const Liste<Ts...>& l) { return sizeof...(Ts); }
+
+template <class... Ts> struct Art { static const char* name() { return "allgemein"; } };
+template <class T, class... R> struct Art<T, R...> { static const char* name() { return "<T, R...>"; } };
+template <class... R> struct Art<int, R...> { static const char* name() { return "<int, R...>"; } };
+template <> struct Art<> { static const char* name() { return "<>"; } };
+
+template <class... Ts> void zeige_alle(const Ts&... xs) { ((cout << xs << " "), ...); cout << "| "; }
+template <class... Ts> bool irgendeins(Ts... xs) { return (xs || ...); }
+template <class... Ts> int produkt(Ts... xs) { return (1 * ... * xs); }
+
+void tu(int x) { cout << "tu" << x << " "; }
+template <class... Ts> void fuer_alle(Ts... xs) { (tu(xs), ...); }
+
+template <class T, class... Ts> T erstes(T x, Ts... rest) { return x; }
+
+int main() {
+    f(1); f(1, 2); f(1, 'a', 2.5); cout << endl;
+    cout << laenge(Liste<int, char, double>()) << " " << laenge(Liste<>()) << endl;
+    cout << Art<double, int>::name() << " " << Art<int, double>::name() << " " << Art<int>::name() << " " << Art<>::name() << endl;
+    {
+        Spur a(1), b(2);
+        zeige_alle(a, b, 3);
+        cout << endl;
+    }
+    cout << endl;
+    cout << irgendeins() << irgendeins(false, true) << " " << produkt() << " " << produkt(2, 3, 4) << endl;
+    fuer_alle(1, 2, 3); cout << endl;
+    cout << erstes<int, double, char>(7, 1.5, 'c') << " " << erstes(Spur(9)) << endl;
+}
+)");
+}
+
 // ----- Präprozessor ---------------------------------------------------------------
 
 TEST(praeprozessor_include_pfade) {

@@ -136,6 +136,21 @@ TEST(spezialisierungen) {
              " int main() { S<int> s; s.f(); }"));
 }
 
+TEST(variadisch) {
+    erwarte("void g(int x) {} template <class... Ts> void f(Ts... a) { g(a); } int main() { f(1); }",
+            "Parameterpack `a` muss mit `...` expandiert werden (bei der Instanziierung von `f<int>`)");
+    erwarte("template <class T> void f(T x) { f(x...); } int main() { f(1); }", "ohne Parameterpack");
+    erwarte("template <class... Ts> int f(Ts... a) { return (a + ...); } int main() { return f(); }",
+            "leerer Fold-Ausdruck mit `+`");
+    erwarte("template <class... Ts, class T> void f(T x) {} int main() {}", "muss der letzte Template-Parameter sein");
+    erwarte("template <class T> int f(T x) { return sizeof...(x); } int main() { return f(1); }",
+            "`sizeof...(x)` braucht ein Parameterpack");
+    erwarte("int main() { int x = 1; return (x + ...); }", "Fold-Ausdrücke sind nur in Templates");
+    erwarte("auto f() { return f(); } int main() { return f(); }", "Rückgabetyp von `f` ist noch nicht bekannt");
+    erwarte("template <class... Ts> struct T; int main() { T<int> t; }", "nur deklariert, aber nicht definiert");
+    CHECK(ok("auto f(int x) { return x * 2.5; } int main() { double d = f(2); return d > 4 ? 0 : 1; }"));
+}
+
 TEST(praeprozessor) {
     erwarte("#define F(a, b) a + b\nint main() { return F(1); }", "Makro `F` erwartet 2 Argument(e), bekommen 1");
     erwarte("#error Das ist ein Test\n", "#error Das ist ein Test");

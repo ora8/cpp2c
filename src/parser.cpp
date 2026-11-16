@@ -245,6 +245,7 @@ private:
                 a.value = std::shared_ptr<const Expr>(cond().release());
                 --no_gt_;
             }
+            a.pack_expand = eat(P::Ellipsis);
             out.push_back(std::move(a));
             if (close_angle()) return out;
             expect(P::Comma);
@@ -262,7 +263,7 @@ private:
             TemplateParam p;
             p.span = span();
             if (eat_kw(Kw::Typename) || eat_kw(Kw::Class)) {
-                if (at(P::Ellipsis)) error("variadische Templates werden nicht unterstützt");
+                p.is_pack = eat(P::Ellipsis);
                 p.is_type = true;
                 p.name = ident();
                 tparams_.back()[p.name] = true;
@@ -278,6 +279,7 @@ private:
                 }
                 p.is_type = false;
                 p.value_type = bt;
+                p.is_pack = eat(P::Ellipsis);
                 p.name = ident();
                 tparams_.back()[p.name] = false;
                 if (eat(P::Assign)) {
@@ -291,6 +293,8 @@ private:
             }
             for (const auto& q : params)
                 if (q.name == p.name) fail("Template-Parameter `" + p.name + "` ist doppelt", p.span);
+            if (!params.empty() && params.back().is_pack) fail("ein Parameterpack muss der letzte Template-Parameter sein", p.span);
+            if (p.is_pack && p.def) fail("ein Parameterpack kann keinen Standardwert haben", p.span);
             params.push_back(std::move(p));
             if (close_angle()) break;
             expect(P::Comma);
@@ -306,7 +310,7 @@ private:
                          it.cls.name + "<int>`",
                      sp);
             }
-            if (it.cls.forward) fail("Vorwärtsdeklarationen von Klassentemplates werden nicht unterstützt", sp);
+            if (it.cls.forward && it.cls.has_spec_args) fail("Vorwärtsdeklarationen von Spezialisierungen werden nicht unterstützt", sp);
         } else {
             if (peek().is_kw(Kw::Template)) error("verschachtelte Templates werden nicht unterstützt");
             it = top_decl(true);
@@ -646,6 +650,7 @@ private:
             p.span = span();
             auto [base, k0] = base_type(false);
             auto [ty, k] = declarator_type(base, k0);
+            p.is_pack = eat(P::Ellipsis);
             if (peek().is_ident()) p.name = bump().text;
             AType full = array_suffix(ty);
             if (full.kind == AType::Array) ty = AType::wrap(AType::Ptr, *full.inner, k);
@@ -920,11 +925,20 @@ private:
         return i;
     }
 
+    /// Listenelement, ggf. als Pack-Expansion `muster...`.
+    ExprP list_item() {
+        ExprP e = assign();
+        if (!at(P::Ellipsis)) return e;
+        ExprP x = mk(EK::PackExpand, bump().span);
+        x->a = std::move(e);
+        return x;
+    }
+
     std::vector<ExprP> brace_list() {
         expect(P::LBrace);
         std::vector<ExprP> items;
         while (!at(P::RBrace)) {
-            items.push_back(assign());
+            items.push_back(list_item());
             if (!eat(P::Comma)) break;
         }
         expect(P::RBrace);
@@ -935,7 +949,7 @@ private:
     std::vector<ExprP> call_args() {
         std::vector<ExprP> args;
         while (!at(P::RParen)) {
-            args.push_back(assign());
+            args.push_back(list_item());
             if (!eat(P::Comma)) break;
         }
         expect(P::RParen);
@@ -1111,8 +1125,79 @@ private:
         return e;
     }
 
-    ExprP binary(int min_prec) {
-        ExprP lhs = unary();
+    ExprP binary(int min_prec) { return binary_rest(unary(), min_prec); }
+
+    /// Weiter wie `expr()`, wenn der erste Operand schon gelesen ist.
+    ExprP expr_from(ExprP first) {
+        ExprP c = binary_rest(std::move(first), 0);
+        if (at(P::Question)) {
+            ExprP e = mk(EK::Cond, bump().span);
+            e->a = std::move(c);
+            e->b = assign();
+            expect(P::Colon);
+            e->c = assign();
+            c = std::move(e);
+        }
+        bool has_op = false;
+        BinOp op = BinOp::Add;
+        if (!assign_op_of(peek(), has_op, op)) return c;
+        ExprP e = mk(EK::Assign, bump().span);
+        e->has_bop = has_op;
+        e->bop = op;
+        e->a = std::move(c);
+        e->b = assign();
+        return e;
+    }
+
+    /// Operator eines Fold-Ausdrucks (binärer Operator oder Komma).
+    bool fold_op(const Token& t, BinOp& op, bool& comma) const {
+        int prec;
+        comma = t.is_p(P::Comma);
+        return comma || binop_of(t, op, prec);
+    }
+
+    /// Nach `(`: Fold-Ausdruck oder geklammerter Ausdruck.
+    ExprP paren_or_fold(Span sp) {
+        BinOp op = BinOp::Add;
+        bool comma = false;
+        auto fold = [&](int kind) {
+            ExprP f = mk(EK::Fold, sp);
+            f->ival = static_cast<uint64_t>(kind);
+            f->bop = op;
+            f->flag = comma;
+            return f;
+        };
+        if (eat(P::Ellipsis)) {  // (... op E)
+            if (!fold_op(peek(), op, comma)) error("Operator eines Fold-Ausdrucks erwartet");
+            bump();
+            ExprP f = fold(1);
+            f->a = unary();
+            return f;
+        }
+        ExprP first = unary();
+        if (fold_op(peek(), op, comma) && peek(1).is_p(P::Ellipsis)) {
+            bump();
+            bump();
+            if (at(P::RParen)) {  // (E op ...)
+                ExprP f = fold(0);
+                f->a = std::move(first);
+                return f;
+            }
+            BinOp op2 = BinOp::Add;
+            bool comma2 = false;
+            if (!fold_op(peek(), op2, comma2) || op2 != op || comma2 != comma) {
+                error("in `(a op ... op b)` müssen beide Operatoren gleich sein");
+            }
+            bump();
+            ExprP f = fold(2);  // (A op ... op B)
+            f->a = std::move(first);
+            f->b = unary();
+            return f;
+        }
+        return expr_from(std::move(first));
+    }
+
+    ExprP binary_rest(ExprP lhs, int min_prec) {
         BinOp op;
         int prec;
         while (binop_of(peek(), op, prec) && prec >= min_prec &&
@@ -1277,8 +1362,19 @@ private:
         if (eat(P::LParen)) {
             int saved = no_gt_;
             no_gt_ = 0;
-            ExprP e = expr();
+            if (at(P::Comma)) error("Ausdruck erwartet");
+            ExprP e = paren_or_fold(sp);
+            if (at(P::Comma)) error("der Komma-Operator wird nicht unterstützt");
             no_gt_ = saved;
+            expect(P::RParen);
+            return e;
+        }
+        if (peek().is_ident("sizeof") && peek(1).is_p(P::Ellipsis)) {
+            bump();
+            bump();
+            expect(P::LParen);
+            ExprP e = mk(EK::SizeofPack, sp);
+            e->s1 = ident();
             expect(P::RParen);
             return e;
         }
@@ -1393,7 +1489,8 @@ Program parse(const std::vector<Token>& raw) {
             ++i;
             continue;
         }
-        if (t.is_ident() && is_unsupported_keyword(t.text)) {
+        bool sizeof_pack = t.is_ident("sizeof") && i + 1 < raw.size() && raw[i + 1].is_p(P::Ellipsis);
+        if (t.is_ident() && is_unsupported_keyword(t.text) && !sizeof_pack) {
             fail("`" + t.text + "` wird von dieser C++-Teilmenge nicht unterstützt", t.span);
         }
         if (t.is_p(P::Hash) || t.is_p(P::HashHash)) fail("`#` ausserhalb einer Präprozessor-Direktive", t.span);

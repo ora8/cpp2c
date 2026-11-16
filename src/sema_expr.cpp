@@ -200,7 +200,7 @@ std::optional<int> Sema::rank(const TExprP& e, const Type& to) const {
                 return is_derived(et.cls, t.cls) ? std::optional<int>(2) : std::nullopt;
             }
             if (t == et && e->lvalue && const_ok) return 0;
-            if (c && t.is_arith() && et.is_arith()) return rank(e, t);
+            if (c && t.is_scalar() && (et.is_scalar() || et.is(TypeKind::Array))) return rank(e, t);  // temporärer Wert
             return std::nullopt;
         }
         case TypeKind::Class:
@@ -363,13 +363,22 @@ FnId Sema::pick(const std::vector<Scored>& cands, const std::string& what, const
                                   [&](const Scored& o) { return o.f == b->f || o.ranks != b->ranks; });
         if (unique) return b->f;
     }
-    // Gleich gut: eine gewöhnliche Funktion hat Vorrang vor einer Template-Instanz.
+    // Gleich gut: eine gewöhnliche Funktion hat Vorrang vor einer Template-Instanz,
+    // ein Template mit festen Parametern vor einem variadischen (ist spezieller).
     if (!best.empty()) {
-        std::vector<FnId> plain;
-        for (const auto& c : cands)
-            if (c.ranks == best[0]->ranks && !funcs_[c.f].from_template) plain.push_back(c.f);
         bool all_equal = std::all_of(best.begin(), best.end(), [&](const Scored* x) { return x->ranks == best[0]->ranks; });
-        if (all_equal && plain.size() == 1) return plain[0];
+        if (all_equal) {
+            for (int level = 0; level < 2; ++level) {
+                std::vector<FnId> pick_set;
+                for (const auto& c : cands) {
+                    if (c.ranks != best[0]->ranks) continue;
+                    const Func& f = funcs_[c.f];
+                    if (level == 0 ? !f.from_template : (f.from_template && !f.from_variadic)) pick_set.push_back(c.f);
+                }
+                if (pick_set.size() == 1) return pick_set[0];
+                if (!pick_set.empty()) break;
+            }
+        }
     }
     fail("Aufruf von `" + what + "` ist mehrdeutig", span);
 }
@@ -412,6 +421,7 @@ std::vector<TArg> Sema::build_args(FnId f, const std::vector<TExprP>& args, Span
 
 TExprP Sema::make_call(FnId f, TExprP obj, const std::vector<TExprP>& args, bool qualified, Span span) {
     funcs_[f].used = true;
+    ensure_return_type(f, span);
     const Func func = funcs_[f];
     bool dispatch = func.is_virtual && !qualified && !func.is_static;
     if (!func.is_defined() && !dispatch) fail("`" + func.name + "` ist deklariert, aber nicht definiert", span);
@@ -711,6 +721,19 @@ TExprP Sema::expr(const ast::Expr& e) {
             x->b = iv;
             return x;
         }
+        case EK::Comma: {
+            TExprP av = expr(*e.a);
+            TExprP bv = expr(*e.b);
+            auto c = mk(TKind::Comma, bv->ty);
+            c->a = av;
+            c->b = bv;
+            c->lvalue = bv->lvalue;
+            c->konst = bv->konst;
+            return c;
+        }
+        case EK::PackExpand: fail("`...` (Pack-Expansion) ist nur in Templates erlaubt", span);
+        case EK::Fold: fail("Fold-Ausdrücke sind nur in Templates mit Parameterpacks erlaubt", span);
+        case EK::SizeofPack: fail("`sizeof...(" + e.s1 + ")` braucht ein Parameterpack", span);
         case EK::Unary: return unary(e.uop, *e.a, span);
         case EK::Binary: return binary(e.bop, *e.a, *e.b, span);
         case EK::Assign: return assign(e);

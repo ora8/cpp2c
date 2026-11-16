@@ -53,6 +53,7 @@ struct Expr;
 /// Template-Argument: Typ oder konstanter Ausdruck.
 struct TemplateArg {
     bool is_type = true;
+    bool pack_expand = false;  // `Ts...` bzw. `Muster...`
     AType type;
     std::shared_ptr<const Expr> value;
 };
@@ -82,6 +83,7 @@ inline AType AType::wrap(Kind k, AType inner, bool konst) {
 struct TemplateParam {
     std::string name;
     bool is_type = true;
+    bool is_pack = false;             // `typename... Ts`, `int... Ns`
     AType value_type;                 // bei Wertparametern, z. B. `int`
     std::optional<TemplateArg> def;   // Standardwert
     Span span;
@@ -122,6 +124,11 @@ enum class EK {
     Cast,       // (type) a
     New,        // new type, flag = mit Argumenten (args)
     Delete,     // delete a
+    PackExpand, // Muster `a...` in einer Liste (Argumente, Initialisierer)
+    Fold,       // Fold-Ausdruck; ival: 0 = (a op ...), 1 = (... op a), 2 = (a op ... op b);
+                // bop bzw. flag = Komma-Operator
+    SizeofPack, // sizeof...(s1)
+    Comma,      // a, b (nur aus Fold-Ausdrücken)
 };
 
 struct Expr {
@@ -195,6 +202,7 @@ struct FnName {
 
 struct ParamDecl {
     std::optional<std::string> name;
+    bool is_pack = false;  // `Ts... args`
     AType ty;
     bool konst = false;
     ExprP def;

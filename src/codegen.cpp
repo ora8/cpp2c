@@ -827,6 +827,24 @@ private:
                 return t;
             }
             case TKind::Delete: return delete_expr(e);
+            case TKind::Comma: {
+                // linker Teil als eigene Anweisung (C wertet `a, b` ebenso der Reihe nach aus)
+                std::string a = expr(e->a);
+                bool effect = e->a->kind == TKind::Call || e->a->kind == TKind::VCall || e->a->kind == TKind::Assign ||
+                              e->a->kind == TKind::Postfix || e->a->kind == TKind::Comma ||
+                              e->a->kind == TKind::Logical || e->a->kind == TKind::Cond ||
+                              (e->a->kind == TKind::Unary && (e->a->s == "++" || e->a->s == "--")) ||
+                              (e->a->kind == TKind::ClassAssign && p_.classes[e->a->cls].assign);
+                if (effect && !a.empty()) {
+                    if (e->a->ty.is_void() || e->a->kind == TKind::Call || e->a->kind == TKind::VCall ||
+                        e->a->kind == TKind::Assign) {
+                        line(strip_parens(a) + ";");
+                    } else {
+                        line("(void)" + a + ";");
+                    }
+                }
+                return expr(e->b);
+            }
             case TKind::Print: return print(e);
             case TKind::ClassAssign: {
                 std::string d = class_lvalue(e->a);

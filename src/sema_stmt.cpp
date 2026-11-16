@@ -147,6 +147,18 @@ void Sema::stmt(const ast::Stmt& s, std::vector<TStmt>& out) {
 }
 
 void Sema::return_stmt(const ast::Stmt& s, std::vector<TStmt>& out) {
+    if (cx_.auto_ret && s.e) {
+        // `auto`: das erste `return` legt den Typ fest (Wert ohne Referenz, Array → Zeiger)
+        TExprP probe = expr(*s.e);
+        Type t = probe->ty;
+        if (t.is(TypeKind::Array)) t = Type::ptr(t.elem(), probe->konst);
+        if (t.is(TypeKind::NullPtr) || t.is(TypeKind::Ostream)) fail("Rückgabetyp kann nicht abgeleitet werden", s.span);
+        cx_.ret = t;
+        cx_.auto_ret = false;
+    } else if (cx_.auto_ret) {
+        cx_.ret = Type::void_();
+        cx_.auto_ret = false;
+    }
     const Type ret = cx_.ret;
     TStmt r = stmt_of(TSK::Return);
     if (!s.e) {
@@ -300,6 +312,8 @@ TFunction Sema::check_function(FnId fid) {
     const Func f = funcs_[fid];
     bool has_this = f.cls && !f.is_static;
     cx_ = Ctx{};
+    cx_.fid = fid;
+    cx_.auto_ret = f.auto_ret;
     cx_.cls = f.cls;
     cx_.has_this = has_this;
     cx_.this_const = f.is_const;
@@ -371,7 +385,39 @@ TFunction Sema::check_function(FnId fid) {
     } else {
         tf.body = block(b.block->stmts);
     }
+    if (f.auto_ret) {
+        // Rückgabetyp steht jetzt fest (ohne `return`: void)
+        Type ret = cx_.ret;
+        Func& g = funcs_[fid];
+        g.ret = ret;
+        g.auto_ret = false;
+        tf.ret = lower_ret(ret);
+        tf.sret = ret.is_class();
+        if (tf.sret) {
+            size_t pos = (f.cls && !f.is_static) ? 1 : 0;
+            tf.params.insert(tf.params.begin() + static_cast<long>(pos), {"_ret", Type::ptr(ret, false)});
+        }
+    }
     return tf;
+}
+
+void Sema::ensure_return_type(FnId f, Span span) {
+    if (!funcs_[f].auto_ret) return;
+    if (funcs_[f].ret_deducing) {
+        fail("Rückgabetyp von `" + funcs_[f].name + "` ist noch nicht bekannt (Aufruf vor dem ersten `return`)", span);
+    }
+    funcs_[f].ret_deducing = true;
+    Ctx saved = cx_;
+    std::string ctx = funcs_[f].context;
+    try {
+        prechecked_[f] = check_function(f);
+    } catch (const CompileError& e) {
+        cx_ = saved;
+        if (ctx.empty() || e.msg().find(ctx) != std::string::npos) throw;
+        throw CompileError(e.msg() + " (" + ctx + ")", e.span());
+    }
+    cx_ = saved;
+    funcs_[f].ret_deducing = false;
 }
 
 TExprP Sema::this_part(const std::string& path, const Type& ty) const {
@@ -389,7 +435,10 @@ std::vector<TStmt> Sema::ctor_prologue(ClassId c, const std::vector<ast::MemInit
     if (cls.base) base_name = short_name(*cls.base);
     for (size_t i = 0; i < inits.size(); ++i) {
         const ast::MemInit& mi = inits[i];
-        if (mi.name == short_name(c)) fail("delegierende Konstruktoren werden nicht unterstützt", mi.span);
+        // `Tupel<Rest...>(r...)` in `Tupel<T, Rest...>`: gleicher Templatename, aber die Basis
+        if (mi.name == short_name(c) && mi.name != base_name) {
+            fail("delegierende Konstruktoren werden nicht unterstützt", mi.span);
+        }
         bool is_field = std::any_of(cls.fields.begin(), cls.fields.end(), [&](const FieldInfo& f) { return f.name == mi.name; });
         if (mi.name != base_name && !is_field) {
             fail("`" + mi.name + "` ist weder Basisklasse noch Feld von `" + cls.name + "`", mi.span);

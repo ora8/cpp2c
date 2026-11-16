@@ -225,6 +225,48 @@ template <> void Kiste<double>::beschreibe() const { ... }                // nur
   Damit funktioniert klassische Template-Metaprogrammierung. Endlose Rekursion wird erkannt.
 - Spezialisierungen müssen wie in C++ vor der ersten Verwendung stehen.
 
+### Variadische Templates
+
+```cpp
+void drucke() { cout << endl; }
+
+template <typename T, typename... Rest>
+void drucke(const T& erstes, const Rest&... rest) {
+    cout << erstes << (sizeof...(rest) > 0 ? ", " : "");
+    drucke(rest...);
+}
+
+template <typename... Ts>
+auto summe(Ts... werte) { return (werte + ... + 0); }          // Fold-Ausdruck
+
+template <typename T, typename... Rest>                         // Tupel durch Rekursion
+struct Tupel<T, Rest...> : public Tupel<Rest...> {
+    T kopf;
+    Tupel(T k, Rest... r) : Tupel<Rest...>(r...), kopf(k) {}
+};
+```
+
+Jede Instanz bekommt die Parameter einzeln: `drucke(1, 2.5, "x")` wird zur C-Funktion
+`drucke_i_P2_d_cp(int *erstes, double *rest__0, char **rest__1)`.
+
+- Typ- und Wert-Packs (`typename... Ts`, `int... Ns`) für Funktions- und Klassentemplates,
+  Funktionsparameter-Packs (`Ts... args`, `const Ts&... args`)
+- Pack-Expansion mit beliebigem Muster in Argumentlisten, Initialisierungslisten,
+  Template-Argumenten, Basisklassen und Initialisierungslisten von Konstruktoren:
+  `f(args...)`, `f(g(args)...)`, `int a[] = {args...};`, `Tupel<Rest...>`
+- `sizeof...(Ts)` bzw. `sizeof...(args)`, auch als Konstante (`static const int n = sizeof...(Ts);`)
+- Fold-Ausdrücke aller vier Formen: `(args + ...)`, `(... && args)`, `(args + ... + 0)`,
+  `(std::cout << ... << args)`, auch mit Komma: `((std::cout << args << " "), ...)`.
+  Leere Folds mit `&&`, `||` und `,` ergeben `true`, `false` bzw. nichts.
+- Deduktion der Packs aus den Aufrufargumenten und durch Template-IDs hindurch
+  (`int laenge(const Liste<Ts...>&)`), explizite Pack-Argumente `f<int, double, char>(…)`
+- partielle Spezialisierung mit Packs (`Tupel<T, Rest...>`, `Art<int, R...>`) samt
+  partieller Ordnung, `Tupel<>` als explizite Spezialisierung, Vorwärtsdeklaration
+  `template <typename... Ts> struct Tupel;`
+- Bei gleich guter Übereinstimmung hat ein Template ohne Pack Vorrang vor einem variadischen.
+- Rückgabetyp `auto` (C++14): Er wird aus der ersten `return`-Anweisung abgeleitet, auch bei
+  gewöhnlichen Funktionen.
+
 ## Was cpp2c von Klassen versteht
 
 **Grundlagen**
@@ -312,7 +354,8 @@ Argumenten und Rückgabewerten sowie deklarierte, aber nie definierte Funktionen
 
 Nicht unterstützt: die Standardbibliothek (`std::string`, `std::vector`, …),
 Methoden partieller Spezialisierungen ausserhalb der Klasse, Vorwärtsdeklarationen von
-Spezialisierungen, variadische Templates, Member-Templates,
+Spezialisierungen, mehrere Packs in einem Funktionstemplate, der allgemeine Komma-Operator
+(nur in Fold-Ausdrücken), Member-Templates,
 abhängige Namen (`typename T::x`), Mehrfach- und virtuelle Vererbung, `namespace` (ausser
 `std`), `enum`, `switch`, Ausnahmen, Lambdas, Move-Semantik (`T&&`), `operator()`,
 `++`/`--` als überladene Operatoren, Konvertierungsoperatoren, `new T[n]`, globale Objekte
@@ -334,7 +377,7 @@ Seiteneffekten kann die Ausgabe darum abweichen.
 | `src/sema.cpp`            | Klassen, Vererbung, vtable-Aufbau, implizite Elemente, Name-Mangling |
 | `src/sema_expr.cpp`       | Namensauflösung, Konvertierungen, Überladungsauflösung, Operatoren   |
 | `src/sema_stmt.cpp`       | Anweisungen, Konstruktor-Prolog, Destruktor-Epilog, Referenzen       |
-| `src/sema_template.cpp`   | Instanziierung (Kopieren mit Ersetzen), Deduktion, Spezialisierungen und partielle Ordnung, Konstanten |
+| `src/sema_template.cpp`   | Instanziierung (Kopieren mit Ersetzen, Pack-Expansion, Folds), Deduktion, Spezialisierungen und partielle Ordnung, Konstanten |
 | `src/tir.hpp`             | typisierte Zwischendarstellung (C++-Konzepte bereits aufgelöst)      |
 | `src/codegen.*`           | C-Ausgabe: Strukturen, vtables, Lebensdauer von Objekten             |
 | `src/types.*`             | Typen und arithmetische Konvertierungen (LP64)                       |
@@ -358,6 +401,7 @@ Knoten (TIR).
 | `templates.cpp`    | Funktions-/Klassentemplates, Deduktion, `Feld<T, N>`, `Liste<Paar<…>>`  |
 | `makros.cpp`       | `#include` eigener Header (`include/`), Makros mit `#`/`##`, `#if`      |
 | `spezialisierung.cpp` | explizite und partielle Spezialisierungen, `Fak<N>`/`Fib<N>`, Typeigenschaften |
+| `variadisch.cpp`   | Parameterpacks, rekursives `drucke`, Fold-Ausdrücke, `Tupel<Ts...>`, Wert-Packs |
 
 ## Tests
 
@@ -374,7 +418,8 @@ Eine eigene kleine Testumgebung (`tests/test.hpp`), keine externen Abhängigkeit
   (`-std=c++17 -fno-elide-constructors`) sowie gezielte Semantiktests, z. B. Reihenfolge
   von Konstruktion und Zerstörung, virtuelle Aufrufe im Konstruktor, Slicing, temporäre
   Objekte, Zuweisung, `continue` mit Objekten im Schleifenrumpf, Templates (Vererbung,
-  Deduktion, Objekt-Arrays), Spezialisierungen mit Objekten, Konstanten zur Übersetzungszeit
+  Deduktion, Objekt-Arrays), Spezialisierungen mit Objekten, Konstanten zur Übersetzungszeit,
+  variadische Templates (Überladung, partielle Ordnung, Objekte in Packs)
   und `#include` mit `-I`/`-D`
 
 Einzelne Tests lassen sich über einen Namensteil auswählen, z. B. `./build/integration_tests slicing`.

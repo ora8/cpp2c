@@ -59,6 +59,7 @@ enum class TKind {
     Delete,       // delete a; del = Art, s = Destruktor/Slot, cls/cls2 wie bei VCall
     Print,        // Stream a << ...; print = Art, s = Format/Text, b = Wert
     ClassAssign,  // a = b (implizit erzeugter Operator der Klasse cls)
+    Comma,        // a, b (aus Fold-Ausdrücken)
 };
 
 enum class PrintK { Fmt, Str, Endl };

@@ -205,6 +205,25 @@ TEST(parser_templates) {
     CHECK(stmts[2]->decls[0].init.expr->kind == EK::Binary);  // `1 > 2` ist ein Vergleich
 }
 
+TEST(parser_variadisch) {
+    Program p = parse(R"(
+        template <typename T, typename... Rest> void f(const T& a, const Rest&... r) { g(r...); h(k(r)...); }
+        template <int... Ns> struct S { static const int n = sizeof...(Ns); };
+        template <class... Ts> int s(Ts... x) { return (x + ... + 0) + (... * x) + (x, ...); })");
+    const Item& f = p.items[0];
+    CHECK(f.tparams[1].is_pack && !f.tparams[0].is_pack);
+    CHECK(f.func.params[1].is_pack);
+    const auto& calls = f.func.body->stmts;
+    CHECK(calls[0]->e->args[0]->kind == EK::PackExpand);
+    CHECK(calls[1]->e->args[0]->kind == EK::PackExpand && calls[1]->e->args[0]->a->kind == EK::Call);
+    CHECK(p.items[1].tparams[0].is_pack && !p.items[1].tparams[0].is_type);
+    CHECK(p.items[1].cls.members[0].decl.init.expr->kind == EK::SizeofPack);
+    const Expr& r = *p.items[2].func.body->stmts[0]->e;  // ((x + ... + 0) + (... * x)) + (x, ...)
+    CHECK(r.kind == EK::Binary && r.b->kind == EK::Fold && r.b->flag && r.b->ival == 0);
+    CHECK(r.a->a->kind == EK::Fold && r.a->a->ival == 2);
+    CHECK(r.a->b->kind == EK::Fold && r.a->b->ival == 1);
+}
+
 TEST(parser_fehler) {
     CHECK(throws([] { parse("int main() { int x = 1, 2; }"); }));
     CHECK(throws([] { parse("class A {}; int main() { A a(); }"); }));

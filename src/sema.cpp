@@ -251,7 +251,8 @@ void Sema::declare_item(const ast::Item& item) {
 FnId Sema::declare_free(const ast::FuncDecl& f) {
     std::string name = f.name.display();
     std::vector<Param> params = resolve_params(f.params);
-    Type ret = resolve_type(f.ret, f.span);
+    bool auto_ret = f.ret.kind == ast::AType::Auto;
+    Type ret = auto_ret ? Type::void_() : resolve_type(f.ret, f.span);
     if (ret.is(TypeKind::Array)) fail("Funktionen können keine Arrays zurückgeben", f.span);
     if (f.is_static) fail("`static` bei freien Funktionen wird nicht unterstützt", f.span);
     if (f.name.is_operator) {
@@ -302,6 +303,7 @@ FnId Sema::declare_free(const ast::FuncDecl& f) {
     func.span = f.span;
     func.params = std::move(params);
     func.ret = ret;
+    func.auto_ret = auto_ret;
     if (f.body) func.body = Body{nullptr, f.body.get()};
     FnId id = add_func(std::move(func));
     free_fns_[name].push_back(id);
@@ -406,7 +408,8 @@ void Sema::declare_field(ClassId id, const ast::VarDecl& v, bool is_static, Acce
 FnId Sema::declare_method(ClassId id, const ast::FuncDecl& f, Access access) {
     std::string name = f.name.display();
     std::vector<Param> params = resolve_params(f.params);
-    Type ret = resolve_type(f.ret, f.span);
+    bool auto_ret = f.ret.kind == ast::AType::Auto;
+    Type ret = auto_ret ? Type::void_() : resolve_type(f.ret, f.span);
     if (ret.is(TypeKind::Array)) fail("Methoden können keine Arrays zurückgeben", f.span);
     if (f.is_static && (f.is_virtual || f.is_const)) {
         fail("statische Methoden können nicht `virtual` oder `const` sein", f.span);
@@ -434,6 +437,7 @@ FnId Sema::declare_method(ClassId id, const ast::FuncDecl& f, Access access) {
     func.span = f.span;
     func.params = std::move(params);
     func.ret = ret;
+    func.auto_ret = auto_ret;
     func.is_static = f.is_static;
     func.is_const = f.is_const;
     func.is_virtual = f.is_virtual;
@@ -817,7 +821,9 @@ TProgram Sema::check_all() {
             progress = true;
             std::string ctx = f.context;
             try {
-                prog.functions.push_back(check_function(fid));
+                auto pre = prechecked_.find(fid);
+                if (pre != prechecked_.end()) prog.functions.push_back(pre->second);
+                else prog.functions.push_back(check_function(fid));
             } catch (const CompileError& e) {
                 if (ctx.empty() || e.msg().find(ctx) != std::string::npos) throw;
                 throw CompileError(e.msg() + " (" + ctx + ")", e.span());
