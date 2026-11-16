@@ -246,6 +246,7 @@ enum class MK { Field, Method, Ctor, Dtor, FriendFunction, FriendClass };
 
 struct Member {
     MK kind = MK::Field;
+    std::vector<TemplateParam> tparams;  // Member-Template (Methode oder Konstruktor)
     Access access = Access::Public;
     VarDecl decl;       // Field
     bool is_static = false;
@@ -289,6 +290,7 @@ struct Item {
     bool is_template = false;
     std::vector<TemplateParam> tparams;   // `template <...>`
     std::vector<TemplateArg> class_targs; // OutOfLine/StaticFieldDef eines Klassentemplates: `K<T>::`
+    std::vector<TemplateParam> member_tparams;  // zweiter Kopf: `template <class T> template <class U> ...`
     ClassDecl cls;
     FuncDecl func;
     std::string class_name;

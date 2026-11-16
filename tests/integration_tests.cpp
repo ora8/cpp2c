@@ -455,6 +455,80 @@ int main() {
 )");
 }
 
+TEST(member_templates_vererbung_und_konstruktoren) {
+    wie_gpp("member_templates2", R"(#include <iostream>
+using namespace std;
+
+struct Basis {
+    template <typename T> void zeige(T x) const { cout << "Basis:" << x << " "; }
+    template <typename T> T verdoppelt(T x) const { return hilfe<T>(x) * 2; }
+    template <typename T> T hilfe(T x) const { return x; }
+};
+
+struct Abgeleitet : public Basis {
+    void test() const { zeige(1); this->zeige('c'); cout << verdoppelt(2.5) << " "; }
+};
+
+struct Verdeckt : public Basis {
+    void zeige(int x) const { cout << "Verdeckt:" << x << " "; }   // verdeckt das Basis-Template
+};
+
+class Wert {
+public:
+    template <typename T> Wert(T x);
+    int get() const { return v_; }
+private:
+    int v_;
+};
+template <typename T> Wert::Wert(T x) : v_(static_cast<int>(x) * 10) {}
+
+template <typename T>
+class Huelle {
+public:
+    Huelle(T x) : x_(x) {}
+    template <typename U> Huelle(const Huelle<U>& h);
+    T get() const { return x_; }
+    template <typename U> void setze(U u) { x_ = static_cast<T>(u); }
+private:
+    T x_;
+};
+template <typename T>
+template <typename U>
+Huelle<T>::Huelle(const Huelle<U>& h) : x_(static_cast<T>(h.get()) + 1) {}
+
+struct Spur {
+    int v;
+    Spur(int x) : v(x) { cout << "+" << v << " "; }
+    Spur(const Spur& o) : v(o.v) { cout << "c" << v << " "; }
+    ~Spur() { cout << "-" << v << " "; }
+    template <typename T> Spur(T a, T b) : v(static_cast<int>(a + b)) { cout << "T" << v << " "; }
+};
+
+int main() {
+    Abgeleitet a;
+    a.test();
+    a.zeige(7);
+    cout << endl;
+    Verdeckt v;
+    v.zeige(3);
+    v.zeige(2.5);
+    cout << endl;
+    Wert w1(4), w2(2.7);
+    cout << w1.get() << " " << w2.get() << endl;
+    Huelle<double> hd(1.5);
+    Huelle<int> hi(hd);
+    hi.setze(9.9);
+    cout << hi.get() << " " << Huelle<double>(hi).get() << endl;
+    {
+        Spur s1(1.5, 2.5);
+        Spur s2(3, 4);
+        Spur s3 = s2;
+    }
+    cout << endl;
+}
+)");
+}
+
 // ----- Präprozessor ---------------------------------------------------------------
 
 TEST(praeprozessor_include_pfade) {

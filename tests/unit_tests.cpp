@@ -224,6 +224,30 @@ TEST(parser_variadisch) {
     CHECK(r.a->b->kind == EK::Fold && r.a->b->ival == 1);
 }
 
+TEST(parser_member_templates) {
+    Program p = parse(R"(
+        struct A {
+            template <class T> void f(T x) { g<T>(x); }
+            template <class T> void g(T x) {}
+            template <class U> A(U u);
+        };
+        template <class U> A::A(U u) {}
+        template <class T> struct B { template <class U> B<U> um() const; };
+        template <class T> template <class U> B<U> B<T>::um() const { return B<U>(); }
+        int main() { A a(1); a.f<int>(2); a.template g<char>('c'); bool k = a.x < 3; })");
+    const ClassDecl& a = p.items[0].cls;
+    CHECK_EQ(a.members[0].tparams.size(), 1u);
+    CHECK(a.members[2].kind == MK::Ctor && a.members[2].tparams.size() == 1);
+    // `g<T>(x)` im Rumpf von f, obwohl g erst danach deklariert ist
+    CHECK(a.members[0].func.body->stmts[0]->e->a->has_targs);
+    CHECK(p.items[1].kind == IK::OutOfLine && p.items[1].oo == OOK::Ctor && p.items[1].is_template);
+    CHECK(p.items[3].kind == IK::OutOfLine && p.items[3].member_tparams.size() == 1 && p.items[3].tparams.size() == 1);
+    const auto& m = p.items[4].func.body->stmts;
+    CHECK(m[1]->e->a->kind == EK::Member && m[1]->e->a->has_targs);
+    CHECK(m[2]->e->a->has_targs);
+    CHECK(m[3]->decls[0].init.expr->kind == EK::Binary);  // `a.x < 3` bleibt ein Vergleich
+}
+
 TEST(parser_fehler) {
     CHECK(throws([] { parse("int main() { int x = 1, 2; }"); }));
     CHECK(throws([] { parse("class A {}; int main() { A a(); }"); }));

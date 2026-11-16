@@ -204,6 +204,10 @@ FnId Sema::add_func(Func f) {
 
 void Sema::declare_item(const ast::Item& item) {
     if (item.is_template) return declare_template_item(item);
+    // Member-Template einer Template-Instanz, ausserhalb definiert (Kopie mit eingesetzten Klassenparametern)
+    if (!item.member_tparams.empty()) {
+        return attach_member_template_def(class_ids_.at(item.class_name), item, item.member_tparams);
+    }
     // Methode einer expliziten Spezialisierung, ausserhalb definiert: `void K<int>::f() {...}`
     if ((item.kind == ast::IK::OutOfLine || item.kind == ast::IK::StaticFieldDef) &&
         class_templates_.count(item.class_name)) {
@@ -327,6 +331,19 @@ void Sema::declare_class(const ast::ClassDecl& decl) {
     }
     classes_[id].span = decl.span;
     for (const auto& m : decl.members) {
+        if (!m.tparams.empty()) {
+            MemberTemplate mt;
+            mt.is_ctor = m.kind == ast::MK::Ctor;
+            mt.name = mt.is_ctor ? short_name(id) : m.func.name.display();
+            mt.access = m.access;
+            mt.func = mt.is_ctor ? nullptr : &m.func;
+            mt.ctor = mt.is_ctor ? &m.ctor : nullptr;
+            mt.params = &m.tparams;
+            if (!mt.is_ctor && m.func.is_static && m.func.is_const) fail("statische Methoden können nicht `const` sein", m.span);
+            if (mt.is_ctor) classes_[id].has_user_ctor = true;  // unterdrückt den impliziten Standardkonstruktor
+            classes_[id].member_templates.push_back(std::move(mt));
+            continue;
+        }
         switch (m.kind) {
             case ast::MK::Field: declare_field(id, m.decl, m.is_static, m.access); break;
             case ast::MK::Method: {

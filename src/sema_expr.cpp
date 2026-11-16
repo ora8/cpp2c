@@ -479,7 +479,7 @@ std::optional<FnId> Sema::find_operator(const std::string& sym, const TExprP& l,
     }
     std::vector<Scored> scored;
     if (l->ty.is_class()) {
-        if (auto ms = find_methods(l->ty.cls, name)) {
+        if (auto ms = method_candidates(l->ty.cls, name, member_args, false, {}, span)) {
             for (FnId f : *ms)
                 if (auto s = score(f, &l, member_args)) scored.push_back(Scored{f, *s});
         }
@@ -568,6 +568,7 @@ VarInitP Sema::ctor_init(ClassId c, std::vector<TExprP> args, bool brace, Span s
         return seq;
     }
     std::vector<FnId> ctors = classes_[c].ctors;
+    for (FnId t : ctor_template_candidates(c, args, span)) ctors.push_back(t);
     FnId f = resolve(ctors, nullptr, args, classes_[c].name, span);
     return ctor_call(f, args, span);
 }
@@ -909,17 +910,17 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
             const std::string& n = callee.s1;
             if (lookup_local(n)) fail("`" + n + "` ist keine Funktion", span);
             std::vector<TExprP> args = exprs(args_ast);
-            if (callee.has_targs) {
-                std::vector<FnId> cands = template_candidates(n, true, callee.targs, args, span);
-                FnId f = resolve(cands, nullptr, args, n, span);
-                return make_call(f, nullptr, args, false, span);
-            }
             if (cx_.cls) {
-                if (auto ms = find_methods(*cx_.cls, n)) {
+                if (auto ms = method_candidates(*cx_.cls, n, args, callee.has_targs, callee.targs, span)) {
                     TExprP obj = cx_.has_this ? this_obj() : nullptr;
                     FnId f = resolve(*ms, obj ? &obj : nullptr, args, n, span);
                     return make_call(f, obj, args, false, span);
                 }
+            }
+            if (callee.has_targs) {
+                std::vector<FnId> cands = template_candidates(n, true, callee.targs, args, span);
+                FnId f = resolve(cands, nullptr, args, n, span);
+                return make_call(f, nullptr, args, false, span);
             }
             auto it = free_fns_.find(n);
             if (it == free_fns_.end() && !fn_templates_.count(n)) fail("unbekannte Funktion `" + n + "`", span);
@@ -931,9 +932,9 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
         }
         case EK::Scoped: {
             ClassId cid = scoped_class(callee);
-            auto ms = find_methods(cid, callee.s2);
-            if (!ms) fail("`" + callee.s1 + "` hat keine Methode `" + callee.s2 + "`", span);
             std::vector<TExprP> args = exprs(args_ast);
+            auto ms = method_candidates(cid, callee.s2, args, callee.has_targs, callee.targs, span);
+            if (!ms) fail("`" + callee.s1 + "` hat keine Methode `" + callee.s2 + "`", span);
             TExprP obj = (cx_.has_this && cx_.cls && is_derived(*cx_.cls, cid)) ? this_obj() : nullptr;
             FnId f = resolve(*ms, obj ? &obj : nullptr, args, callee.s2, span);
             return make_call(f, obj, args, true, span);
@@ -941,7 +942,8 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
         case EK::Member: {
             TExprP obj = object_of(*callee.a, callee.flag, span);
             ClassId oc = obj->ty.cls;
-            auto ms = find_methods(oc, callee.s1);
+            std::vector<TExprP> margs = exprs(args_ast);
+            auto ms = method_candidates(oc, callee.s1, margs, callee.has_targs, callee.targs, span);
             if (!ms) {
                 ClassId owner;
                 FieldInfo fi;
@@ -949,9 +951,8 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
                 if (find_field(oc, callee.s1, owner, fi, path)) fail("`" + callee.s1 + "` ist ein Feld, keine Methode", span);
                 fail("`" + classes_[oc].name + "` hat keine Methode `" + callee.s1 + "`", span);
             }
-            std::vector<TExprP> args = exprs(args_ast);
-            FnId f = resolve(*ms, &obj, args, callee.s1, span);
-            return make_call(f, obj, args, false, span);
+            FnId f = resolve(*ms, &obj, margs, callee.s1, span);
+            return make_call(f, obj, margs, false, span);
         }
         default: fail("nur Funktionen und Methoden können aufgerufen werden", span);
     }

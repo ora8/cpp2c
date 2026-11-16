@@ -110,6 +110,21 @@ struct FuncTemplate {
     std::map<std::string, const ast::FuncDecl*> explicit_specs;  // `template <> f<int>(...)`
 };
 
+/// Member-Template einer Klasse (Methode oder Konstruktor).
+struct MemberTemplate {
+    std::string name;  // Methodenname bzw. Klassenname bei Konstruktoren
+    bool is_ctor = false;
+    Access access = Access::Public;
+    const ast::FuncDecl* func = nullptr;   // Deklaration (Methode)
+    const ast::CtorDecl* ctor = nullptr;   // Deklaration (Konstruktor)
+    const std::vector<ast::TemplateParam>* params = nullptr;
+    // Definition ausserhalb der Klasse (eigene Parameternamen)
+    const ast::FuncDecl* def_func = nullptr;
+    const ast::CtorDecl* def_ctor = nullptr;
+    const std::vector<ast::TemplateParam>* def_params = nullptr;
+    std::map<std::string, FnId> instances;
+};
+
 struct Class {
     std::string name;    // für Meldungen, bei Instanzen z. B. `Stapel<int>`
     std::string c_name;  // Name in C, z. B. `Stapel_i`
@@ -127,6 +142,7 @@ struct Class {
     bool has_user_ctor = false;
     bool owns_vptr = false, polymorphic = false, is_abstract = false;
     std::vector<Slot> vtable;
+    std::vector<MemberTemplate> member_templates;
     std::vector<std::string> friends, friend_classes;
     bool trivial_dtor = false, trivial_copy = false, trivial_default = false,
          trivial_assign = false, aggregate = false;
@@ -261,6 +277,17 @@ private:
     void apply_template_member(const ast::Item& item, ClassId inst);
     FnId instantiate_function(const std::string& name, size_t index, const std::vector<TemplateValue>& vals,
                               Span span);
+    std::optional<std::vector<TemplateValue>> deduce_args(const std::vector<ast::ParamDecl>& fparams,
+                                                          const std::vector<ast::TemplateParam>& params, bool has_targs,
+                                                          const std::vector<ast::TemplateArg>& targs,
+                                                          const std::vector<TExprP>& args, Span span);
+    FnId instantiate_member_template(ClassId c, size_t k, const std::vector<TemplateValue>& vals, Span span);
+    void attach_member_template_def(ClassId c, const ast::Item& item, const std::vector<ast::TemplateParam>& params);
+    /// Methoden und Methoden-Instanzen mit diesem Namen (Namensverdeckung wie bei `find_methods`).
+    std::optional<std::vector<FnId>> method_candidates(ClassId cls, const std::string& name,
+                                                       const std::vector<TExprP>& args, bool has_targs,
+                                                       const std::vector<ast::TemplateArg>& targs, Span span);
+    std::vector<FnId> ctor_template_candidates(ClassId c, const std::vector<TExprP>& args, Span span);
     std::vector<FnId> template_candidates(const std::string& name, bool has_targs,
                                           const std::vector<ast::TemplateArg>& targs,
                                           const std::vector<TExprP>& args, Span span);

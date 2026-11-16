@@ -428,6 +428,7 @@ struct Subst {
         for (const auto& m : c.members) {
             Member n;
             n.kind = m.kind;
+            n.tparams = m.tparams;
             n.access = m.access;
             n.decl = var(m.decl);
             n.is_static = m.is_static;
@@ -445,6 +446,7 @@ struct Subst {
     Item item(const Item& it) const {
         Item r;
         r.kind = it.kind;
+        r.member_tparams = it.member_tparams;
         r.class_name = it.class_name;
         r.oo = it.oo;
         r.func = func(it.func);
@@ -884,6 +886,100 @@ bool Sema::deduce(const AType& pattern, const Type& arg, const std::set<std::str
     }
 }
 
+std::optional<std::vector<TemplateValue>> Sema::deduce_args(const std::vector<ParamDecl>& fparams,
+                                                           const std::vector<TemplateParam>& params, bool has_targs,
+                                                           const std::vector<TemplateArg>& targs,
+                                                           const std::vector<TExprP>& args, Span span) {
+    std::map<std::string, TemplateValue> b;
+    std::set<std::string> fixed;
+    bool ok = true;
+    bool variadic = !params.empty() && params.back().is_pack;
+    if (has_targs) {
+        if (targs.size() > params.size() && !variadic) return std::nullopt;
+        for (size_t i = 0; i < targs.size() && ok; ++i) {
+            if (params[std::min(i, params.size() - 1)].is_pack && i >= params.size() - 1) {
+                // restliche explizite Argumente gehören zum Pack
+                const TemplateParam& pp = params.back();
+                TemplateValue pack;
+                pack.is_pack = true;
+                pack.is_type = pp.is_type;
+                for (size_t j = i; j < targs.size() && ok; ++j) {
+                    if (targs[j].is_type != pp.is_type) ok = false;
+                    else if (pp.is_type) pack.elems.push_back(TemplateValue{true, resolve_type(targs[j].type, span), 0, false, {}});
+                    else pack.elems.push_back(TemplateValue{false, Type{}, const_value(*targs[j].value), false, {}});
+                }
+                b[pp.name] = pack;
+                fixed.insert(pp.name);
+                break;
+            }
+            if (targs[i].is_type != params[i].is_type) {
+                ok = false;
+            } else if (targs[i].is_type) {
+                b[params[i].name] = TemplateValue{true, resolve_type(targs[i].type, span), 0, false, {}};
+            } else {
+                b[params[i].name] = TemplateValue{false, Type{}, const_value(*targs[i].value), false, {}};
+            }
+            fixed.insert(params[i].name);
+        }
+    }
+    bool fn_pack = !fparams.empty() && fparams.back().is_pack;
+    size_t fixed_n = fn_pack ? fparams.size() - 1 : fparams.size();
+    if (args.size() > fparams.size() && !fn_pack) return std::nullopt;
+    for (size_t i = 0; i < args.size() && i < fixed_n && ok; ++i) ok = deduce(fparams[i].ty, args[i]->ty, fixed, b, true);
+    if (ok && fn_pack) {
+        // `Ts... args`: jedes weitere Argument liefert ein Element des Packs
+        std::set<std::string> used;
+        Subst::names_in(fparams.back().ty, used);
+        std::string pn;
+        for (const auto& p : params)
+            if (p.is_pack && used.count(p.name)) pn = p.name;
+        if (pn.empty()) {
+            ok = false;
+        } else if (!fixed.count(pn)) {
+            TemplateValue pack;
+            pack.is_pack = true;
+            for (size_t i = fixed_n; i < args.size() && ok; ++i) {
+                std::map<std::string, TemplateValue> tmp = b;
+                tmp.erase(pn);
+                ok = deduce(fparams.back().ty, args[i]->ty, fixed, tmp, true) && tmp.count(pn);
+                if (!ok) break;
+                pack.elems.push_back(tmp[pn]);
+                for (const auto& [kk, v] : tmp)
+                    if (kk != pn) b[kk] = v;
+            }
+            b[pn] = pack;
+        }
+    }
+    if (!ok) return std::nullopt;
+    std::vector<TemplateValue> vals;
+    Subst s;
+    s.b = b;
+    for (const auto& p : params) {
+        auto f = b.find(p.name);
+        if (f != b.end()) {
+            vals.push_back(f->second);
+        } else if (p.is_pack) {
+            TemplateValue empty;  // nicht abgeleitetes Pack ist leer
+            empty.is_pack = true;
+            empty.is_type = p.is_type;
+            vals.push_back(empty);
+        } else if (p.def) {
+            TemplateArg d = s.targs({*p.def})[0];
+            TemplateValue v;
+            v.is_type = p.is_type;
+            if (p.is_type) v.type = resolve_type(d.type, span);
+            else v.value = const_value(*d.value);
+            vals.push_back(v);
+        } else {
+            ok = false;
+            break;
+        }
+        s.b[p.name] = vals.back();
+    }
+    if (!ok) return std::nullopt;
+    return vals;
+}
+
 std::vector<FnId> Sema::template_candidates(const std::string& name, bool has_targs,
                                             const std::vector<TemplateArg>& targs, const std::vector<TExprP>& args,
                                             Span span) {
@@ -892,95 +988,134 @@ std::vector<FnId> Sema::template_candidates(const std::string& name, bool has_ta
     if (it == fn_templates_.end()) return out;
     for (size_t k = 0; k < it->second.size(); ++k) {
         const FuncTemplate ft = it->second[k];
-        const auto& params = *ft.params;
-        std::map<std::string, TemplateValue> b;
-        std::set<std::string> fixed;
-        bool ok = true;
-        bool variadic = !params.empty() && params.back().is_pack;
-        if (has_targs) {
-            if (targs.size() > params.size() && !variadic) continue;
-            for (size_t i = 0; i < targs.size() && ok; ++i) {
-                if (params[std::min(i, params.size() - 1)].is_pack && i >= params.size() - 1) {
-                    // restliche explizite Argumente gehören zum Pack
-                    const TemplateParam& pp = params.back();
-                    TemplateValue pack;
-                    pack.is_pack = true;
-                    pack.is_type = pp.is_type;
-                    for (size_t j = i; j < targs.size() && ok; ++j) {
-                        if (targs[j].is_type != pp.is_type) ok = false;
-                        else if (pp.is_type) pack.elems.push_back(TemplateValue{true, resolve_type(targs[j].type, span), 0, false, {}});
-                        else pack.elems.push_back(TemplateValue{false, Type{}, const_value(*targs[j].value), false, {}});
-                    }
-                    b[pp.name] = pack;
-                    fixed.insert(pp.name);
-                    break;
-                }
-                if (targs[i].is_type != params[i].is_type) {
-                    ok = false;
-                } else if (targs[i].is_type) {
-                    b[params[i].name] = TemplateValue{true, resolve_type(targs[i].type, span), 0, false, {}};
-                } else {
-                    b[params[i].name] = TemplateValue{false, Type{}, const_value(*targs[i].value), false, {}};
-                }
-                fixed.insert(params[i].name);
+        if (auto vals = deduce_args(ft.decl->params, *ft.params, has_targs, targs, args, span)) {
+            out.push_back(instantiate_function(name, k, *vals, span));
+        }
+    }
+    return out;
+}
+
+// ----- Member-Templates -----------------------------------------------------------
+
+void Sema::attach_member_template_def(ClassId c, const Item& item, const std::vector<TemplateParam>& params) {
+    if (!classes_[c].defined) fail("Klasse `" + classes_[c].name + "` ist noch nicht definiert", item.span);
+    bool is_ctor = item.oo == OOK::Ctor;
+    if (item.oo == OOK::Dtor) fail("Destruktoren können keine Templates sein", item.span);
+    std::string name = is_ctor ? short_name(c) : item.func.name.display();
+    const auto& dparams = is_ctor ? item.ctor.params : item.func.params;
+    std::vector<size_t> found;
+    for (size_t k = 0; k < classes_[c].member_templates.size(); ++k) {
+        const MemberTemplate& mt = classes_[c].member_templates[k];
+        if (mt.is_ctor != is_ctor || mt.name != name || mt.params->size() != params.size()) continue;
+        const auto& mp = is_ctor ? mt.ctor->params : mt.func->params;
+        if (mp.size() != dparams.size()) continue;
+        if (!is_ctor && mt.func->is_const != item.func.is_const) continue;
+        found.push_back(k);
+    }
+    if (found.empty()) {
+        fail("keine passende Deklaration des Member-Templates `" + classes_[c].name + "::" + name + "` in der Klasse",
+             item.span);
+    }
+    if (found.size() > 1) fail("Definition passt zu mehreren Member-Templates `" + name + "`", item.span);
+    MemberTemplate& mt = classes_[c].member_templates[found[0]];
+    bool has_body = mt.def_func || mt.def_ctor || (mt.func && mt.func->body) || (mt.ctor && mt.ctor->body);
+    if (has_body) fail("`" + classes_[c].name + "::" + name + "` ist schon definiert", item.span);
+    if (is_ctor) mt.def_ctor = &item.ctor;
+    else mt.def_func = &item.func;
+    mt.def_params = &params;
+}
+
+FnId Sema::instantiate_member_template(ClassId c, size_t k, const std::vector<TemplateValue>& vals, Span span) {
+    const MemberTemplate mt = classes_[c].member_templates[k];  // Kopie: `classes_` kann wachsen
+    std::string key = template_key(vals);
+    if (auto f = mt.instances.find(key); f != mt.instances.end()) return f->second;
+    const std::vector<TemplateParam>& params = mt.def_params ? *mt.def_params : *mt.params;
+    std::string ctx =
+        "bei der Instanziierung von `" + classes_[c].name + "::" + template_display(mt.name, vals) + "`";
+    Subst s;
+    for (size_t i = 0; i < vals.size(); ++i) s.b[params[i].name] = vals[i];
+    auto item = std::make_unique<Item>();
+    Func f;
+    f.name = mt.name;
+    f.cls = c;
+    f.self_class = c;
+    f.access = mt.access;
+    f.span = mt.is_ctor ? mt.ctor->span : mt.func->span;
+    try {
+        if (mt.is_ctor) {
+            const CtorDecl& src = mt.def_ctor ? *mt.def_ctor : *mt.ctor;
+            if (!src.body) fail("Konstruktor-Template `" + mt.name + "` ist deklariert, aber nicht definiert", span);
+            item->ctor = s.ctor(src);
+            f.kind = FnKind::Ctor;
+            f.params = resolve_params(item->ctor.params);
+            f.body = Body{&item->ctor.inits, item->ctor.body.get()};
+        } else {
+            const FuncDecl& src = mt.def_func ? *mt.def_func : *mt.func;
+            if (!src.body) fail("Member-Template `" + mt.name + "` ist deklariert, aber nicht definiert", span);
+            item->func = s.func(src);
+            f.kind = FnKind::Method;
+            f.params = resolve_params(item->func.params);
+            f.auto_ret = item->func.ret.kind == AType::Auto;
+            f.ret = f.auto_ret ? Type::void_() : resolve_type(item->func.ret, item->func.span);
+            f.is_static = mt.func->is_static;
+            f.is_const = mt.func->is_const;
+            f.body = Body{nullptr, item->func.body.get()};
+        }
+    } catch (const CompileError& e) {
+        throw with_context(e, ctx);
+    }
+    owned_.push_back(std::move(item));
+    f.from_template = true;
+    f.from_variadic = !params.empty() && params.back().is_pack;
+    f.lazy = true;
+    f.context = ctx;
+    std::string word = mt.is_ctor ? "ctor"
+                       : mt.name.rfind("operator", 0) == 0 ? "op_" + op_word(mt.name.substr(8), f.params.empty())
+                                                            : mt.name;
+    f.c_name = classes_[c].c_name + "_" + word + "_t" + std::to_string(k) + (key.empty() ? "" : "_" + key);
+    FnId id = add_func(std::move(f));
+    classes_[c].member_templates[k].instances[key] = id;
+    return id;
+}
+
+std::optional<std::vector<FnId>> Sema::method_candidates(ClassId cls, const std::string& name,
+                                                         const std::vector<TExprP>& args, bool has_targs,
+                                                         const std::vector<TemplateArg>& targs, Span span) {
+    ClassId c = cls;
+    for (;;) {
+        std::vector<FnId> out;
+        bool found = false;
+        for (FnId m : classes_[c].methods) {
+            if (funcs_[m].name != name) continue;
+            found = true;
+            if (!has_targs) out.push_back(m);
+        }
+        for (size_t k = 0; k < classes_[c].member_templates.size(); ++k) {
+            const MemberTemplate mt = classes_[c].member_templates[k];
+            if (mt.is_ctor || mt.name != name) continue;
+            found = true;
+            const auto& fparams = (mt.def_func ? mt.def_func : mt.func)->params;
+            const auto& params = mt.def_params ? *mt.def_params : *mt.params;
+            if (auto vals = deduce_args(fparams, params, has_targs, targs, args, span)) {
+                out.push_back(instantiate_member_template(c, k, *vals, span));
             }
         }
-        const auto& fparams = ft.decl->params;
-        bool fn_pack = !fparams.empty() && fparams.back().is_pack;
-        size_t fixed_n = fn_pack ? fparams.size() - 1 : fparams.size();
-        if (args.size() > fparams.size() && !fn_pack) continue;
-        for (size_t i = 0; i < args.size() && i < fixed_n && ok; ++i) ok = deduce(fparams[i].ty, args[i]->ty, fixed, b, true);
-        if (ok && fn_pack) {
-            // `Ts... args`: jedes weitere Argument liefert ein Element des Packs
-            std::set<std::string> used;
-            Subst::names_in(fparams.back().ty, used);
-            std::string pn;
-            for (const auto& p : params)
-                if (p.is_pack && used.count(p.name)) pn = p.name;
-            if (pn.empty()) {
-                ok = false;
-            } else if (!fixed.count(pn)) {
-                TemplateValue pack;
-                pack.is_pack = true;
-                for (size_t i = fixed_n; i < args.size() && ok; ++i) {
-                    std::map<std::string, TemplateValue> tmp = b;
-                    tmp.erase(pn);
-                    ok = deduce(fparams.back().ty, args[i]->ty, fixed, tmp, true) && tmp.count(pn);
-                    if (!ok) break;
-                    pack.elems.push_back(tmp[pn]);
-                    for (const auto& [kk, v] : tmp)
-                        if (kk != pn) b[kk] = v;
-                }
-                b[pn] = pack;
-            }
+        if (found) return out;  // Namensverdeckung: Basisklassen nicht mehr ansehen
+        if (!classes_[c].base) return std::nullopt;
+        c = *classes_[c].base;
+    }
+}
+
+std::vector<FnId> Sema::ctor_template_candidates(ClassId c, const std::vector<TExprP>& args, Span span) {
+    std::vector<FnId> out;
+    for (size_t k = 0; k < classes_[c].member_templates.size(); ++k) {
+        const MemberTemplate mt = classes_[c].member_templates[k];
+        if (!mt.is_ctor) continue;
+        const auto& fparams = (mt.def_ctor ? mt.def_ctor : mt.ctor)->params;
+        const auto& params = mt.def_params ? *mt.def_params : *mt.params;
+        if (auto vals = deduce_args(fparams, params, false, {}, args, span)) {
+            out.push_back(instantiate_member_template(c, k, *vals, span));
         }
-        if (!ok) continue;
-        std::vector<TemplateValue> vals;
-        Subst s;
-        s.b = b;
-        for (const auto& p : params) {
-            auto f = b.find(p.name);
-            if (f != b.end()) {
-                vals.push_back(f->second);
-            } else if (p.is_pack) {
-                TemplateValue empty;  // nicht abgeleitetes Pack ist leer
-                empty.is_pack = true;
-                empty.is_type = p.is_type;
-                vals.push_back(empty);
-            } else if (p.def) {
-                TemplateArg d = s.targs({*p.def})[0];
-                TemplateValue v;
-                v.is_type = p.is_type;
-                if (p.is_type) v.type = resolve_type(d.type, span);
-                else v.value = const_value(*d.value);
-                vals.push_back(v);
-            } else {
-                ok = false;
-                break;
-            }
-            s.b[p.name] = vals.back();
-        }
-        if (ok) out.push_back(instantiate_function(name, k, vals, span));
     }
     return out;
 }
@@ -1241,6 +1376,10 @@ void Sema::declare_template_item(const Item& item) {
         case IK::OutOfLine:
         case IK::StaticFieldDef: {
             auto it = class_templates_.find(item.class_name);
+            if (it == class_templates_.end() && item.kind == IK::OutOfLine && class_ids_.count(item.class_name)) {
+                // `template <class U> void K::f(U x) {...}`: Member-Template einer normalen Klasse
+                return attach_member_template_def(class_ids_.at(item.class_name), item, item.tparams);
+            }
             if (it == class_templates_.end()) fail("`" + item.class_name + "` ist kein Klassentemplate", item.span);
             ClassTemplate& ct = it->second;
             if (item.tparams.empty()) {

@@ -156,7 +156,16 @@ private:
     std::vector<Token> toks_;
     size_t pos_ = 0;
     std::set<std::string> classes_;
-    std::set<std::string> class_templates_, fn_templates_;
+    std::set<std::string> class_templates_, fn_templates_, member_templates_;
+
+    bool is_template_name(const std::string& n) const { return fn_templates_.count(n) || member_templates_.count(n); }
+
+    /// `<` nach einem Funktionsnamen: Template-Argumente, wenn danach `(` folgt.
+    bool targs_follow() const {
+        if (!at(P::Lt)) return false;
+        size_t k = skip_angles(0);
+        return k && peek(k).is_p(P::LParen);
+    }
     std::vector<std::map<std::string, bool>> tparams_;  // Name → ist Typparameter
     int no_gt_ = 0;  // > 0: `>` beendet Template-Argumente statt zu vergleichen
 
@@ -252,12 +261,9 @@ private:
         }
     }
 
-    Item template_decl() {
-        Span sp = span();
-        bump();  // template
-        expect(P::Lt);
-        std::vector<TemplateParam> params;
-        tparams_.emplace_back();
+    /// Parameter eines Template-Kopfs nach `template <` (Gültigkeitsbereich schon angelegt).
+    /// Liefert `true` bei `template <>`.
+    bool template_params(std::vector<TemplateParam>& params) {
         bool explicit_spec = close_angle();  // `template<>`
         while (!explicit_spec) {
             TemplateParam p;
@@ -299,8 +305,31 @@ private:
             if (close_angle()) break;
             expect(P::Comma);
         }
+        return explicit_spec;
+    }
+
+    Item template_decl() {
+        Span sp = span();
+        bump();  // template
+        expect(P::Lt);
+        std::vector<TemplateParam> params;
+        tparams_.emplace_back();
+        bool explicit_spec = template_params(params);
+        // zweiter Kopf: Member-Template ausserhalb der Klasse
+        std::vector<TemplateParam> inner;
+        bool nested = false;
+        if (peek().is_kw(Kw::Template)) {
+            bump();
+            expect(P::Lt);
+            tparams_.emplace_back();
+            if (template_params(inner)) error("explizite Spezialisierungen von Member-Templates werden nicht unterstützt");
+            nested = true;
+        }
 
         Item it;
+        if (nested && (peek().is_kw(Kw::Class) || peek().is_kw(Kw::Struct))) {
+            error("Member-Klassentemplates (verschachtelte Klassen) werden nicht unterstützt");
+        }
         if (peek().is_kw(Kw::Class) || peek().is_kw(Kw::Struct)) {
             it.kind = IK::Class;
             it.span = span();
@@ -312,9 +341,14 @@ private:
             }
             if (it.cls.forward && it.cls.has_spec_args) fail("Vorwärtsdeklarationen von Spezialisierungen werden nicht unterstützt", sp);
         } else {
-            if (peek().is_kw(Kw::Template)) error("verschachtelte Templates werden nicht unterstützt");
+            if (peek().is_kw(Kw::Template)) error("mehr als zwei `template`-Köpfe werden nicht unterstützt");
             it = top_decl(true);
             if (it.kind == IK::Globals) fail("Variablentemplates werden nicht unterstützt", sp);
+        }
+        if (nested) {
+            tparams_.pop_back();
+            if (it.kind != IK::OutOfLine) fail("zwei `template`-Köpfe gibt es nur bei Member-Templates ausserhalb der Klasse", sp);
+            it.member_tparams = std::move(inner);
         }
         tparams_.pop_back();
         it.is_template = true;
@@ -783,6 +817,7 @@ private:
             c.base = b;
         }
         expect(P::LBrace);
+        prescan_member_templates();
         Access access = default_access;
         while (!eat(P::RBrace)) {
             if (peek().kind == TokKind::Eof) error("`}` am Ende der Klasse fehlt");
@@ -799,9 +834,51 @@ private:
         return c;
     }
 
+    /// Namen aller Member-Templates im Klassenrumpf vorab merken: Methodenrümpfe
+    /// dürfen wie in C++ auch später deklarierte Member-Templates aufrufen.
+    void prescan_member_templates() {
+        int depth = 1;
+        for (size_t k = 0; depth > 0 && peek(k).kind != TokKind::Eof; ++k) {
+            const Token& t = peek(k);
+            if (t.is_p(P::LBrace)) ++depth;
+            if (t.is_p(P::RBrace)) --depth;
+            if (depth != 1 || !t.is_kw(Kw::Template)) continue;
+            for (size_t j = k + 1; peek(j).kind != TokKind::Eof && !peek(j).is_p(P::LBrace) && !peek(j).is_p(P::Semi); ++j) {
+                if (peek(j).is_ident() && peek(j + 1).is_p(P::LParen)) {
+                    member_templates_.insert(peek(j).text);
+                    break;
+                }
+            }
+        }
+    }
+
     void member(const std::string& cls, Access access, std::vector<Member>& out) {
         Span sp = span();
-        if (peek().is_kw(Kw::Template)) error("Member-Templates werden nicht unterstützt");
+        if (eat_kw(Kw::Template)) {
+            expect(P::Lt);
+            tparams_.emplace_back();
+            std::vector<TemplateParam> tp;
+            if (template_params(tp)) error("explizite Spezialisierungen von Member-Templates werden nicht unterstützt");
+            if (peek().is_kw(Kw::Class) || peek().is_kw(Kw::Struct)) {
+                error("Member-Klassentemplates (verschachtelte Klassen) werden nicht unterstützt");
+            }
+            if (peek().is_kw(Kw::Friend)) error("`friend`-Templates werden nicht unterstützt");
+            // Name vorab bekannt machen, damit `f<T>(...)` auch im eigenen Rumpf geht
+            for (size_t k = 0; peek(k).kind != TokKind::Eof && !peek(k).is_p(P::LParen); ++k) {
+                if (peek(k).is_ident() && peek(k + 1).is_p(P::LParen)) member_templates_.insert(peek(k).text);
+            }
+            size_t before = out.size();
+            member(cls, access, out);
+            tparams_.pop_back();
+            if (out.size() != before + 1 || !(out.back().kind == MK::Method || out.back().kind == MK::Ctor)) {
+                fail("nur Methoden und Konstruktoren können Member-Templates sein", sp);
+            }
+            Member& m = out.back();
+            if (m.kind == MK::Method && m.func.is_virtual) fail("Member-Templates können nicht `virtual` sein", sp);
+            if (m.kind == MK::Method) member_templates_.insert(m.func.name.display());
+            m.tparams = std::move(tp);
+            return;
+        }
         if (eat_kw(Kw::Friend)) {
             Member m;
             m.span = sp;
@@ -1305,7 +1382,12 @@ private:
                 n = mk(EK::Member, sp);
                 n->flag = arrow;
                 n->a = std::move(e);
+                bool forced = eat_kw(Kw::Template);  // `obj.template f<T>()`
                 n->s1 = ident();
+                if ((forced && at(P::Lt)) || (member_templates_.count(n->s1) && targs_follow())) {
+                    n->has_targs = true;
+                    n->targs = template_args();
+                }
             } else if (eat(P::PlusPlus)) {
                 n = mk(EK::Unary, sp);
                 n->uop = UnOp::PostInc;
@@ -1424,6 +1506,10 @@ private:
                 e->s1 = t.name;
                 e->type = t;
                 e->s2 = fn_name().display();
+                if (member_templates_.count(e->s2) && targs_follow()) {
+                    e->has_targs = true;
+                    e->targs = template_args();
+                }
                 return e;
             }
             ExprP e = mk(EK::Construct, sp);
@@ -1438,7 +1524,7 @@ private:
             }
             return e;
         }
-        if (peek().is_ident() && fn_templates_.count(peek().text) && peek(1).is_p(P::Lt)) {
+        if (peek().is_ident() && is_template_name(peek().text) && peek(1).is_p(P::Lt)) {
             size_t k = skip_angles(1);
             if (k && peek(k).is_p(P::LParen)) {
                 ExprP e = mk(EK::Name, sp);
@@ -1454,6 +1540,10 @@ private:
                 ExprP e = mk(EK::Scoped, sp);
                 e->s1 = n;
                 e->s2 = fn_name().display();
+                if (member_templates_.count(e->s2) && targs_follow()) {
+                    e->has_targs = true;
+                    e->targs = template_args();
+                }
                 return e;
             }
             ExprP e = mk(EK::Construct, sp);

@@ -87,7 +87,7 @@ TEST(nicht_unterstuetztes) {
     erwarte("enum Farbe { Rot }; int main() {}", "`enum` wird von dieser C++-Teilmenge nicht unterstützt");
     erwarte("int main() { switch (1) {} }", "`switch`");
     erwarte("template<> struct Z {}; int main() {}", "explizite Spezialisierungen");
-    erwarte("struct A { template <class T> void f(T x) {} }; int main() {}", "Member-Templates");
+    erwarte("struct A { template <class T> class B {}; }; int main() {}", "Member-Klassentemplates");
     erwarte("#pragma once\n#line 3\n#foo\nint main() {}", "unbekannte Präprozessor-Direktive `#foo`");
     erwarte("int main() { std::string s; }", "std::string");
     erwarte("class A {}; class B : private A {}; int main() {}", "public");
@@ -134,6 +134,23 @@ TEST(spezialisierungen) {
     // ein Fehler im primären Template stört nicht, wenn eine Spezialisierung greift
     CHECK(ok("template <class T> struct S { void f() { T x; x.kaputt(); } }; template <> struct S<int> { void f() {} };"
              " int main() { S<int> s; s.f(); }"));
+}
+
+TEST(member_templates) {
+    erwarte("struct A { template <class T> virtual void f(T x) {} }; int main() {}", "können nicht `virtual` sein");
+    erwarte("struct A { template <class T> void f(T x); }; int main() { A a; a.f(1); }",
+            "Member-Template `f` ist deklariert, aber nicht definiert");
+    erwarte("struct A { template <class T> void f(T x) {} }; template <class T> void A::g(T x) {} int main() {}",
+            "keine passende Deklaration des Member-Templates `A::g`");
+    erwarte("struct A { template <class T> void f(T x) { x.kaputt(); } }; int main() { A a; a.f(1); }",
+            "(bei der Instanziierung von `A::f<int>`)");
+    erwarte("struct A { template <class T> T f() { return T(); } }; int main() { A a; return a.f(); }",
+            "keine passende Überladung von `f`");
+    erwarte("struct A { template <class T> A(T x) {} }; int main() { A a; }", "keinen Standardkonstruktor");
+    erwarte("struct A { template <class T> void f(T x) {} }; template <class T> void A::f(T x) {} int main() {}",
+            "ist schon definiert");
+    // nur instanziiert, wenn benutzt
+    CHECK(ok("struct A { template <class T> void f(T x) { x.kaputt(); } }; int main() { A a; }"));
 }
 
 TEST(variadisch) {

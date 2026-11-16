@@ -267,6 +267,41 @@ Jede Instanz bekommt die Parameter einzeln: `drucke(1, 2.5, "x")` wird zur C-Fun
 - Rückgabetyp `auto` (C++14): Er wird aus der ersten `return`-Anweisung abgeleitet, auch bei
   gewöhnlichen Funktionen.
 
+### Member-Templates
+
+```cpp
+class Protokoll {
+public:
+    template <typename T> void schreibe(const T& wert) { ... }
+    void schreibe(bool b) { ... }                     // gewöhnliche Methode hat Vorrang
+    template <typename T> static T doppelt(T x) { return x + x; }
+};
+
+template <typename T>
+class Box {
+public:
+    template <typename U> Box(const Box<U>& andere);  // umwandelnder Konstruktor
+    template <typename U> Box<U> umwandeln() const;
+};
+
+template <typename T>
+template <typename U>                                 // zwei Köpfe: Klasse und Methode
+Box<U> Box<T>::umwandeln() const { return Box<U>(static_cast<U>(wert_)); }
+
+p.schreibe(42);  p.schreibe<int>('A');  Protokoll::doppelt<double>(1.25);  z.template weiter<10>();
+```
+
+- Methoden-Templates in gewöhnlichen Klassen und in Klassentemplates, auch `static`, `const`,
+  variadisch, mit Rückgabetyp `auto` und als Operator (`template <class U> bool operator==(const Box<U>&)`)
+- Konstruktor-Templates; wie in C++ unterdrücken sie den impliziten Standardkonstruktor
+- Aufrufe mit Deduktion, mit expliziten Argumenten (`obj.f<int>(…)`, `K::f<int>(…)`, `f<T>(…)`
+  im Klassenrumpf, auch vor der Deklaration von `f`) und mit `obj.template f<T>()`
+- Definition ausserhalb der Klasse: `template <class U> void K::f(U)` bzw. mit zwei Köpfen
+  für Klassentemplates, auch für Konstruktoren (`template <class T> template <class U> K<T>::K(const K<U>&)`)
+- Vererbung und Namensverdeckung wie bei gewöhnlichen Methoden; Member-Templates dürfen nicht
+  `virtual` sein. Jede Instanz wird nur übersetzt, wenn sie benutzt wird
+  (`Box_d_umwandeln_t0_i` für `Box<double>::umwandeln<int>`).
+
 ## Was cpp2c von Klassen versteht
 
 **Grundlagen**
@@ -355,7 +390,8 @@ Argumenten und Rückgabewerten sowie deklarierte, aber nie definierte Funktionen
 Nicht unterstützt: die Standardbibliothek (`std::string`, `std::vector`, …),
 Methoden partieller Spezialisierungen ausserhalb der Klasse, Vorwärtsdeklarationen von
 Spezialisierungen, mehrere Packs in einem Funktionstemplate, der allgemeine Komma-Operator
-(nur in Fold-Ausdrücken), Member-Templates,
+(nur in Fold-Ausdrücken), Member-Klassentemplates und verschachtelte Klassen, Spezialisierungen
+von Member-Templates,
 abhängige Namen (`typename T::x`), Mehrfach- und virtuelle Vererbung, `namespace` (ausser
 `std`), `enum`, `switch`, Ausnahmen, Lambdas, Move-Semantik (`T&&`), `operator()`,
 `++`/`--` als überladene Operatoren, Konvertierungsoperatoren, `new T[n]`, globale Objekte
@@ -402,6 +438,7 @@ Knoten (TIR).
 | `makros.cpp`       | `#include` eigener Header (`include/`), Makros mit `#`/`##`, `#if`      |
 | `spezialisierung.cpp` | explizite und partielle Spezialisierungen, `Fak<N>`/`Fib<N>`, Typeigenschaften |
 | `variadisch.cpp`   | Parameterpacks, rekursives `drucke`, Fold-Ausdrücke, `Tupel<Ts...>`, Wert-Packs |
+| `member_templates.cpp` | Methoden- und Konstruktor-Templates, Definition mit zwei Köpfen, `obj.template f<N>()` |
 
 ## Tests
 
@@ -419,7 +456,8 @@ Eine eigene kleine Testumgebung (`tests/test.hpp`), keine externen Abhängigkeit
   von Konstruktion und Zerstörung, virtuelle Aufrufe im Konstruktor, Slicing, temporäre
   Objekte, Zuweisung, `continue` mit Objekten im Schleifenrumpf, Templates (Vererbung,
   Deduktion, Objekt-Arrays), Spezialisierungen mit Objekten, Konstanten zur Übersetzungszeit,
-  variadische Templates (Überladung, partielle Ordnung, Objekte in Packs)
+  variadische Templates (Überladung, partielle Ordnung, Objekte in Packs), Member-Templates
+  (Vererbung, Verdeckung, Konstruktor-Templates)
   und `#include` mit `-I`/`-D`
 
 Einzelne Tests lassen sich über einen Namensteil auswählen, z. B. `./build/integration_tests slicing`.
