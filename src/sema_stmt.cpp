@@ -200,6 +200,7 @@ void Sema::return_stmt(const ast::Stmt& s, std::vector<TStmt>& out) {
 
 std::optional<ClassId> Sema::destroy_of(const Type& ty) const {
     if (ty.is_class() && !classes_[ty.cls].trivial_dtor) return ty.cls;
+    if (ty.is(TypeKind::Array) && ty.elem().is_class() && !classes_[ty.elem().cls].trivial_dtor) return ty.elem().cls;
     return std::nullopt;
 }
 
@@ -385,10 +386,10 @@ TExprP Sema::this_part(const std::string& path, const Type& ty) const {
 std::vector<TStmt> Sema::ctor_prologue(ClassId c, const std::vector<ast::MemInit>& inits, Span span) {
     const Class cls = classes_[c];
     std::optional<std::string> base_name;
-    if (cls.base) base_name = classes_[*cls.base].name;
+    if (cls.base) base_name = short_name(*cls.base);
     for (size_t i = 0; i < inits.size(); ++i) {
         const ast::MemInit& mi = inits[i];
-        if (mi.name == cls.name) fail("delegierende Konstruktoren werden nicht unterstützt", mi.span);
+        if (mi.name == short_name(c)) fail("delegierende Konstruktoren werden nicht unterstützt", mi.span);
         bool is_field = std::any_of(cls.fields.begin(), cls.fields.end(), [&](const FieldInfo& f) { return f.name == mi.name; });
         if (mi.name != base_name && !is_field) {
             fail("`" + mi.name + "` ist weder Basisklasse noch Feld von `" + cls.name + "`", mi.span);
@@ -433,6 +434,9 @@ std::vector<TStmt> Sema::ctor_prologue(ClassId c, const std::vector<ast::MemInit
             init = init_for(f.ty, *f.init, f.span);
         } else if (f.ty.is_class()) {
             init = default_init(f.ty.cls, span);
+        } else if (f.ty.is(TypeKind::Array) && f.ty.elem().is_class()) {
+            ast::Init none;
+            init = init_for(f.ty, none, span);
         } else {
             init = vi(VIK::None);
         }
@@ -484,7 +488,9 @@ std::vector<TStmt> Sema::implicit_assign(ClassId c, Span span) {
         if (ty.is_class()) {
             out.push_back(expr_stmt(assign_class(dst, src, span)));
         } else if (ty.is(TypeKind::Array)) {
-            out.push_back(init_stmt(dst, ty, vi_expr(src)));
+            auto v = vi(VIK::AssignFrom);
+            v->e = src;
+            out.push_back(init_stmt(dst, ty, v));
         } else {
             auto a = mk(TKind::Assign, ty);
             a->a = dst;

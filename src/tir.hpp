@@ -88,6 +88,9 @@ enum class VIK {
     Zero,       // mit Nullen füllen (Wert-Initialisierung)
     Array,      // Skalar-Array aus Initialisierungsliste
     Seq,        // mehrere Schritte nacheinander
+    Each,       // Objekt-Array: jedes Element mit seq[0] initialisieren
+    Elements,   // Objekt-Array: Element k mit seq[k] initialisieren
+    AssignFrom, // Zuweisung (keine Konstruktion) aus e – für Arrays in `operator=`
 };
 
 struct AggField {
@@ -150,7 +153,8 @@ struct ClassLayout {
     std::vector<std::pair<std::string, Type>> fields;
     std::optional<std::vector<VSlot>> vtable;
     std::optional<std::string> copy;    // fehlt = trivial (Strukturzuweisung)
-    std::optional<std::string> assign;  // fehlt = trivial
+    std::optional<std::string> assign;  // implizite Zuweisung; fehlt = trivial
+    std::optional<std::string> assign_any;  // irgendeine Zuweisung `T& operator=(const T&)`; fehlt = trivial
     std::optional<std::pair<std::string, ClassId>> dtor;  // fehlt = trivial
 };
 

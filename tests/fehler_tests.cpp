@@ -84,10 +84,51 @@ TEST(typfehler) {
 }
 
 TEST(nicht_unterstuetztes) {
-    erwarte("template<class T> T f(T x) { return x; }", "nicht unterstützt");
-    erwarte("#define N 3\nint main() {}", "Präprozessor");
+    erwarte("enum Farbe { Rot }; int main() {}", "`enum` wird von dieser C++-Teilmenge nicht unterstützt");
+    erwarte("int main() { switch (1) {} }", "`switch`");
+    erwarte("template<> struct Z {}; int main() {}", "Spezialisierungen");
+    erwarte("struct A { template <class T> void f(T x) {} }; int main() {}", "Member-Templates");
+    erwarte("#pragma once\n#line 3\n#foo\nint main() {}", "unbekannte Präprozessor-Direktive `#foo`");
     erwarte("int main() { std::string s; }", "std::string");
     erwarte("class A {}; class B : private A {}; int main() {}", "public");
+}
+
+TEST(templates) {
+    erwarte("template <typename T> T g(T a, T b) { return a; } int main() { g(1, 2.5); }",
+            "keine passende Überladung von `g` für (int, double)");
+    erwarte("template <typename T, int N> struct F { T d[N]; }; int main() { F<int> f; }", "zu wenige Template-Argumente");
+    erwarte("template <typename T> struct B { T x; }; int main() { B<int, int> b; }", "zu viele Template-Argumente");
+    erwarte("template <int N> struct A {}; int main() { A<int> a; }", "muss ein konstanter Wert sein");
+    erwarte("template <typename T> struct A {}; int main() { A a; }", "braucht Template-Argumente");
+    // Fehler im Rumpf werden mit der Instanz gemeldet
+    erwarte("template <typename T> T h(T a) { return a.wert(); } int main() { h(3); }",
+            "(bei der Instanziierung von `h<int>`)");
+    erwarte("template <typename T> struct S { void f() { T x = 1; x.y(); } }; int main() { S<int> s; s.f(); }",
+            "(bei der Instanziierung von `S<int>`)");
+    // ... aber nur, wenn die Methode benutzt wird
+    CHECK(ok("template <typename T> struct S { void f() { T x = 1; x.y(); } }; int main() { S<int> s; }"));
+    erwarte("struct K { static int n; }; int main() { return K::n; }", "wird benutzt, aber nie definiert");
+    CHECK(ok("struct K { static int n; }; int main() { return 0; }"));
+}
+
+TEST(praeprozessor) {
+    erwarte("#define F(a, b) a + b\nint main() { return F(1); }", "Makro `F` erwartet 2 Argument(e), bekommen 1");
+    erwarte("#error Das ist ein Test\n", "#error Das ist ein Test");
+    erwarte("#include \"gibtsnicht.h\"\n", "Header \"gibtsnicht.h\" nicht gefunden");
+    erwarte("#include <gibtsnicht>\n", "Header <gibtsnicht> nicht gefunden");
+    erwarte("#if 1\nint main() {}\n", "`#if` ohne `#endif`");
+    erwarte("#endif\n", "`#endif` ohne passendes `#if`");
+    erwarte("#define X 1\n#define X 2\n", "schon anders definiert");
+    erwarte("#if 1 / 0\n#endif\n", "Division durch null");
+    erwarte("int main() { int @ = 1; }", "unerwartetes Zeichen `@`");
+    erwarte("#define C(a) a##+\nint main() { C(1); }", "`##` ergibt kein gültiges Token");
+    CHECK(ok("#include <iostream>\n#include <cmath>\n#if 0\nhier stört nichts: @ ä \n#endif\nint main() {}"));
+    std::vector<std::string> w;
+    cpp2c::CompileOptions o;
+    o.warnings = &w;
+    cpp2c::compile("#warning achtung\nint main() {}", o);
+    CHECK_EQ(w.size(), 1u);
+    CHECK(w[0].find("warnung: achtung") != std::string::npos);
 }
 
 TEST(position_und_darstellung) {

@@ -5,6 +5,9 @@
 
 #include "parser.hpp"
 
+#include "preprocessor.hpp"
+
+#include <map>
 #include <set>
 #include <utility>
 
@@ -132,6 +135,10 @@ public:
                 continue;
             }
             if (eat(P::Semi)) continue;
+            if (peek().is_kw(Kw::Template)) {
+                prog.items.push_back(template_decl());
+                continue;
+            }
             if (peek().is_kw(Kw::Class) || peek().is_kw(Kw::Struct)) {
                 Item it;
                 it.kind = IK::Class;
@@ -149,6 +156,158 @@ private:
     std::vector<Token> toks_;
     size_t pos_ = 0;
     std::set<std::string> classes_;
+    std::set<std::string> class_templates_, fn_templates_;
+    std::vector<std::map<std::string, bool>> tparams_;  // Name → ist Typparameter
+    int no_gt_ = 0;  // > 0: `>` beendet Template-Argumente statt zu vergleichen
+
+    /// Macht einen Namen für die Dauer eines Blocks zum Klassennamen
+    /// (eingespeister Klassenname `K` im Rumpf von `template<...> class K`).
+    struct Inject {
+        std::set<std::string>& set;
+        std::string name;
+        bool added;
+        Inject(std::set<std::string>& s, std::string n) : set(s), name(std::move(n)), added(s.insert(name).second) {}
+        ~Inject() {
+            if (added) set.erase(name);
+        }
+    };
+
+    bool tparam_kind(const Token& t, bool& is_type) const {
+        if (!t.is_ident()) return false;
+        for (auto it = tparams_.rbegin(); it != tparams_.rend(); ++it) {
+            auto f = it->find(t.text);
+            if (f != it->end()) {
+                is_type = f->second;
+                return true;
+            }
+        }
+        return false;
+    }
+    bool is_type_param(const Token& t) const {
+        bool ty = false;
+        return tparam_kind(t, ty) && ty;
+    }
+    bool is_class_template(const Token& t) const { return t.is_ident() && class_templates_.count(t.text) > 0; }
+
+    /// `peek(i)` ist `<`: Position direkt nach dem passenden `>` (0, falls keine Template-Argumente).
+    size_t skip_angles(size_t i) const {
+        int depth = 0, paren = 0;
+        for (size_t k = i;; ++k) {
+            const Token& t = peek(k);
+            if (t.kind == TokKind::Eof) return 0;
+            if (t.is_p(P::LParen)) {
+                ++paren;
+            } else if (t.is_p(P::RParen)) {
+                if (paren-- == 0) return 0;
+            } else if (paren == 0) {
+                if (t.is_p(P::Lt)) ++depth;
+                else if (t.is_p(P::Gt) && --depth == 0) return k + 1;
+                else if (t.is_p(P::Shr) && (depth -= 2) <= 0) return depth == 0 ? k + 1 : 0;
+                else if (t.is_p(P::Semi) || t.is_p(P::LBrace) || t.is_p(P::RBrace)) return 0;
+            }
+        }
+    }
+
+    /// Schliessendes `>` von Template-Argumenten; `>>` wird dabei geteilt.
+    bool close_angle() {
+        if (eat(P::Gt)) return true;
+        if (at(P::Shr)) {
+            Token& t = toks_[pos_];
+            t.p = P::Gt;
+            t.raw = ">";
+            t.span.col += 1;
+            return true;
+        }
+        return false;
+    }
+
+    bool looks_like_type() const {
+        const Token& t = peek();
+        return is_type_keyword(t) || t.is_kw(Kw::Const) || is_class(t) || is_type_param(t) ||
+               (is_class_template(t) && peek(1).is_p(P::Lt)) || t.is_ident("ostream");
+    }
+
+    std::vector<TemplateArg> template_args() {
+        expect(P::Lt);
+        std::vector<TemplateArg> out;
+        if (close_angle()) return out;
+        for (;;) {
+            TemplateArg a;
+            if (looks_like_type()) {
+                a.is_type = true;
+                a.type = cast_type();
+            } else {
+                a.is_type = false;
+                ++no_gt_;
+                a.value = std::shared_ptr<const Expr>(cond().release());
+                --no_gt_;
+            }
+            out.push_back(std::move(a));
+            if (close_angle()) return out;
+            expect(P::Comma);
+        }
+    }
+
+    Item template_decl() {
+        Span sp = span();
+        bump();  // template
+        expect(P::Lt);
+        if (close_angle()) error("explizite Spezialisierungen (`template<>`) werden nicht unterstützt");
+        std::vector<TemplateParam> params;
+        tparams_.emplace_back();
+        for (;;) {
+            TemplateParam p;
+            p.span = span();
+            if (eat_kw(Kw::Typename) || eat_kw(Kw::Class)) {
+                if (at(P::Ellipsis)) error("variadische Templates werden nicht unterstützt");
+                p.is_type = true;
+                p.name = ident();
+                tparams_.back()[p.name] = true;
+                if (eat(P::Assign)) {
+                    TemplateArg d;
+                    d.type = cast_type();
+                    p.def = d;
+                }
+            } else {
+                AType bt = base_type(false).first;
+                if (bt.kind != AType::PrimT || is_floating(bt.prim)) {
+                    fail("Wert-Template-Parameter müssen ganzzahlig sein", p.span);
+                }
+                p.is_type = false;
+                p.value_type = bt;
+                p.name = ident();
+                tparams_.back()[p.name] = false;
+                if (eat(P::Assign)) {
+                    TemplateArg d;
+                    d.is_type = false;
+                    ++no_gt_;
+                    d.value = std::shared_ptr<const Expr>(cond().release());
+                    --no_gt_;
+                    p.def = d;
+                }
+            }
+            for (const auto& q : params)
+                if (q.name == p.name) fail("Template-Parameter `" + p.name + "` ist doppelt", p.span);
+            params.push_back(std::move(p));
+            if (close_angle()) break;
+            expect(P::Comma);
+        }
+        Item it;
+        if (peek().is_kw(Kw::Class) || peek().is_kw(Kw::Struct)) {
+            it.kind = IK::Class;
+            it.span = span();
+            it.cls = class_decl(true);
+            if (it.cls.forward) fail("Vorwärtsdeklarationen von Klassentemplates werden nicht unterstützt", sp);
+        } else {
+            if (peek().is_kw(Kw::Template)) error("verschachtelte Templates werden nicht unterstützt");
+            it = top_decl(true);
+            if (it.kind == IK::Globals) fail("Variablentemplates werden nicht unterstützt", sp);
+        }
+        tparams_.pop_back();
+        it.is_template = true;
+        it.tparams = std::move(params);
+        return it;
+    }
 
     // ----- Hilfsfunktionen ---------------------------------------------------
 
@@ -195,8 +354,32 @@ private:
         }
     }
 
-    Item top_decl() {
+    Item top_decl(bool in_template = false) {
         Span sp = span();
+        // Konstruktor/Destruktor eines Klassentemplates: `K<T>::K(...)`, `K<T>::~K()`
+        if (in_template && is_class_template(peek()) && peek(1).is_p(P::Lt)) {
+            size_t k = skip_angles(1);
+            if (k && peek(k).is_p(P::ColonColon) &&
+                (peek(k + 1).is_p(P::Tilde) || (peek(k + 1).is_ident(peek().text) && peek(k + 2).is_p(P::LParen)))) {
+                Item it;
+                it.kind = IK::OutOfLine;
+                it.span = sp;
+                it.class_name = bump().text;
+                it.class_targs = template_args();
+                expect(P::ColonColon);
+                Inject inject(classes_, it.class_name);
+                if (eat(P::Tilde)) {
+                    if (ident() != it.class_name) error("Destruktor muss `~" + it.class_name + "` heissen");
+                    it.oo = OOK::Dtor;
+                    it.dtor = dtor_rest(false, sp);
+                } else {
+                    bump();
+                    it.oo = OOK::Ctor;
+                    it.ctor = ctor_rest(sp);
+                }
+                return it;
+            }
+        }
         // Konstruktor/Destruktor ausserhalb der Klasse: `K::K(...)`, `K::~K()`
         if (is_class(peek()) && peek(1).is_p(P::ColonColon) &&
             (peek(2).is_p(P::Tilde) || (peek(2).is_ident(peek().text) && peek(3).is_p(P::LParen)))) {
@@ -222,12 +405,19 @@ private:
         auto [base, konst0] = base_type(false);
         auto [ty, konst] = declarator_type(base, konst0);
 
-        // `Ret Klasse::name(...)` oder `int Klasse::feld = ...;`
-        if (is_class(peek()) && peek(1).is_p(P::ColonColon)) {
+        // `Ret Klasse::name(...)` oder `int Klasse::feld = ...;` (auch `Klasse<T>::`)
+        bool tmpl_qual = false;
+        if (in_template && is_class_template(peek()) && peek(1).is_p(P::Lt)) {
+            size_t k = skip_angles(1);
+            tmpl_qual = k && peek(k).is_p(P::ColonColon);
+        }
+        if ((is_class(peek()) && peek(1).is_p(P::ColonColon)) || tmpl_qual) {
             Item it;
             it.span = sp;
             it.class_name = bump().text;
-            bump();
+            if (tmpl_qual) it.class_targs = template_args();
+            expect(P::ColonColon);
+            Inject inject(classes_, it.class_name);
             FnName name = fn_name();
             if (at(P::LParen)) {
                 it.kind = IK::OutOfLine;
@@ -246,6 +436,7 @@ private:
         }
 
         FnName name = fn_name();
+        if (in_template && !name.is_operator) fn_templates_.insert(name.name);
         if (at(P::LParen)) {
             Item it;
             it.kind = IK::Function;
@@ -303,9 +494,20 @@ private:
         } else if (p.is_kw(Kw::Auto)) {
             bump();
             t = AType::simple(AType::Auto);
+        } else if (is_type_param(p)) {
+            t = AType::simple(AType::TParam);
+            t.name = bump().text;
+        } else if (is_class_template(p) && peek(1).is_p(P::Lt)) {
+            t = AType::simple(AType::TemplateId);
+            t.name = bump().text;
+            t.targs = template_args();
+        } else if (p.is_kw(Kw::Typename)) {
+            error("abhängige Namen (`typename T::...`) werden nicht unterstützt");
         } else if (is_class(p)) {
             t = AType::simple(AType::Class);
             t.name = bump().text;
+        } else if (is_class_template(p)) {
+            error("Klassentemplate `" + p.text + "` braucht Template-Argumente, z. B. `" + p.text + "<int>`");
         } else if (p.is_ident("ostream")) {
             bump();
             t = AType::simple(AType::Ostream);
@@ -395,10 +597,14 @@ private:
     AType array_suffix(AType ty) {
         if (!eat(P::LBracket)) return ty;
         std::optional<uint64_t> len;
+        std::string len_param;
+        bool is_ty = false;
         if (peek().kind == TokKind::Int) {
             uint64_t v = bump().ival;
             if (v == 0) error("Arrays der Länge 0 sind nicht erlaubt");
             len = v;
+        } else if (tparam_kind(peek(), is_ty) && !is_ty) {
+            len_param = bump().text;
         } else if (!at(P::RBracket)) {
             error("Array-Länge (Zahl) erwartet, gefunden " + peek().describe());
         }
@@ -406,6 +612,7 @@ private:
         if (at(P::LBracket)) error("mehrdimensionale Arrays werden nicht unterstützt");
         AType a = AType::wrap(AType::Array, ty, false);
         a.len = len;
+        a.len_param = len_param;
         return a;
     }
 
@@ -468,6 +675,7 @@ private:
                 MemInit mi;
                 mi.span = span();
                 mi.name = ident();
+                if (at(P::Lt) && class_templates_.count(mi.name)) template_args();  // `Basis<T>(...)`
                 if (at(P::LBrace)) {
                     mi.args = brace_list();
                 } else {
@@ -504,12 +712,15 @@ private:
 
     // ----- Klassen -------------------------------------------------------
 
-    ClassDecl class_decl() {
+    ClassDecl class_decl(bool is_template = false) {
         ClassDecl c;
         c.span = span();
         c.is_struct = bump().is_kw(Kw::Struct);
         c.name = ident();
-        classes_.insert(c.name);
+        if (is_template) class_templates_.insert(c.name);
+        else classes_.insert(c.name);
+        std::optional<Inject> inject;
+        if (is_template) inject.emplace(classes_, c.name);
         if (eat(P::Semi)) {
             c.forward = true;
             return c;
@@ -523,8 +734,18 @@ private:
             else if (eat_kw(Kw::Private)) b.access = Access::Private;
             if (peek().is_kw(Kw::Virtual)) error("virtuelle Vererbung wird nicht unterstützt");
             b.span = span();
-            b.name = ident();
-            if (!classes_.count(b.name)) fail("unbekannte Basisklasse `" + b.name + "`", b.span);
+            if (is_class_template(peek()) && peek(1).is_p(P::Lt)) {
+                b.type = AType::simple(AType::TemplateId);
+                b.name = bump().text;
+                b.type.name = b.name;
+                b.type.targs = template_args();
+            } else {
+                if (is_type_param(peek())) error("ein Template-Parameter kann keine Basisklasse sein");
+                b.name = ident();
+                if (!classes_.count(b.name)) fail("unbekannte Basisklasse `" + b.name + "`", b.span);
+                b.type = AType::simple(AType::Class);
+                b.type.name = b.name;
+            }
             if (at(P::Comma)) error("Mehrfachvererbung wird nicht unterstützt");
             c.base = b;
         }
@@ -547,6 +768,7 @@ private:
 
     void member(const std::string& cls, Access access, std::vector<Member>& out) {
         Span sp = span();
+        if (peek().is_kw(Kw::Template)) error("Member-Templates werden nicht unterstützt");
         if (eat_kw(Kw::Friend)) {
             Member m;
             m.span = sp;
@@ -713,6 +935,14 @@ private:
             const Token& n = peek(1);
             return n.is_ident() || n.is_p(P::Star) || n.is_p(P::Amp) || n.is_kw(Kw::Const);
         }
+        auto decl_follows = [](const Token& n) {
+            return n.is_ident() || n.is_p(P::Star) || n.is_p(P::Amp) || n.is_kw(Kw::Const);
+        };
+        if (is_type_param(t)) return decl_follows(peek(1));
+        if (is_class_template(t) && peek(1).is_p(P::Lt)) {
+            size_t k = skip_angles(1);
+            return k && decl_follows(peek(k));
+        }
         if (t.is_ident("ostream")) return peek(1).is_p(P::Amp);
         // `Typ name` – auch bei unbekanntem Typ, damit die Meldung passt
         if (t.is_ident()) return peek(1).is_ident();
@@ -857,7 +1087,8 @@ private:
         ExprP lhs = unary();
         BinOp op;
         int prec;
-        while (binop_of(peek(), op, prec) && prec >= min_prec) {
+        while (binop_of(peek(), op, prec) && prec >= min_prec &&
+               !(no_gt_ > 0 && (op == BinOp::Gt || op == BinOp::Shr))) {
             ExprP e = mk(EK::Binary, bump().span);
             e->bop = op;
             e->a = std::move(lhs);
@@ -871,7 +1102,11 @@ private:
         if (!at(P::LParen)) return false;
         const Token& t = peek(1);
         if (is_type_keyword(t) || t.is_kw(Kw::Const)) return true;
-        if (is_class(t)) {
+        if (is_class_template(t) && peek(2).is_p(P::Lt)) {
+            size_t k = skip_angles(2);
+            return k && (peek(k).is_p(P::RParen) || peek(k).is_p(P::Star) || peek(k).is_p(P::Amp));
+        }
+        if (is_class(t) || is_type_param(t)) {
             const Token& n = peek(2);
             return n.is_p(P::RParen) || n.is_p(P::Star) || n.is_p(P::Amp);
         }
@@ -1012,7 +1247,10 @@ private:
         if (eat_kw(Kw::Nullptr)) return mk(EK::Null, sp);
         if (eat_kw(Kw::This)) return mk(EK::This, sp);
         if (eat(P::LParen)) {
+            int saved = no_gt_;
+            no_gt_ = 0;
             ExprP e = expr();
+            no_gt_ = saved;
             expect(P::RParen);
             return e;
         }
@@ -1038,6 +1276,53 @@ private:
                 e->args = call_args();
             }
             return e;
+        }
+        if (is_type_param(peek())) {
+            // `T(x)` bzw. `T{}`
+            ExprP e = mk(EK::Construct, sp);
+            e->type = AType::simple(AType::TParam);
+            e->type.name = bump().text;
+            e->flag = at(P::LBrace);
+            if (e->flag) {
+                e->args = brace_list();
+            } else {
+                expect(P::LParen);
+                e->args = call_args();
+            }
+            return e;
+        }
+        if (is_class_template(peek()) && peek(1).is_p(P::Lt)) {
+            AType t = AType::simple(AType::TemplateId);
+            t.name = bump().text;
+            t.targs = template_args();
+            if (eat(P::ColonColon)) {
+                ExprP e = mk(EK::Scoped, sp);
+                e->s1 = t.name;
+                e->type = t;
+                e->s2 = fn_name().display();
+                return e;
+            }
+            ExprP e = mk(EK::Construct, sp);
+            e->type = t;
+            if (at(P::LBrace)) {
+                e->flag = true;
+                e->args = brace_list();
+            } else if (eat(P::LParen)) {
+                e->args = call_args();
+            } else {
+                error("nach `" + t.name + "<...>` wird `(`, `{` oder `::` erwartet");
+            }
+            return e;
+        }
+        if (peek().is_ident() && fn_templates_.count(peek().text) && peek(1).is_p(P::Lt)) {
+            size_t k = skip_angles(1);
+            if (k && peek(k).is_p(P::LParen)) {
+                ExprP e = mk(EK::Name, sp);
+                e->s1 = bump().text;
+                e->has_targs = true;
+                e->targs = template_args();
+                return e;
+            }
         }
         if (is_class(peek())) {
             std::string n = bump().text;
@@ -1071,18 +1356,30 @@ private:
 
 }  // namespace
 
-Program parse(const std::string& src) {
-    std::vector<Token> raw = lex(src);
+Program parse(const std::vector<Token>& raw) {
     std::vector<Token> tokens;
     tokens.reserve(raw.size());
     for (size_t i = 0; i < raw.size(); ++i) {
-        if (raw[i].is_ident("std") && i + 1 < raw.size() && raw[i + 1].is_p(P::ColonColon)) {
+        const Token& t = raw[i];
+        if (t.is_ident("std") && i + 1 < raw.size() && raw[i + 1].is_p(P::ColonColon)) {
             ++i;
             continue;
         }
-        tokens.push_back(raw[i]);
+        if (t.is_ident() && is_unsupported_keyword(t.text)) {
+            fail("`" + t.text + "` wird von dieser C++-Teilmenge nicht unterstützt", t.span);
+        }
+        if (t.is_p(P::Hash) || t.is_p(P::HashHash)) fail("`#` ausserhalb einer Präprozessor-Direktive", t.span);
+        if (t.kind == TokKind::Other) fail("unerwartetes " + t.describe(), t.span);
+        tokens.push_back(t);
+        if (t.kind == TokKind::Eof) break;
     }
+    if (tokens.empty() || tokens.back().kind != TokKind::Eof) tokens.emplace_back();
     return Parser(std::move(tokens)).program();
+}
+
+Program parse(const std::string& src) {
+    SourceManager sm;
+    return parse(preprocess(src, PreprocessOptions{}, sm).tokens);
 }
 
 }  // namespace cpp2c

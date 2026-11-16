@@ -4,7 +4,9 @@
 
 namespace cpp2c {
 
-std::string CompileError::render(const std::string& src, const std::string& file) const {
+std::string CompileError::render(const std::string& main_src, const std::string& main_file) const {
+    const std::string& src = origin_ ? origin_->text : main_src;
+    const std::string& file = origin_ ? origin_->path : main_file;
     // Zeile heraussuchen
     std::string line_text;
     int line = 1;

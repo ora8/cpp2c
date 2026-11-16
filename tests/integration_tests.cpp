@@ -68,10 +68,10 @@ std::string cc() {
 }
 
 /// cpp2c + C-Compiler; liefert die Ausgabe des Programms.
-std::string stdout_of(const std::string& name, const std::string& src) {
+std::string stdout_of(const std::string& name, const std::string& src, const cpp2c::CompileOptions& opts = {}) {
     std::string c_code;
     try {
-        c_code = cpp2c::compile(src);
+        c_code = cpp2c::compile(src, opts);
     } catch (const cpp2c::CompileError& e) {
         throw test::Failure{"  cpp2c meldet für " + name + ":\n" + e.render(src, name)};
     }
@@ -88,20 +88,27 @@ std::string stdout_of(const std::string& name, const std::string& src) {
 bool have_gpp() { return run("g++ --version >/dev/null 2>&1").code == 0; }
 
 /// Dasselbe Programm mit g++ (ohne optionale Kopier-Elision, wie cpp2c).
-std::string gpp_stdout(const std::string& name, const std::string& src) {
+std::string gpp_stdout(const std::string& name, const std::string& src, const std::string& include_dir = "") {
     fs::path d = work_dir("gpp-" + name);
     write_file(d / "prog.cpp", src);
-    RunResult build = run("g++ -std=c++17 -fno-elide-constructors -w -o " + quote((d / "prog").string()) + " " +
-                          quote((d / "prog.cpp").string()) + " 2>&1");
+    std::string inc = include_dir.empty() ? "" : " -I " + quote(include_dir);
+    RunResult build = run("g++ -std=c++17 -fno-elide-constructors -w" + inc + " -o " + quote((d / "prog").string()) +
+                          " " + quote((d / "prog.cpp").string()) + " 2>&1");
     if (build.code != 0) throw test::Failure{"  g++ lehnt " + name + " ab:\n" + build.out};
     return run(quote((d / "prog").string())).out;
 }
 
 /// Prüft, dass cpp2c und g++ dieselbe Ausgabe liefern; gibt sie zurück.
-std::string wie_gpp(const std::string& name, const std::string& src) {
-    std::string got = stdout_of(name, src);
+/// `dir`: Ordner der Quelldatei (für `#include "..."`).
+std::string wie_gpp(const std::string& name, const std::string& src, const std::string& dir = "") {
+    cpp2c::CompileOptions opts;
+    if (!dir.empty()) {
+        opts.file_name = (fs::path(dir) / (name + ".cpp")).string();
+        opts.include_dirs.push_back(dir);
+    }
+    std::string got = stdout_of(name, src, opts);
     if (have_gpp()) {
-        std::string want = gpp_stdout(name, src);
+        std::string want = gpp_stdout(name, src, dir);
         if (got != want) {
             throw test::Failure{"  Ausgabe von " + name + " weicht von g++ ab\n  cpp2c:\n" + got + "\n  g++:\n" + want};
         }
@@ -126,7 +133,9 @@ TEST(beispiele_wie_erwartet) {
     CHECK(!files.empty());
     for (const auto& f : files) {
         std::string name = f.stem().string();
-        std::string got = stdout_of(name, read_file(f));
+        cpp2c::CompileOptions opts;
+        opts.file_name = f.string();
+        std::string got = stdout_of(name, read_file(f), opts);
         fs::path erw = f;
         erw.replace_extension(".erwartet");
         CHECK(fs::exists(erw));
@@ -135,7 +144,7 @@ TEST(beispiele_wie_erwartet) {
 }
 
 TEST(beispiele_wie_gpp) {
-    for (const auto& f : beispiele()) wie_gpp(f.stem().string(), read_file(f));
+    for (const auto& f : beispiele()) wie_gpp(f.stem().string(), read_file(f), f.parent_path().string());
 }
 
 // ----- Klassensemantik -----------------------------------------------------------
@@ -235,6 +244,121 @@ TEST(schleifen_mit_objekten_und_continue) {
             while (T(n).v < 2) { n++; }
             std::cout << "\n";
         })");
+}
+
+// ----- Templates -----------------------------------------------------------------
+
+TEST(template_vererbung_virtuell_und_lazy) {
+    wie_gpp("template_mix", R"(#include <iostream>
+        using namespace std;
+        template <typename T> class Basis {
+        public:
+            Basis(T w) : wert_(w) { cout << "Basis(" << w << ") "; }
+            virtual ~Basis() { cout << "~Basis "; }
+            virtual T doppelt() const { return wert_ + wert_; }
+            T wert() const { return wert_; }
+        protected:
+            T wert_;
+        };
+        template <typename T> class Abgeleitet : public Basis<T> {
+        public:
+            Abgeleitet(T w, T z) : Basis<T>(w), zusatz_(z) {}
+            ~Abgeleitet() { cout << "~Abgeleitet "; }
+            T doppelt() const override { return Basis<T>::doppelt() + zusatz_; }
+        private:
+            T zusatz_;
+        };
+        class Zaehler : public Basis<int> { public: Zaehler() : Basis<int>(100) {} int doppelt() const override { return -1; } };
+        template <typename T> class Stapel {
+        public:
+            Stapel();
+            ~Stapel();
+            void push(const T& x);
+            T pop();
+            bool leer() const { return n_ == 0; }
+            void nur_fuer_zahlen() { daten_[0] = daten_[0] * 2; }
+        private:
+            T daten_[8];
+            int n_;
+        };
+        template <typename T> Stapel<T>::Stapel() : n_(0) {}
+        template <typename T> Stapel<T>::~Stapel() { cout << "[~Stapel " << n_ << "] "; }
+        template <typename T> void Stapel<T>::push(const T& x) { daten_[n_++] = x; }
+        template <typename T> T Stapel<T>::pop() { return daten_[--n_]; }
+        struct Text { const char* s; Text(const char* x = "") : s(x) {} };
+        template <typename T> T summe(Stapel<T>& s) { T x = T(); while (!s.leer()) x = x + s.pop(); return x; }
+        int main() {
+            Basis<int>* b = new Abgeleitet<int>(3, 4);
+            cout << b->doppelt() << " " << b->wert() << endl;
+            delete b;
+            Zaehler z;
+            Basis<int>& r = z;
+            cout << r.doppelt() << endl;
+            Stapel<int> s;
+            for (int i = 1; i <= 4; i++) s.push(i * i);
+            s.nur_fuer_zahlen();
+            cout << summe(s) << endl;
+            Stapel<Text> t;          // nur_fuer_zahlen() wird hier nie übersetzt
+            t.push(Text("a"));
+            cout << t.pop().s << endl;
+        })");
+}
+
+TEST(template_deduktion_und_ueberladung) {
+    CHECK_EQ(wie_gpp("deduktion", R"(#include <iostream>
+        template <typename T, int N> struct Feld { T d[N]; };
+        template <typename T, int N> int laenge(const Feld<T, N>& f) { return N; }
+        template <typename T> T potenz(T b, int e) { return e == 0 ? T(1) : b * potenz(b, e - 1); }
+        template <typename T> void zeige(const T& x) { std::cout << "allgemein:" << x << " "; }
+        void zeige(int x) { std::cout << "int:" << x << " "; }
+        template <typename T> T groesster(T a, T b) { return a > b ? a : b; }
+        int main() {
+            Feld<double, 7> f;
+            std::cout << laenge(f) << " " << potenz(2, 10) << " " << potenz(1.5, 2) << " ";
+            zeige(3); zeige(2.5); zeige('c'); zeige<int>(4);
+            std::cout << groesster<double>(1, 2.5) << "\n";
+        })"),
+             std::string("7 1024 2.25 int:3 allgemein:2.5 allgemein:c allgemein:4 2.5\n"));
+}
+
+TEST(template_objekt_arrays_und_kopien) {
+    wie_gpp("objektarrays", R"(#include <iostream>
+        struct T {
+            int v;
+            T(int x = 0) : v(x) { std::cout << "+" << v; }
+            T(const T& o) : v(o.v) { std::cout << "c" << v; }
+            T& operator=(const T& o) { v = o.v; std::cout << "=" << v; return *this; }
+            ~T() { std::cout << "-" << v; }
+        };
+        template <typename E, int N> struct Box { E e[N]; };
+        int main() {
+            { T a[3] = {T(1), T(2)}; std::cout << "|"; }
+            std::cout << "\n";
+            { Box<T, 2> b; b.e[0].v = 7; Box<T, 2> c = b; std::cout << "|"; c = b; std::cout << "|"; }
+            std::cout << "\n";
+            T x(4), y(5);
+            T& g = x.v > y.v ? x : y;
+            std::cout << g.v << "\n";
+        })");
+}
+
+// ----- Präprozessor ---------------------------------------------------------------
+
+TEST(praeprozessor_include_pfade) {
+    fs::path d = work_dir("include");
+    fs::create_directories(d / "lib");
+    write_file(d / "lib" / "mathe.h", "#pragma once\n#define DOPPELT(x) (2 * (x))\ninline int drei() { return 3; }\n");
+    write_file(d / "haupt.h", "#ifndef HAUPT_H\n#define HAUPT_H\n#include <mathe.h>\nint vier() { return DOPPELT(2); }\n#endif\n");
+    std::string src = "#include <iostream>\n#include \"haupt.h\"\n#include \"haupt.h\"\n#include <mathe.h>\n"
+                      "int main() { std::cout << drei() + vier() << \" \" << DOPPELT(1 + 1) << std::endl; }\n";
+    write_file(d / "prog.cpp", src);
+    cpp2c::CompileOptions o;
+    o.file_name = (d / "prog.cpp").string();
+    o.include_dirs.push_back((d / "lib").string());
+    CHECK_EQ(stdout_of("include", src, o), std::string("7 4\n"));
+    o.defines.emplace_back("ZUSATZ", "40");
+    CHECK_EQ(stdout_of("define", "#include <iostream>\nint main() { std::cout << ZUSATZ + 2 << std::endl; }", o),
+             std::string("42\n"));
 }
 
 TEST_MAIN

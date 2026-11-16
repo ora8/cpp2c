@@ -13,9 +13,12 @@
 // (Ausdrücke, Überladung) und sema_stmt.cpp (Anweisungen, Rümpfe) verteilt.
 #pragma once
 
+#include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -66,8 +69,31 @@ struct Slot {
     bool is_dtor = false;
 };
 
+/// Wert eines Template-Arguments.
+struct TemplateValue {
+    bool is_type = true;
+    Type type;
+    int64_t value = 0;
+};
+
+struct ClassTemplate {
+    const ast::ClassDecl* decl = nullptr;
+    const std::vector<ast::TemplateParam>* params = nullptr;
+    std::vector<const ast::Item*> members;     // Definitionen ausserhalb der Klasse
+    std::map<std::string, ClassId> instances;  // Schlüssel: kodierte Argumente
+};
+
+struct FuncTemplate {
+    const ast::FuncDecl* decl = nullptr;
+    const std::vector<ast::TemplateParam>* params = nullptr;
+    std::map<std::string, FnId> instances;
+};
+
 struct Class {
-    std::string name;
+    std::string name;    // für Meldungen, bei Instanzen z. B. `Stapel<int>`
+    std::string c_name;  // Name in C, z. B. `Stapel_i`
+    std::optional<std::string> tmpl;   // Instanz dieses Klassentemplates
+    std::vector<TemplateValue> targs;
     bool defined = false;
     Span span;
     std::optional<ClassId> base;
@@ -114,6 +140,10 @@ struct Func {
     std::optional<Body> body;
     std::optional<Implicit> implicit;
     bool builtin = false, variadic = false;
+    bool from_template = false;  // Instanz eines Funktionstemplates
+    bool lazy = false;           // nur übersetzen, wenn benutzt (Template-Instanzen)
+    bool used = false;
+    std::string context;         // Zusatz für Fehlermeldungen, z. B. "bei der Instanziierung von ..."
     Span span;
 
     std::vector<Type> param_types() const {
@@ -176,14 +206,40 @@ private:
     std::vector<std::string> global_order_;
     Ctx cx_;
     int tmp_counter_ = 0;
+    std::map<std::string, ClassTemplate> class_templates_;
+    std::map<std::string, std::vector<FuncTemplate>> fn_templates_;
+    std::deque<std::unique_ptr<ast::Item>> owned_;  // instanziierte Syntaxbäume
+    bool declarations_done_ = false;
+
+    // ----- sema_template.cpp: Templates --------------------------------------
+    int64_t const_value(const ast::Expr& e) const;
+    std::vector<TemplateValue> template_values(const std::vector<ast::TemplateParam>& params,
+                                               const std::vector<ast::TemplateArg>& args, Span span,
+                                               const std::string& what);
+    std::string template_key(const std::vector<TemplateValue>& vals) const;
+    std::string template_display(const std::string& name, const std::vector<TemplateValue>& vals) const;
+    ClassId instantiate_class(const std::string& name, const std::vector<ast::TemplateArg>& args, Span span);
+    void apply_template_member(const ast::Item& item, ClassId inst);
+    FnId instantiate_function(const std::string& name, size_t index, const std::vector<TemplateValue>& vals,
+                              Span span);
+    std::vector<FnId> template_candidates(const std::string& name, bool has_targs,
+                                          const std::vector<ast::TemplateArg>& targs,
+                                          const std::vector<TExprP>& args, Span span);
+    bool deduce(const ast::AType& pattern, const Type& arg, const std::set<std::string>& fixed,
+                std::map<std::string, TemplateValue>& b, bool top) const;
+    std::string short_name(ClassId c) const { return classes_[c].tmpl ? *classes_[c].tmpl : classes_[c].name; }
+    void name_class(ClassId id);
+    void name_late_free(FnId f);
+    void check_class_complete(ClassId id) const;
+    ClassId scoped_class(const ast::Expr& e);
 
     // ----- sema.cpp: Deklarationen -------------------------------------------
     void add_builtins();
-    Type resolve_type(const ast::AType& t, Span span) const;
+    Type resolve_type(const ast::AType& t, Span span);
     void require_complete(const Type& t, Span span) const;
     std::optional<std::string> base_path(ClassId d, ClassId b) const;
     bool is_derived(ClassId d, ClassId b) const { return base_path(d, b).has_value(); }
-    std::vector<Param> resolve_params(const std::vector<ast::ParamDecl>& params) const;
+    std::vector<Param> resolve_params(const std::vector<ast::ParamDecl>& params);
     FnId add_func(Func f);
     void declare_item(const ast::Item& item);
     FnId declare_free(const ast::FuncDecl& f);
@@ -217,6 +273,7 @@ private:
     std::optional<std::vector<FnId>> find_methods(ClassId cls, const std::string& name) const;
     bool is_friend(ClassId owner) const;
     void check_access(ClassId owner, Access access, const std::string& what, Span span) const;
+    void require_defined(ClassId owner, const StaticInfo& st, Span span) const;
     std::optional<int> rank(const TExprP& e, const Type& to) const;
     TExprP convert(const TExprP& e, const Type& to, Span span);
     TExprP class_value(const TExprP& e, ClassId to, Span span) const;
@@ -227,7 +284,7 @@ private:
                  const std::string& what, Span span) const;
     std::vector<TArg> build_args(FnId f, const std::vector<TExprP>& args, Span span);
     TExprP make_call(FnId f, TExprP obj, const std::vector<TExprP>& args, bool qualified, Span span);
-    std::optional<FnId> find_operator(const std::string& sym, const TExprP& l, const TExprP* r, Span span) const;
+    std::optional<FnId> find_operator(const std::string& sym, const TExprP& l, const TExprP* r, Span span);
     TExprP operator_call(FnId f, const TExprP& l, const TExprP* r, Span span);
     TExprP overloaded(const std::string& sym, const TExprP& l, const TExprP* r, Span span);
     TExprP assign_class(const TExprP& dst, const TExprP& src, Span span);

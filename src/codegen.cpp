@@ -111,7 +111,7 @@ private:
     std::string out_;
     int indent_ = 0;
     int counter_ = 0;
-    std::vector<std::vector<std::pair<std::string, ClassId>>> scopes_;
+    std::vector<std::vector<std::pair<std::string, Type>>> scopes_;  // Objekte mit Destruktor
     std::vector<LoopInfo> loops_;
     std::vector<std::pair<std::string, ClassId>> temps_;  // des laufenden vollständigen Ausdrucks
     Type ret_;
@@ -276,12 +276,36 @@ private:
 
     // ----- Lebensdauer -------------------------------------------------------
 
-    void destroy(const std::string& lv, ClassId c) {
+    std::string dtor_call(const std::string& lv, ClassId c) const {
         const auto& d = p_.classes[c].dtor;
-        if (!d) return;
+        if (!d) return "";
         const auto& [f, sc] = *d;
-        if (sc == c) line(f + "(" + addr(lv) + ");");
-        else line(f + "((struct " + class_name(sc) + " *)" + addr(lv) + ");");
+        if (sc == c) return f + "(" + addr(lv) + ");";
+        return f + "((struct " + class_name(sc) + " *)" + addr(lv) + ");";
+    }
+
+    void destroy(const std::string& lv, ClassId c) {
+        std::string call = dtor_call(lv, c);
+        if (!call.empty()) line(call);
+    }
+
+    /// Zerstört ein Objekt oder – rückwärts – alle Elemente eines Objekt-Arrays.
+    void destroy_typed(const std::string& lv, const Type& ty) {
+        if (ty.is_class()) return destroy(lv, ty.cls);
+        if (!ty.is(TypeKind::Array) || !ty.elem().is_class()) return;
+        std::string k = fresh("_k");
+        std::string call = dtor_call(lv + "[" + k + "]", ty.elem().cls);
+        if (!call.empty()) line("for (size_t " + k + " = " + std::to_string(ty.len) + "; " + k + "-- > 0;) " + call);
+    }
+
+    /// `for`-Schleife über alle Elemente; `body` bekommt den Elementausdruck.
+    void each_element(const std::string& /*dest*/, const Type& ty, const std::function<void(const std::string&)>& body) {
+        std::string i = fresh("_i");
+        line("for (size_t " + i + " = 0; " + i + " < " + std::to_string(ty.len) + "; " + i + "++) {");
+        ++indent_;
+        body(i);
+        --indent_;
+        line("}");
     }
 
     void register_temp(const std::string& name, ClassId c) {
@@ -297,10 +321,10 @@ private:
 
     /// Objekte der Blöcke ab `depth` zerstören (ohne sie zu verlassen).
     void destroy_scopes_from(size_t depth) {
-        std::vector<std::pair<std::string, ClassId>> objs;
+        std::vector<std::pair<std::string, Type>> objs;
         for (size_t i = scopes_.size(); i-- > depth;)
             for (auto it = scopes_[i].rbegin(); it != scopes_[i].rend(); ++it) objs.push_back(*it);
-        for (const auto& [o, c] : objs) destroy(o, c);
+        for (const auto& [o, t] : objs) destroy_typed(o, t);
     }
 
     void scoped(const std::vector<TStmt>& list) {
@@ -309,7 +333,7 @@ private:
         auto objs = std::move(scopes_.back());
         scopes_.pop_back();
         if (!ends_with_jump(list))
-            for (auto it = objs.rbegin(); it != objs.rend(); ++it) destroy(it->first, it->second);
+            for (auto it = objs.rbegin(); it != objs.rend(); ++it) destroy_typed(it->first, it->second);
     }
 
     /// Führt `f` aus und fängt den erzeugten Code separat ab.
@@ -353,7 +377,7 @@ private:
             case TSK::Decl:
                 decl_stmt(s.name, s.ty, *s.init);
                 end_full_expr();
-                if (s.destroy) scopes_.back().emplace_back(s.name, *s.destroy);
+                if (s.destroy) scopes_.back().emplace_back(s.name, s.ty);
                 return;
             case TSK::Init: {
                 std::string d = expr(s.e);
@@ -376,7 +400,7 @@ private:
                 line(lv + " = " + target + ";");
                 return;
             }
-            case TSK::Destroy: destroy(expr(s.e), s.cls); return;
+            case TSK::Destroy: destroy_typed(expr(s.e), s.e->ty); return;
             case TSK::If: {
                 std::string cv = cond_value(s.e);
                 line("if (" + cond_text(cv, s.e) + ") {");
@@ -532,7 +556,7 @@ private:
         }
         auto objs = std::move(scopes_.back());
         scopes_.pop_back();
-        for (auto it = objs.rbegin(); it != objs.rend(); ++it) destroy(it->first, it->second);
+        for (auto it = objs.rbegin(); it != objs.rend(); ++it) destroy_typed(it->first, it->second);
         --indent_;
         line("}");
     }
@@ -587,9 +611,39 @@ private:
         switch (init.kind) {
             case VIK::None: return;
             case VIK::Expr:
-                if (ty.is_class()) class_into(init.e, dest);
-                else if (ty.is(TypeKind::Array)) line("memcpy(" + dest + ", " + expr(init.e) + ", sizeof(" + dest + "));");
-                else line(dest + " = " + expr(init.e) + ";");
+                if (ty.is_class()) {
+                    class_into(init.e, dest);
+                } else if (ty.is(TypeKind::Array) && ty.elem().is_class() && p_.classes[ty.elem().cls].copy) {
+                    std::string src = expr(init.e);
+                    const std::string& f = *p_.classes[ty.elem().cls].copy;
+                    each_element(dest, ty, [&](const std::string& i) {
+                        line(f + "(&" + dest + "[" + i + "], &" + src + "[" + i + "]);");
+                    });
+                } else if (ty.is(TypeKind::Array)) {
+                    line("memcpy(" + dest + ", " + expr(init.e) + ", sizeof(" + dest + "));");
+                } else {
+                    line(dest + " = " + expr(init.e) + ";");
+                }
+                return;
+            case VIK::AssignFrom: {
+                std::string src = expr(init.e);
+                if (ty.is(TypeKind::Array) && ty.elem().is_class() && p_.classes[ty.elem().cls].assign_any) {
+                    const std::string& f = *p_.classes[ty.elem().cls].assign_any;
+                    each_element(dest, ty, [&](const std::string& i) {
+                        line(f + "(&" + dest + "[" + i + "], &" + src + "[" + i + "]);");
+                    });
+                } else if (ty.is(TypeKind::Array)) {
+                    line("memcpy(" + dest + ", " + src + ", sizeof(" + dest + "));");
+                } else {
+                    line(dest + " = " + src + ";");
+                }
+                return;
+            }
+            case VIK::Each:
+                each_element(dest, ty, [&](const std::string& i) { apply_init(dest + "[" + i + "]", ty.elem(), *init.seq[0]); });
+                return;
+            case VIK::Elements:
+                for (size_t k = 0; k < init.seq.size(); ++k) apply_init(dest + "[" + std::to_string(k) + "]", ty.elem(), *init.seq[k]);
                 return;
             case VIK::Ctor: {
                 std::string a = addr(dest);
@@ -623,6 +677,23 @@ private:
     /// Konstruiert ein Klassenobjekt in `dest` aus `e` – an Ort und Stelle bei
     /// temporären Werten, sonst mit dem Kopierkonstruktor.
     void class_into(const TExprP& e, const std::string& dest) {
+        if (e->kind == TKind::Cond && !e->lvalue) {
+            // `c ? a : b` mit Objekten: den gewählten Zweig direkt am Ziel bauen
+            std::string cv = expr(e->a);
+            line("if (" + strip_parens(cv) + ") {");
+            for (const TExprP& branch : {e->b, e->c}) {
+                if (branch == e->c) line("} else {");
+                ++indent_;
+                size_t mark = temps_.size();
+                class_into(branch, dest);
+                std::vector<std::pair<std::string, ClassId>> t(temps_.begin() + static_cast<long>(mark), temps_.end());
+                temps_.resize(mark);
+                for (auto it = t.rbegin(); it != t.rend(); ++it) destroy(it->first, it->second);
+                --indent_;
+            }
+            line("}");
+            return;
+        }
         if (e->kind == TKind::Construct) {
             apply_init(dest, Type::class_(e->cls), *e->init);
             return;
@@ -790,6 +861,7 @@ private:
     }
 
     std::string conditional(const TExprP& e) {
+        if (e->ty.is_class() && !e->lvalue) return class_lvalue(e);
         std::string cv = expr(e->a);
         size_t mark = temps_.size();
         auto split = [&] {
@@ -801,6 +873,28 @@ private:
         auto ta = split();
         auto [pb, bv] = capture(1, [&] { return expr(e->c); });
         auto tb = split();
+        if (e->ty.is_class()) {
+            // Lvalue-Ergebnis: über Zeiger auswählen
+            if (pa.empty() && pb.empty() && ta.empty() && tb.empty()) {
+                return "(*(" + cv + " ? " + addr(av) + " : " + addr(bv) + "))";
+            }
+            std::string p = fresh("_p");
+            line(decl(Type::ptr(e->ty, false), p) + ";");
+            line("if (" + strip_parens(cv) + ") {");
+            out_ += pa;
+            ++indent_;
+            line(p + " = " + addr(av) + ";");
+            --indent_;
+            line("} else {");
+            out_ += pb;
+            ++indent_;
+            line(p + " = " + addr(bv) + ";");
+            --indent_;
+            line("}");
+            temps_.insert(temps_.end(), ta.begin(), ta.end());
+            temps_.insert(temps_.end(), tb.begin(), tb.end());
+            return "(*" + p + ")";
+        }
         if (pa.empty() && pb.empty() && ta.empty() && tb.empty()) return "(" + cv + " ? " + av + " : " + bv + ")";
         std::string t = e->ty.is_void() ? "" : fresh("_t");
         if (!t.empty()) line(decl(e->ty, t) + ";");

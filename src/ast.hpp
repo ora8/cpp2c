@@ -16,27 +16,73 @@
 
 namespace cpp2c::ast {
 
+struct TemplateArg;
+
 /// Typ in Quelltextform.
 struct AType {
-    enum Kind { Void, PrimT, Class, Auto, Ostream, Ptr, Ref, Array } kind = Void;
+    enum Kind {
+        Void, PrimT, Class, Auto, Ostream, Ptr, Ref, Array,
+        TParam,      // Template-Typparameter `T` (name)
+        TemplateId,  // `Name<args>` (name, targs)
+        Resolved,    // bei der Instanziierung eingesetzter Typ (resolved)
+    } kind = Void;
     Prim prim = Prim::Int;                // PrimT
-    std::string name;                     // Class
+    std::string name;                     // Class, TParam, TemplateId
     std::shared_ptr<const AType> inner;   // Ptr, Ref, Array
     bool konst = false;                   // Ptr/Ref: Ziel ist `const`
     std::optional<uint64_t> len;          // Array (fehlt bei `int a[] = {...}`)
+    std::string len_param;                // Array mit Länge aus Template-Parameter `T a[N]`
+    std::vector<TemplateArg> targs;       // TemplateId
+    std::shared_ptr<const Type> resolved; // Resolved
 
-    static AType simple(Kind k) {
-        AType t;
-        t.kind = k;
-        return t;
-    }
-    static AType wrap(Kind k, AType inner, bool konst) {
-        AType t;
-        t.kind = k;
-        t.inner = std::make_shared<const AType>(std::move(inner));
-        t.konst = konst;
-        return t;
-    }
+    // Definitionen weiter unten – `TemplateArg` muss dafür vollständig sein.
+    AType();
+    AType(const AType&);
+    AType(AType&&) noexcept;
+    AType& operator=(const AType&);
+    AType& operator=(AType&&) noexcept;
+    ~AType();
+    static AType simple(Kind k);
+    static AType wrap(Kind k, AType inner, bool konst);
+};
+
+struct Expr;
+
+/// Template-Argument: Typ oder konstanter Ausdruck.
+struct TemplateArg {
+    bool is_type = true;
+    AType type;
+    std::shared_ptr<const Expr> value;
+};
+
+inline AType::AType() = default;
+inline AType::AType(const AType&) = default;
+inline AType::AType(AType&&) noexcept = default;
+inline AType& AType::operator=(const AType&) = default;
+inline AType& AType::operator=(AType&&) noexcept = default;
+inline AType::~AType() = default;
+
+inline AType AType::simple(Kind k) {
+    AType t;
+    t.kind = k;
+    return t;
+}
+
+inline AType AType::wrap(Kind k, AType inner, bool konst) {
+    AType t;
+    t.kind = k;
+    t.inner = std::make_shared<const AType>(std::move(inner));
+    t.konst = konst;
+    return t;
+}
+
+/// Template-Parameter: `typename T`, `class T = int`, `int N = 3`.
+struct TemplateParam {
+    std::string name;
+    bool is_type = true;
+    AType value_type;                 // bei Wertparametern, z. B. `int`
+    std::optional<TemplateArg> def;   // Standardwert
+    Span span;
 };
 
 enum class Access { Public, Protected, Private };
@@ -61,8 +107,8 @@ enum class EK {
     Bool,       // flag
     Null,
     This,
-    Name,       // s1
-    Scoped,     // s1::s2
+    Name,       // s1, optional mit Template-Argumenten (has_targs, targs)
+    Scoped,     // s1::s2; bei Klassentemplates steht die Template-ID in `type`
     Construct,  // type(args), flag = geschweifte Klammern
     Call,       // a(args)
     Member,     // a.s1 bzw. a->s1 (flag = Pfeil)
@@ -90,6 +136,8 @@ struct Expr {
     bool has_bop = false;
     ExprP a, b, c;
     std::vector<ExprP> args;
+    bool has_targs = false;
+    std::vector<TemplateArg> targs;
 };
 
 struct Init {
@@ -197,7 +245,8 @@ struct Member {
 };
 
 struct BaseSpec {
-    std::string name;
+    std::string name;  // Klassen- bzw. Templatename
+    AType type;        // Class oder TemplateId
     Access access;
     Span span;
 };
@@ -223,6 +272,9 @@ enum class OOK { Method, Ctor, Dtor };
 
 struct Item {
     IK kind = IK::Class;
+    bool is_template = false;
+    std::vector<TemplateParam> tparams;   // `template <...>`
+    std::vector<TemplateArg> class_targs; // OutOfLine/StaticFieldDef eines Klassentemplates: `K<T>::`
     ClassDecl cls;
     FuncDecl func;
     std::string class_name;

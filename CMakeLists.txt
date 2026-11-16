@@ -20,10 +20,12 @@ add_library(cpp2c_lib STATIC
     src/error.cpp
     src/lexer.cpp
     src/types.cpp
+    src/preprocessor.cpp
     src/parser.cpp
     src/sema.cpp
     src/sema_expr.cpp
     src/sema_stmt.cpp
+    src/sema_template.cpp
     src/codegen.cpp
     src/compiler.cpp)
 target_include_directories(cpp2c_lib PUBLIC src)

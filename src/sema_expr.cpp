@@ -176,6 +176,14 @@ void Sema::check_access(ClassId owner, Access access, const std::string& what, S
     fail("`" + classes_[owner].name + "::" + what + "` ist " + kind, span);
 }
 
+void Sema::require_defined(ClassId owner, const StaticInfo& st, Span span) const {
+    if (st.defined) return;
+    const std::string& c = classes_[owner].name;
+    fail("statisches Feld `" + c + "::" + st.name + "` wird benutzt, aber nie definiert (z. B. `int " + c + "::" +
+             st.name + " = 0;`)",
+         span);
+}
+
 // ----- Konvertierungen ---------------------------------------------------------
 
 std::optional<int> Sema::rank(const TExprP& e, const Type& to) const {
@@ -355,6 +363,14 @@ FnId Sema::pick(const std::vector<Scored>& cands, const std::string& what, const
                                   [&](const Scored& o) { return o.f == b->f || o.ranks != b->ranks; });
         if (unique) return b->f;
     }
+    // Gleich gut: eine gewöhnliche Funktion hat Vorrang vor einer Template-Instanz.
+    if (!best.empty()) {
+        std::vector<FnId> plain;
+        for (const auto& c : cands)
+            if (c.ranks == best[0]->ranks && !funcs_[c.f].from_template) plain.push_back(c.f);
+        bool all_equal = std::all_of(best.begin(), best.end(), [&](const Scored* x) { return x->ranks == best[0]->ranks; });
+        if (all_equal && plain.size() == 1) return plain[0];
+    }
     fail("Aufruf von `" + what + "` ist mehrdeutig", span);
 }
 
@@ -395,6 +411,7 @@ std::vector<TArg> Sema::build_args(FnId f, const std::vector<TExprP>& args, Span
 }
 
 TExprP Sema::make_call(FnId f, TExprP obj, const std::vector<TExprP>& args, bool qualified, Span span) {
+    funcs_[f].used = true;
     const Func func = funcs_[f];
     bool dispatch = func.is_virtual && !qualified && !func.is_static;
     if (!func.is_defined() && !dispatch) fail("`" + func.name + "` ist deklariert, aber nicht definiert", span);
@@ -443,7 +460,7 @@ TExprP Sema::make_call(FnId f, TExprP obj, const std::vector<TExprP>& args, bool
     return call;
 }
 
-std::optional<FnId> Sema::find_operator(const std::string& sym, const TExprP& l, const TExprP* r, Span span) const {
+std::optional<FnId> Sema::find_operator(const std::string& sym, const TExprP& l, const TExprP* r, Span span) {
     std::string name = "operator" + sym;
     std::vector<TExprP> member_args, free_args{l};
     if (r) {
@@ -457,11 +474,11 @@ std::optional<FnId> Sema::find_operator(const std::string& sym, const TExprP& l,
                 if (auto s = score(f, &l, member_args)) scored.push_back(Scored{f, *s});
         }
     }
-    auto it = free_fns_.find(name);
-    if (it != free_fns_.end()) {
-        for (FnId f : it->second)
-            if (auto s = score(f, nullptr, free_args)) scored.push_back(Scored{f, *s});
-    }
+    std::vector<FnId> frees;
+    if (auto it = free_fns_.find(name); it != free_fns_.end()) frees = it->second;
+    for (FnId f : template_candidates(name, false, {}, free_args, span)) frees.push_back(f);
+    for (FnId f : frees)
+        if (auto s = score(f, nullptr, free_args)) scored.push_back(Scored{f, *s});
     if (scored.empty()) return std::nullopt;
     return pick(scored, name, free_args, span);
 }
@@ -510,6 +527,7 @@ void Sema::require_concrete(ClassId c, Span span) const {
 }
 
 VarInitP Sema::ctor_call(FnId f, const std::vector<TExprP>& args, Span span) {
+    funcs_[f].used = true;
     const Func func = funcs_[f];
     if (func.cls) check_access(*func.cls, func.access, func.name, span);
     if (!func.is_defined()) fail("Konstruktor `" + func.name + "` ist deklariert, aber nicht definiert", span);
@@ -584,6 +602,25 @@ VarInitP Sema::class_init(ClassId c, const ast::Init& init, Span span) {
 
 VarInitP Sema::init_for(const Type& ty, const ast::Init& init, Span span) {
     if (ty.is_class()) return class_init(ty.cls, init, span);
+    if (ty.is(TypeKind::Array) && ty.elem().is_class()) {
+        ClassId ec = ty.elem().cls;
+        require_concrete(ec, span);
+        if (init.kind == ast::Init::None) {
+            VarInitP d = default_init(ec, span);
+            if (d->kind == VIK::None) return d;
+            auto v = vi(VIK::Each);
+            v->seq = {d};
+            return v;
+        }
+        if (init.kind != ast::Init::Brace) fail("Arrays werden mit `{...}` initialisiert", span);
+        if (init.list.size() > ty.len) fail("zu viele Initialisierer für das Array", span);
+        auto v = vi(VIK::Elements);
+        for (size_t k = 0; k < ty.len; ++k) {
+            if (k < init.list.size()) v->seq.push_back(ctor_init(ec, {expr(*init.list[k])}, false, init.list[k]->span));
+            else v->seq.push_back(ctor_init(ec, {}, true, span));
+        }
+        return v;
+    }
     if (ty.is(TypeKind::Array)) {
         if (init.kind == ast::Init::None) return vi(VIK::None);
         if (init.kind != ast::Init::Brace) fail("Arrays werden mit `{...}` initialisiert", span);
@@ -622,11 +659,12 @@ TExprP Sema::expr(const ast::Expr& e) {
             return mk_text(TKind::Var, "this", Type::ptr(Type::class_(*cx_.cls), cx_.this_const));
         case EK::Name: return name_expr(e.s1, span);
         case EK::Scoped: {
-            ClassId cid = class_ids_.at(e.s1);
+            ClassId cid = scoped_class(e);
             ClassId owner;
             StaticInfo st;
             if (!find_static(cid, e.s2, owner, st)) fail("`" + e.s1 + "::" + e.s2 + "` ist kein statisches Feld", span);
             check_access(owner, st.access, e.s2, span);
+            require_defined(owner, st, span);
             auto v = mk_lv(TKind::Var, st.ty, st.konst);
             v->s = st.c_name;
             return v;
@@ -686,9 +724,14 @@ TExprP Sema::expr(const ast::Expr& e) {
             else if (x.is(TypeKind::Ptr) && y.is(TypeKind::NullPtr)) ty = x;
             else if (x.is(TypeKind::NullPtr) && y.is(TypeKind::Ptr)) ty = y;
             else if (x == y && (x.is(TypeKind::Ptr) || x.is_void())) ty = x;
-            else if (x.is_class() && y.is_class()) fail("`?:` mit Objekten wird nicht unterstützt", span);
+            else if (x.is_class() && y.is_class() && x.cls == y.cls) ty = x;
             else fail("`?:` mit unverträglichen Typen `" + type_name(x) + "` und `" + type_name(y) + "`", span);
             auto c = mk(TKind::Cond, ty);
+            if (ty.is_class()) {
+                // zwei Lvalues ergeben wieder einen Lvalue (ohne Kopie)
+                c->lvalue = av->lvalue && bv->lvalue;
+                c->konst = av->konst || bv->konst;
+            }
             c->a = cv;
             c->b = av;
             c->c = bv;
@@ -780,6 +823,7 @@ TExprP Sema::name_expr(const std::string& name, Span span) {
         StaticInfo st;
         if (find_static(*cx_.cls, name, owner, st)) {
             check_access(owner, st.access, name, span);
+            require_defined(owner, st, span);
             auto v = mk_lv(TKind::Var, st.ty, st.konst);
             v->s = st.c_name;
             return v;
@@ -827,6 +871,7 @@ TExprP Sema::field_access(const TExprP& obj, const std::string& name, Span span)
     StaticInfo st;
     if (find_static(cls, name, owner, st)) {
         check_access(owner, st.access, name, span);
+        require_defined(owner, st, span);
         auto v = mk_lv(TKind::Var, st.ty, st.konst);
         v->s = st.c_name;
         return v;
@@ -841,6 +886,11 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
             const std::string& n = callee.s1;
             if (lookup_local(n)) fail("`" + n + "` ist keine Funktion", span);
             std::vector<TExprP> args = exprs(args_ast);
+            if (callee.has_targs) {
+                std::vector<FnId> cands = template_candidates(n, true, callee.targs, args, span);
+                FnId f = resolve(cands, nullptr, args, n, span);
+                return make_call(f, nullptr, args, false, span);
+            }
             if (cx_.cls) {
                 if (auto ms = find_methods(*cx_.cls, n)) {
                     TExprP obj = cx_.has_this ? this_obj() : nullptr;
@@ -849,13 +899,15 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
                 }
             }
             auto it = free_fns_.find(n);
-            if (it == free_fns_.end()) fail("unbekannte Funktion `" + n + "`", span);
-            std::vector<FnId> fs = it->second;
+            if (it == free_fns_.end() && !fn_templates_.count(n)) fail("unbekannte Funktion `" + n + "`", span);
+            std::vector<FnId> fs;
+            if (it != free_fns_.end()) fs = it->second;
+            for (FnId f : template_candidates(n, false, {}, args, span)) fs.push_back(f);
             FnId f = resolve(fs, nullptr, args, n, span);
             return make_call(f, nullptr, args, false, span);
         }
         case EK::Scoped: {
-            ClassId cid = class_ids_.at(callee.s1);
+            ClassId cid = scoped_class(callee);
             auto ms = find_methods(cid, callee.s2);
             if (!ms) fail("`" + callee.s1 + "` hat keine Methode `" + callee.s2 + "`", span);
             std::vector<TExprP> args = exprs(args_ast);

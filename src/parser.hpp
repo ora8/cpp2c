@@ -7,7 +7,10 @@
 
 namespace cpp2c {
 
-/// Zerlegt und parst den Quelltext. Wirft `CompileError`.
+/// Parst die (vorverarbeiteten) Tokens. Wirft `CompileError`.
+ast::Program parse(const std::vector<Token>& tokens);
+
+/// Bequemlichkeit für Tests: vorverarbeiten und parsen.
 ast::Program parse(const std::string& src);
 
 }  // namespace cpp2c

@@ -1,10 +1,14 @@
 // Lexer: zerlegt C++-Quelltext in Tokens.
 //
-// `#include`-Zeilen werden überlesen (die Standardbibliothek ist eingebaut),
-// andere Präprozessor-Direktiven werden abgelehnt.
+// Der Lexer kennt keine Präprozessor-Direktiven; er liefert `#` und `##` als
+// gewöhnliche Tokens und merkt sich pro Token, ob es am Zeilenanfang steht und
+// ob Leerraum davor stand. Daraus baut der Präprozessor Direktiven und
+// Makros. Zeilenfortsetzungen (`\` am Zeilenende) werden hier entfernt.
 #pragma once
 
 #include <cstdint>
+#include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -25,7 +29,7 @@ enum class Kw {
     Class, Struct, Public, Private, Protected, Virtual, Override, Const, Static, Inline,
     Explicit, Friend, Void, Bool, Char, Short, Int, Long, Unsigned, Signed, Float, Double,
     Auto, If, Else, While, Do, For, Break, Continue, Return, New, Delete, Nullptr, This,
-    True, False, Operator, Using, Namespace, StaticCast, Default,
+    True, False, Operator, Using, Namespace, StaticCast, Default, Template, Typename,
 };
 
 enum class P {
@@ -33,13 +37,23 @@ enum class P {
     Dot, Arrow, Question, Tilde, Bang, Plus, Minus, Star, Slash, Percent, Amp, Pipe,
     Caret, Shl, Shr, AndAnd, OrOr, Assign, EqEq, Ne, Lt, Le, Gt, Ge, PlusPlus,
     MinusMinus, PlusEq, MinusEq, StarEq, SlashEq, PercentEq, AmpEq, PipeEq, CaretEq,
-    ShlEq, ShrEq,
+    ShlEq, ShrEq, Hash, HashHash, Ellipsis,
 };
 
 const char* kw_name(Kw k);
 const char* p_symbol(P p);
 
-enum class TokKind { Int, Float, Char, Str, Ident, Kw, P, Eof };
+/// C++-Schlüsselwörter, die diese Teilmenge nicht kennt (werden nach dem
+/// Präprozessor als Fehler gemeldet).
+bool is_unsupported_keyword(std::string_view word);
+
+/// `Other`: einzelnes Zeichen, das in C++ kein Token bilden kann (z. B. `@` oder
+/// ein Umlaut). Erst der Parser meldet es – in `#if 0`-Blöcken stört es nicht.
+enum class TokKind { Int, Float, Char, Str, Ident, Kw, P, Other, Eof };
+
+/// Namen der Makros, die beim Erzeugen eines Tokens schon expandiert wurden
+/// (verhindert endlose Rekursion).
+using HideSet = std::shared_ptr<const std::set<std::string>>;
 
 struct Token {
     TokKind kind = TokKind::Eof;
@@ -51,16 +65,23 @@ struct Token {
     Kw kw{};
     P p{};
     Span span;
+    std::string raw;       // Schreibweise im Quelltext
+    bool bol = false;      // erstes Token einer Zeile
+    bool space = false;    // Leerraum davor
+    HideSet hide;          // Präprozessor
 
     bool is_p(P x) const { return kind == TokKind::P && p == x; }
     bool is_kw(Kw k) const { return kind == TokKind::Kw && kw == k; }
     bool is_ident() const { return kind == TokKind::Ident; }
     bool is_ident(std::string_view n) const { return kind == TokKind::Ident && text == n; }
+    /// Bezeichner oder Schlüsselwort mit dieser Schreibweise (für Makronamen).
+    bool is_word() const { return kind == TokKind::Ident || kind == TokKind::Kw; }
     /// Beschreibung für Fehlermeldungen, z. B. "`;`" oder "Bezeichner `x`".
     std::string describe() const;
 };
 
 /// Zerlegt den Quelltext; das letzte Token ist immer `Eof`.
-std::vector<Token> lex(const std::string& src);
+/// `file` wird in alle Positionen eingetragen.
+std::vector<Token> lex(const std::string& src, int file = 0);
 
 }  // namespace cpp2c

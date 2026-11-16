@@ -1,21 +1,21 @@
 # cpp2c
 
 Ein Compiler, **geschrieben in C++20**, der eine **Teilmenge von C++ nach C11** übersetzt.
-Der Schwerpunkt liegt auf **Klassen**. Er zeigt konkret, was ein C++-Compiler hinter den
-Kulissen tut:
+Der Schwerpunkt liegt auf **Klassen** und **Templates**, dazu kommt ein vollständiger
+**Präprozessor**. Er zeigt konkret, was ein C++-Compiler hinter den Kulissen tut:
 - aus Klassen werden `struct`s und aus Methoden Funktionen mit `this`-Zeiger,
 - aus virtuellen Methoden werden vtables,
-- Konstruktoren und Destruktoren werden zu genau den richtigen Zeitpunkten aufgerufen.
+- Konstruktoren und Destruktoren werden zu genau den richtigen Zeitpunkten aufgerufen,
+- jede Template-Instanz wird eine eigene Klasse bzw. Funktion (`Stapel<int>` → `struct Stapel_i`).
 
 Keine externen Abhängigkeiten, nur ein C++20-Compiler und CMake.
 
-Es gibt dasselbe Projekt auch in Rust: [`../rust-cpp2c`](../rust-cpp2c). Beide Versionen
-haben dieselbe Architektur und erzeugen (bis auf die Schreibweise einzelner
-Gleitkomma-Literale) denselben C-Code.
+Es gibt eine ältere Version desselben Projekts in Rust: [`../rust-cpp2c`](../rust-cpp2c)
+(gleiche Architektur, aber ohne Präprozessor und Templates).
 
 ```text
-Quelltext ─► Lexer ─► Parser ─► Semantik ─► Codegenerierung ─► C-Code ─► cc ─► Programm
-             Tokens    AST      TIR (typisiert, „abgesenkt“)
+Quelltext ─► Lexer ─► Präprozessor ─► Parser ─► Semantik ─► Codegenerierung ─► C-Code ─► cc
+             Tokens   Tokens          AST       TIR (typisiert, „abgesenkt“)
 ```
 
 ## Bauen
@@ -55,6 +55,15 @@ C-Code auf die Standardausgabe:
 | `-o <datei>`  | C-Ausgabe in `<datei>` (`-` = Standardausgabe), Standard: `<quelle>.c` |
 | `-r`, `--run` | mit dem C-Compiler übersetzen (`-lm`) und sofort ausführen             |
 | `--cc <cc>`   | C-Compiler wählen (Standard: `$CC`, sonst `cc`)                        |
+| `-I <ordner>` | Suchpfad für `#include` (mehrfach, auch `-Iordner`)                    |
+| `-D NAME[=W]` | Makro definieren (auch `-DNAME=W`)                                     |
+| `-E`          | nur den Präprozessor ausführen und das Ergebnis ausgeben               |
+
+Nur vorverarbeiten, etwa um Makros zu verstehen:
+
+```bash
+./build/cpp2c -E beispiele/makros.cpp
+```
 
 ## Beispiel
 
@@ -120,6 +129,70 @@ int main(void) {
 }
 ```
 
+## Präprozessor
+
+Der Präprozessor arbeitet wie in einem echten Compiler auf Tokens, vor dem Parser:
+
+- `#include "datei"` sucht relativ zur einbindenden Datei, dann in den `-I`-Pfaden;
+  `#include <datei>` sucht in den `-I`-Pfaden. Bekannte Standard-Header (`<iostream>`,
+  `<cmath>`, …) werden überlesen, die Bibliothek ist eingebaut.
+- `#pragma once` und klassische Include-Guards
+- `#define` / `#undef` für Objekt- und Funktionsmakros, mit `#` (Zeichenkette), `##`
+  (Verketten) und `__VA_ARGS__`. Rekursion wird wie im Standard über „Hide-Sets“ verhindert
+  (`#define x x + 1` expandiert genau einmal).
+- `#if`, `#elif`, `#else`, `#endif`, `#ifdef`, `#ifndef`, `defined(X)`; Ausdrücke mit allen
+  Operatoren der Sprache C (ohne Seiteneffekte), unbekannte Namen werden zu 0
+- `#error`, `#warning`, `#pragma once`; andere Pragmas und `#line` werden ignoriert
+- vordefiniert: `__cplusplus` (201703L), `__FILE__`, `__LINE__`, `__cpp2c__`
+- Zeilenfortsetzung mit `\` am Zeilenende
+
+Fehler in eingebundenen Dateien werden mit Dateiname und Zeile der Header-Datei gemeldet.
+
+## Templates
+
+Templates werden wie in C++ durch **Instanziierung** übersetzt. Für jede neue
+Argumentkombination wird der Syntaxbaum des Templates kopiert, wobei die Parameter ersetzt
+werden. Das Ergebnis ist eine gewöhnliche Klasse oder Funktion.
+
+```cpp
+template <typename T, int N = 4>
+class Feld {
+public:
+    void hinzu(const T& x) { if (n_ < N) daten_[n_++] = x; }
+    T summe() const;
+private:
+    T daten_[N];
+    int n_ = 0;
+};
+
+template <typename T, int N>
+T Feld<T, N>::summe() const { T s = T(); for (int i = 0; i < n_; i++) s = s + daten_[i]; return s; }
+
+template <typename T>
+T groesster(T a, T b) { return a > b ? a : b; }
+
+Feld<double, 8> f;          // → struct Feld_d_8
+groesster(3, 7);            // → groesster_i (T aus den Argumenten abgeleitet)
+groesster<double>(1, 2.5);  // explizit: → groesster_d
+```
+
+- Klassen- und Funktionstemplates mit Typparametern (`typename`/`class`) und ganzzahligen
+  Wertparametern (`int N`), jeweils auch mit Standardwerten
+- Deduktion der Template-Argumente aus den Aufrufargumenten, auch durch `T*`, `const T&`
+  und Template-IDs hindurch (`template <class T, int N> int laenge(const Feld<T, N>&)`)
+- explizite Argumente (`groesster<double>(…)`), verschachtelt (`Liste<Paar<int, int>>`;
+  `>>` wird korrekt geteilt)
+- Methoden, Konstruktoren und statische Felder ausserhalb der Klasse:
+  `template <class T> void Stapel<T>::push(const T& x) { … }`
+- Templates als Basisklassen (`class B : public Basis<T>`, `: Basis<T>(x)`), virtuelle
+  Methoden in Templates, `friend`-Operatoren in Klassentemplates, Operator-Templates
+  (`template <class A, class B> ostream& operator<<(ostream&, const Paar<A, B>&)`)
+- Bei gleich guter Übereinstimmung gewinnt eine gewöhnliche Funktion gegen ein Template.
+- Wie in C++ werden Methoden einer Template-Klasse **nur übersetzt, wenn sie benutzt
+  werden**. `Stapel<Text>` funktioniert also, auch wenn eine unbenutzte Methode für `Text`
+  nicht übersetzbar wäre.
+- Fehler in einer Instanz nennen sie: `… (bei der Instanziierung von `groesster<Bruch>`)`
+
 ## Was cpp2c von Klassen versteht
 
 **Grundlagen**
@@ -141,6 +214,8 @@ int main(void) {
 - Kopierkonstruktor und Zuweisungsoperator: benutzerdefiniert oder implizit (elementweise)
 - implizite Standardkonstruktoren und `= default`
 - Aggregate: `Vektor v{1, 2};`, `Vektor w = {3, 4};`
+- Arrays von Objekten (`Punkt p[3];`, `Punkt q[2] = {Punkt(1, 2)};`, auch als Felder):
+  Elemente werden der Reihe nach konstruiert, kopiert, zugewiesen und rückwärts zerstört
 - `new`/`delete`
 
 **Vererbung und Polymorphie**
@@ -160,10 +235,11 @@ int main(void) {
 **Sonst**
 - Referenzen `T&`/`const T&` als Parameter, lokale Variablen und Rückgabewerte
 - `int`, `long`, `unsigned`, `char`, `bool`, `double`, …, Zeiger, Arrays aus Zahlen und Zeigern
-- `if`, `while`, `do … while`, `for`, `break`, `continue`, `?:`, `auto`, `static_cast`, C-Casts
+- `if`, `while`, `do … while`, `for`, `break`, `continue`, `?:` (auch mit Objekten), `auto`,
+  `static_cast`, C-Casts
 - `std::cout`/`std::cerr` mit `<<` und `std::endl`, `printf`, einige Funktionen aus
   `<cmath>`/`<cstdlib>`
-- `#include` wird überlesen, `using namespace std;` und `std::` werden akzeptiert
+- `using namespace std;` und `std::` werden akzeptiert
 
 ## So wird übersetzt
 
@@ -178,6 +254,8 @@ int main(void) {
 | Klasse als Rückgabewert       | zusätzlicher Parameter `_ret`, das Objekt wird dort gebaut   |
 | `std::cout << x`              | `fprintf(stdout, "%d", x)`                                   |
 | `new K(1)` / `delete p`       | `cpp_new(sizeof(struct K))` + `K_ctor` / Destruktor + `free` |
+| `Stapel<int>`                 | eigene Struktur `struct Stapel_i` mit eigenen Methoden       |
+| `groesster<double>(…)`        | eigene Funktion `groesster_d`                                |
 
 Kopien werden wie in C++17 behandelt: Temporäre Werte werden direkt am Ziel konstruiert
 (`K k = K(1);`, `return K(1);`). Die *optionale* Elision benannter Rückgabewerte (NRVO)
@@ -200,11 +278,12 @@ Argumenten und Rückgabewerten sowie deklarierte, aber nie definierte Funktionen
 
 ## Grenzen
 
-Nicht unterstützt: Templates und die Standardbibliothek (`std::string`, `std::vector`, …),
-Mehrfach- und virtuelle Vererbung, `namespace` (ausser `std`), `enum`, `switch`, Ausnahmen,
-Lambdas, Move-Semantik (`T&&`), `operator()`, `++`/`--` als überladene Operatoren,
-Konvertierungsoperatoren, Arrays von Objekten, `new T[n]`, globale Objekte vom Klassentyp,
-statische lokale Variablen, `sizeof`, Präprozessor ausser `#include`.
+Nicht unterstützt: die Standardbibliothek (`std::string`, `std::vector`, …),
+Template-Spezialisierungen (`template<>`, partiell), variadische Templates, Member-Templates,
+abhängige Namen (`typename T::x`), Mehrfach- und virtuelle Vererbung, `namespace` (ausser
+`std`), `enum`, `switch`, Ausnahmen, Lambdas, Move-Semantik (`T&&`), `operator()`,
+`++`/`--` als überladene Operatoren, Konvertierungsoperatoren, `new T[n]`, globale Objekte
+vom Klassentyp, statische lokale Variablen, `sizeof`.
 
 Die Reihenfolge, in der Funktionsargumente ausgewertet werden, ist in C++ nicht festgelegt.
 cpp2c arbeitet von links nach rechts, g++ oft von rechts nach links. Bei Argumenten mit
@@ -214,13 +293,15 @@ Seiteneffekten kann die Ausgabe darum abweichen.
 
 | Datei                     | Aufgabe                                                              |
 |---------------------------|----------------------------------------------------------------------|
-| `src/lexer.*`             | Tokens, Literale, `#include` überlesen                               |
-| `src/parser.*`            | rekursiver Abstieg; kennt Klassennamen, um Deklarationen zu erkennen |
+| `src/lexer.*`             | Tokens mit Zeilenanfang/Leerraum, Literale, Zeilenfortsetzung        |
+| `src/preprocessor.*`      | `#include`, Makros, bedingte Übersetzung, `SourceManager`            |
+| `src/parser.*`            | rekursiver Abstieg; kennt Klassen-/Templatenamen, um Deklarationen zu erkennen |
 | `src/ast.hpp`             | Syntaxbaum                                                           |
 | `src/sema.hpp`            | gemeinsame Datenstrukturen der Semantikanalyse                       |
 | `src/sema.cpp`            | Klassen, Vererbung, vtable-Aufbau, implizite Elemente, Name-Mangling |
 | `src/sema_expr.cpp`       | Namensauflösung, Konvertierungen, Überladungsauflösung, Operatoren   |
 | `src/sema_stmt.cpp`       | Anweisungen, Konstruktor-Prolog, Destruktor-Epilog, Referenzen       |
+| `src/sema_template.cpp`   | Instanziierung (Kopieren mit Ersetzen), Deduktion, Template-Argumente |
 | `src/tir.hpp`             | typisierte Zwischendarstellung (C++-Konzepte bereits aufgelöst)      |
 | `src/codegen.*`           | C-Ausgabe: Strukturen, vtables, Lebensdauer von Objekten             |
 | `src/types.*`             | Typen und arithmetische Konvertierungen (LP64)                       |
@@ -241,6 +322,8 @@ Knoten (TIR).
 | `konto.cpp`        | Kapselung, `friend`, Überladung, Referenzen, statische Methoden         |
 | `stapel.cpp`       | Array-Feld, `operator[]`, `operator+=` mit `*this`, Kopie und Zuweisung |
 | `rundgang.cpp`     | Aggregate, freie Operatoren, `auto`, `do-while`, NRVO-freie Rückgabe    |
+| `templates.cpp`    | Funktions-/Klassentemplates, Deduktion, `Feld<T, N>`, `Liste<Paar<…>>`  |
+| `makros.cpp`       | `#include` eigener Header (`include/`), Makros mit `#`/`##`, `#if`      |
 
 ## Tests
 
@@ -250,12 +333,14 @@ cmake --build build && ctest --test-dir build --output-on-failure
 
 Eine eigene kleine Testumgebung (`tests/test.hpp`), keine externen Abhängigkeiten:
 
-- `unit_tests`: Lexer, Parser (Rangfolge, Deklaration oder Ausdruck), Typen, Codegenerierung
+- `unit_tests`: Lexer, Präprozessor (Makros, Hide-Sets, Bedingungen), Parser (Rangfolge,
+  Deklaration oder Ausdruck, Templates), Typen, Codegenerierung
 - `fehler_tests`: Fehlermeldungen und ihre Positionen
 - `integration_tests`: alle Beispiele gegen `*.erwartet` **und gegen g++**
   (`-std=c++17 -fno-elide-constructors`) sowie gezielte Semantiktests, z. B. Reihenfolge
   von Konstruktion und Zerstörung, virtuelle Aufrufe im Konstruktor, Slicing, temporäre
-  Objekte, Zuweisung, `continue` mit Objekten im Schleifenrumpf
+  Objekte, Zuweisung, `continue` mit Objekten im Schleifenrumpf, Templates (Vererbung,
+  Deduktion, Objekt-Arrays) und `#include` mit `-I`/`-D`
 
 Einzelne Tests lassen sich über einen Namensteil auswählen, z. B. `./build/integration_tests slicing`.
 

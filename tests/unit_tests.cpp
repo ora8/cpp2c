@@ -1,8 +1,10 @@
 // Unit-Tests für Lexer, Parser, Typen und Codegenerierung.
 
 #include "codegen.hpp"
+#include "compiler.hpp"
 #include "lexer.hpp"
 #include "parser.hpp"
+#include "preprocessor.hpp"
 #include "test.hpp"
 #include "types.hpp"
 
@@ -76,14 +78,59 @@ TEST(lexer_zahlen) {
     CHECK(t[7].suf.is_unsigned && t[7].suf.longs == 1);
 }
 
-TEST(lexer_include_und_literale) {
-    auto t = lex("#include <iostream>\n'a' '\\n' \"x\\ty\"");
-    CHECK(t[0].kind == TokKind::Char && t[0].ival == 'a');
-    CHECK(t[1].kind == TokKind::Char && t[1].ival == '\n');
-    CHECK(t[2].kind == TokKind::Str && t[2].text == "x\ty");
-    CHECK(throws([] { lex("#define X 1"); }));
-    CHECK(throws([] { lex("template<class T>"); }));
+TEST(lexer_literale_und_zeilenanfang) {
+    auto t = lex("#include <iostream>\n'a' '\\n' \"x\\ty\" a##b @");
+    CHECK(t[0].is_p(P::Hash) && t[0].bol);
+    CHECK(!t[1].bol && !t[1].space);
+    CHECK(t[5].kind == TokKind::Char && t[5].ival == 'a' && t[5].bol);
+    CHECK(t[6].kind == TokKind::Char && t[6].ival == '\n');
+    CHECK(t[7].kind == TokKind::Str && t[7].text == "x\ty" && t[7].raw == "\"x\\ty\"");
+    CHECK(t[9].is_p(P::HashHash) && !t[9].space);
+    CHECK(t[11].kind == TokKind::Other && t[11].text == "@");
     CHECK(throws([] { lex("/* offen"); }));
+}
+
+TEST(lexer_zeilenfortsetzung) {
+    auto t = lex("#define A 1 + \\\n 2\nx");
+    CHECK(t[4].raw == "+");
+    CHECK(t[5].raw == "2" && !t[5].bol);  // gehört noch zur Direktive
+    CHECK(t[6].is_ident("x") && t[6].bol);
+}
+
+// ----- Präprozessor ----------------------------------------------------------
+
+namespace {
+std::string pp(const std::string& src) {
+    std::string out = preprocess_only(src);
+    if (!out.empty() && out.back() == '\n') out.pop_back();
+    return out;
+}
+}  // namespace
+
+TEST(praeprozessor_makros) {
+    CHECK_EQ(pp("#define N 3\nint a[N];"), "int a[3];");
+    CHECK_EQ(pp("#define SQ(x) ((x)*(x))\nSQ(1+2)"), "((1+2)*(1+2))");
+    CHECK_EQ(pp("#define S(x) #x\nS(a + \"b\")"), "\"a + \\\"b\\\"\"");
+    CHECK_EQ(pp("#define C(a, b) a##b\nC(x, 1) C(, y)"), "x1 y");
+    CHECK_EQ(pp("#define V(fmt, ...) f(fmt, __VA_ARGS__)\nV(1, 2, 3)"), "f(1, 2, 3)");
+    // Rekursion wird durch Hide-Sets verhindert
+    CHECK_EQ(pp("#define x x + 1\nx"), "x + 1");
+    CHECK_EQ(pp("#define F(a) a\n#define G F(G)\nG"), "G");
+    // Funktionsmakro ohne Klammern bleibt stehen
+    CHECK_EQ(pp("#define F(a) a\nint F;"), "int F;");
+    CHECK_EQ(pp("__LINE__\n__LINE__"), "1\n2");
+}
+
+TEST(praeprozessor_bedingungen) {
+    CHECK_EQ(pp("#if 1 + 1 == 2 && !defined(X)\nja\n#else\nnein\n#endif"), "ja");
+    CHECK_EQ(pp("#define X\n#ifdef X\na\n#elif 1\nb\n#endif"), "a");
+    CHECK_EQ(pp("#if 0\n#if 1\nx\n#endif\n#elif 2 > 1\ny\n#else\nz\n#endif"), "y");
+    CHECK_EQ(pp("#if UNBEKANNT\na\n#endif\nb"), "b");
+    CHECK_EQ(pp("#if 0 && 1 / 0\n#endif\nok"), "ok");  // kein Fehler im nicht ausgewerteten Teil
+    CHECK_EQ(pp("#if __cplusplus >= 201103L\nmodern\n#endif"), "modern");
+    CHECK(throws([] { pp("#if 1\nx"); }));
+    CHECK(throws([] { pp("#else"); }));
+    CHECK(throws([] { pp("#error halt"); }));
 }
 
 TEST(lexer_positionen_zaehlen_zeichen) {
@@ -137,6 +184,26 @@ TEST(parser_klasse_mit_allem) {
 }
 
 TEST(parser_std_praefix_wird_entfernt) { CHECK_EQ(expr_of("std::cout << std::endl"), "(cout << endl)"); }
+
+TEST(parser_templates) {
+    Program p = parse(R"(
+        template <typename T, int N = 3> class Feld { T d[N]; public: T& at(int i) { return d[i]; } };
+        template <class T> T groesster(T a, T b) { return a > b ? a : b; }
+        template <typename T, int N> T& Feld<T, N>::at2(int i) { return d[i]; }
+        int main() { Feld<Feld<int, 2>> f; int x = groesster<int>(1, 2); bool b = 1 > 2; return x; })");
+    CHECK(p.items[0].is_template && p.items[0].kind == IK::Class);
+    CHECK_EQ(p.items[0].tparams.size(), 2u);
+    CHECK(!p.items[0].tparams[1].is_type && p.items[0].tparams[1].def.has_value());
+    CHECK(p.items[1].is_template && p.items[1].kind == IK::Function);
+    CHECK(p.items[2].kind == IK::OutOfLine && p.items[2].class_name == "Feld");
+    const auto& stmts = p.items[3].func.body->stmts;
+    // `>>` wurde in zwei `>` geteilt
+    CHECK(stmts[0]->decls[0].ty.kind == AType::TemplateId);
+    CHECK(stmts[0]->decls[0].ty.targs[0].type.kind == AType::TemplateId);
+    CHECK(stmts[1]->decls[0].init.expr->kind == EK::Call);
+    CHECK(stmts[1]->decls[0].init.expr->a->has_targs);
+    CHECK(stmts[2]->decls[0].init.expr->kind == EK::Binary);  // `1 > 2` ist ein Vergleich
+}
 
 TEST(parser_fehler) {
     CHECK(throws([] { parse("int main() { int x = 1, 2; }"); }));
