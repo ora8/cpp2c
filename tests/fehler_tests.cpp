@@ -86,7 +86,7 @@ TEST(typfehler) {
 TEST(nicht_unterstuetztes) {
     erwarte("enum Farbe { Rot }; int main() {}", "`enum` wird von dieser C++-Teilmenge nicht unterstützt");
     erwarte("int main() { switch (1) {} }", "`switch`");
-    erwarte("template<> struct Z {}; int main() {}", "Spezialisierungen");
+    erwarte("template<> struct Z {}; int main() {}", "explizite Spezialisierungen");
     erwarte("struct A { template <class T> void f(T x) {} }; int main() {}", "Member-Templates");
     erwarte("#pragma once\n#line 3\n#foo\nint main() {}", "unbekannte Präprozessor-Direktive `#foo`");
     erwarte("int main() { std::string s; }", "std::string");
@@ -109,6 +109,31 @@ TEST(templates) {
     CHECK(ok("template <typename T> struct S { void f() { T x = 1; x.y(); } }; int main() { S<int> s; }"));
     erwarte("struct K { static int n; }; int main() { return K::n; }", "wird benutzt, aber nie definiert");
     CHECK(ok("struct K { static int n; }; int main() { return 0; }"));
+}
+
+TEST(spezialisierungen) {
+    erwarte("template <class T> struct A {}; void f(A<int>* p) {} template <> struct A<int> {}; int main() {}",
+            "Spezialisierung von `A<int>` nach ihrer ersten Verwendung");
+    erwarte("template <class T> struct A {}; template <> struct A<int> {}; template <> struct A<int> {}; int main() {}",
+            "`A<int>` ist mehrfach spezialisiert");
+    erwarte("template <class A, class B> struct P {}; template <class T> struct P<T, int> {};"
+            " template <class T> struct P<int, T> {}; int main() { P<int, int> p; }",
+            "mehrere partielle Spezialisierungen passen gleich gut zu `P<int, int>`");
+    erwarte("template <class T> T f(T x) { return x; } template <class T> T* f<T*>(T* x) { return x; } int main() {}",
+            "partielle Spezialisierungen von Funktionstemplates gibt es in C++ nicht");
+    erwarte("template <> struct Nix<int> {}; int main() {}", "`Nix` ist kein bekanntes Klassentemplate");
+    erwarte("template <int N> struct E { static const int w = E<N + 1>::w; }; int main() { return E<0>::w; }",
+            "zu tief verschachtelt");
+    erwarte("template <class T, class U> struct Q {}; template <class T, class U> struct Q<T, int> {}; int main() {}",
+            "Template-Parameter `U` kommt in der partiellen Spezialisierung nicht vor");
+    erwarte("template <class T> T g(T x) { return x; } template <> double g(int x) { return x; } int main() {}",
+            "keine passende Deklaration eines Funktionstemplates");
+    erwarte("template <class T> struct K { void f(); }; void K<int>::f() {} int main() {}",
+            "`K<int>` ist keine explizite Spezialisierung");
+    erwarte("template <int N> struct F { int d[N - 3]; }; int main() { F<2> f; }", "Array-Länge muss positiv sein");
+    // ein Fehler im primären Template stört nicht, wenn eine Spezialisierung greift
+    CHECK(ok("template <class T> struct S { void f() { T x; x.kaputt(); } }; template <> struct S<int> { void f() {} };"
+             " int main() { S<int> s; s.f(); }"));
 }
 
 TEST(praeprozessor) {

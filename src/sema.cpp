@@ -131,6 +131,11 @@ Type Sema::resolve_type(const ast::AType& t, Span span) {
         case ast::AType::Array: {
             Type it = resolve_type(*t.inner, span);
             if (!it.is_scalar() && !it.is_class()) fail("Arrays sind nur aus Zahlen, Zeigern und Objekten erlaubt", span);
+            if (t.len_expr) {
+                int64_t n = const_value(*t.len_expr);
+                if (n <= 0) fail("Array-Länge muss positiv sein (ist " + std::to_string(n) + ")", span);
+                return Type::array(it, static_cast<uint64_t>(n));
+            }
             return Type::array(it, t.len.value_or(0));
         }
     }
@@ -198,29 +203,17 @@ FnId Sema::add_func(Func f) {
 // ----- Deklarationen -----------------------------------------------------------
 
 void Sema::declare_item(const ast::Item& item) {
-    if (item.is_template) {
-        switch (item.kind) {
-            case ast::IK::Class: {
-                const std::string& n = item.cls.name;
-                if (class_templates_.count(n) || class_ids_.count(n)) fail("`" + n + "` ist mehrfach definiert", item.span);
-                class_templates_[n] = ClassTemplate{&item.cls, &item.tparams, {}, {}};
-                return;
-            }
-            case ast::IK::Function:
-                fn_templates_[item.func.name.display()].push_back(FuncTemplate{&item.func, &item.tparams, {}});
-                return;
-            case ast::IK::OutOfLine:
-            case ast::IK::StaticFieldDef: {
-                auto it = class_templates_.find(item.class_name);
-                if (it == class_templates_.end()) fail("`" + item.class_name + "` ist kein Klassentemplate", item.span);
-                it->second.members.push_back(&item);
-                std::vector<ClassId> existing;
-                for (const auto& [k, id] : it->second.instances) existing.push_back(id);
-                for (ClassId id : existing) apply_template_member(item, id);
-                return;
-            }
-            case ast::IK::Globals: fail("Variablentemplates werden nicht unterstützt", item.span);
+    if (item.is_template) return declare_template_item(item);
+    // Methode einer expliziten Spezialisierung, ausserhalb definiert: `void K<int>::f() {...}`
+    if ((item.kind == ast::IK::OutOfLine || item.kind == ast::IK::StaticFieldDef) &&
+        class_templates_.count(item.class_name)) {
+        ClassId id = instantiate_class(item.class_name, item.class_targs, item.span);
+        if (!classes_[id].explicit_spec) {
+            fail("`" + classes_[id].name + "` ist keine explizite Spezialisierung – die Definition braucht `template <...>`",
+                 item.span);
         }
+        apply_member_spec(item, id);
+        return;
     }
     switch (item.kind) {
         case ast::IK::Class: declare_class(item.cls); return;
@@ -657,7 +650,7 @@ void Sema::compute_traits(ClassId id) {
     m.aggregate = aggregate;
 }
 
-void Sema::attach_out_of_line(const ast::Item& item) {
+void Sema::attach_out_of_line(const ast::Item& item, bool replace) {
     const std::string& cname = item.class_name;
     ClassId id = class_ids_.at(cname);
     Span span = item.span;
@@ -684,7 +677,7 @@ void Sema::attach_out_of_line(const ast::Item& item) {
             if (!found) fail("keine passende Deklaration von `" + cname + "::" + name + "` in der Klasse", span);
             Func& g = funcs_[*found];
             if (!(g.ret == ret)) fail("Rückgabetyp von `" + cname + "::" + name + "` weicht von der Deklaration ab", span);
-            if (g.body || g.is_pure) fail("`" + cname + "::" + name + "` ist schon definiert", span);
+            if ((g.body && !replace) || g.is_pure) fail("`" + cname + "::" + name + "` ist schon definiert", span);
             copy_names(g.params, params);
             if (f.body) g.body = Body{nullptr, f.body.get()};
             return;
@@ -698,7 +691,7 @@ void Sema::attach_out_of_line(const ast::Item& item) {
                 if (funcs_[f].param_types() == types && !funcs_[f].implicit) found = f;
             if (!found) fail("kein passender Konstruktor in `" + cname + "` deklariert", span);
             Func& g = funcs_[*found];
-            if (g.body) fail("Konstruktor ist schon definiert", span);
+            if (g.body && !replace) fail("Konstruktor ist schon definiert", span);
             if (!item.ctor.body) fail("Konstruktor ohne Rumpf", span);
             copy_names(g.params, params);
             g.body = Body{&item.ctor.inits, item.ctor.body.get()};
@@ -707,7 +700,7 @@ void Sema::attach_out_of_line(const ast::Item& item) {
         case ast::OOK::Dtor: {
             Func& g = funcs_[*classes_[id].dtor];
             if (g.implicit) fail("`~" + cname + "` ist in der Klasse nicht deklariert", span);
-            if (g.body) fail("Destruktor ist schon definiert", span);
+            if (g.body && !replace) fail("Destruktor ist schon definiert", span);
             if (item.dtor.body) g.body = Body{nullptr, item.dtor.body.get()};
             return;
         }
@@ -793,8 +786,12 @@ void Sema::finish_declarations() {
 TProgram Sema::check_all() {
     TProgram prog;
     // Arbeitsliste: Template-Methoden werden erst übersetzt, wenn ein anderer
-    // Rumpf sie benutzt – darum so lange wiederholen, bis nichts mehr dazukommt.
+    // Rumpf sie benutzt. Auch statische Konstanten können beim Auswerten neue
+    // Instanzen erzeugen (`Fak<N - 1>::wert`) – darum so lange wiederholen,
+    // bis nichts mehr dazukommt.
     std::vector<bool> done;
+    size_t classes_done = 0;
+    bool globals_done = false;
     for (bool progress = true; progress;) {
         progress = false;
         for (FnId fid = 0; fid < funcs_.size(); ++fid) {
@@ -826,18 +823,23 @@ TProgram Sema::check_all() {
                 throw CompileError(e.msg() + " (" + ctx + ")", e.span());
             }
         }
-    }
-
-    // Globale Variablen und statische Felder
-    cx_ = Ctx{};
-    for (const auto& name : global_order_) {
-        const GlobalVar& g = globals_.at(name);
-        prog.globals.push_back(TGlobal{g.c_name, g.ty, constant_init(g.ty, g.init, g.konst, g.span)});
-    }
-    for (const auto& c : classes_) {
-        for (const auto& st : c.statics) {
-            TExprP init = st.init ? constant_init(st.ty, st.init, st.konst, st.span) : nullptr;
-            prog.globals.push_back(TGlobal{st.c_name, st.ty, init});
+        // Globale Variablen und statische Felder
+        cx_ = Ctx{};
+        if (!globals_done) {
+            globals_done = true;
+            progress = true;
+            for (const auto& name : global_order_) {
+                const GlobalVar g = globals_.at(name);
+                prog.globals.push_back(TGlobal{g.c_name, g.ty, constant_init(g.ty, g.init, g.konst, g.span)});
+            }
+        }
+        for (; classes_done < classes_.size(); ++classes_done) {
+            progress = true;
+            std::vector<StaticInfo> statics = classes_[classes_done].statics;
+            for (const auto& st : statics) {
+                TExprP init = st.init ? constant_init(st.ty, st.init, st.konst, st.span) : nullptr;
+                prog.globals.push_back(TGlobal{st.c_name, st.ty, init});
+            }
         }
     }
     for (ClassId id = 0; id < classes_.size(); ++id) prog.classes.push_back(layout(id));
@@ -855,6 +857,23 @@ TExprP Sema::constant_init(const Type& ty, const ast::Init* init, bool konst, Sp
     else if (init->list.size() == 1) e = init->list[0].get();
     else fail("globale Variablen brauchen einen einzelnen konstanten Wert", span);
     if (ty.is(TypeKind::Array)) fail("globale Arrays können nicht initialisiert werden", span);
+    if (konst && ty.is_integer()) {
+        // Konstante zur Übersetzungszeit, z. B. `static const int wert = N * Fak<N - 1>::wert;`
+        bool constant = true;
+        int64_t v = 0;
+        try {
+            v = const_value(*e);
+        } catch (const CompileError& err) {
+            if (err.msg().find("zu tief verschachtelt") != std::string::npos) throw;
+            constant = false;
+        }
+        if (constant) {
+            std::string text = ty.is_prim(Prim::Bool) ? (v ? "true" : "false")
+                               : v < 0                ? "(" + std::to_string(v) + ")"
+                                                      : std::to_string(v);
+            return mk_text(TKind::Lit, text, ty);
+        }
+    }
     TExprP te = convert(expr(*e), ty, e->span);
     std::function<bool(const TExprP&)> is_const = [&](const TExprP& x) {
         switch (x->kind) {

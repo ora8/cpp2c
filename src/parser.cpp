@@ -223,8 +223,11 @@ private:
 
     bool looks_like_type() const {
         const Token& t = peek();
-        return is_type_keyword(t) || t.is_kw(Kw::Const) || is_class(t) || is_type_param(t) ||
-               (is_class_template(t) && peek(1).is_p(P::Lt)) || t.is_ident("ostream");
+        if (is_class_template(t) && peek(1).is_p(P::Lt)) {
+            size_t k = skip_angles(1);
+            return !(k && peek(k).is_p(P::ColonColon));  // `K<4>::wert` ist ein Wert
+        }
+        return is_type_keyword(t) || t.is_kw(Kw::Const) || is_class(t) || is_type_param(t) || t.is_ident("ostream");
     }
 
     std::vector<TemplateArg> template_args() {
@@ -252,10 +255,10 @@ private:
         Span sp = span();
         bump();  // template
         expect(P::Lt);
-        if (close_angle()) error("explizite Spezialisierungen (`template<>`) werden nicht unterstützt");
         std::vector<TemplateParam> params;
         tparams_.emplace_back();
-        for (;;) {
+        bool explicit_spec = close_angle();  // `template<>`
+        while (!explicit_spec) {
             TemplateParam p;
             p.span = span();
             if (eat_kw(Kw::Typename) || eat_kw(Kw::Class)) {
@@ -292,11 +295,17 @@ private:
             if (close_angle()) break;
             expect(P::Comma);
         }
+
         Item it;
         if (peek().is_kw(Kw::Class) || peek().is_kw(Kw::Struct)) {
             it.kind = IK::Class;
             it.span = span();
             it.cls = class_decl(true);
+            if (explicit_spec && !it.cls.has_spec_args) {
+                fail("`template <>` leitet explizite Spezialisierungen ein und braucht Argumente, z. B. `struct " +
+                         it.cls.name + "<int>`",
+                     sp);
+            }
             if (it.cls.forward) fail("Vorwärtsdeklarationen von Klassentemplates werden nicht unterstützt", sp);
         } else {
             if (peek().is_kw(Kw::Template)) error("verschachtelte Templates werden nicht unterstützt");
@@ -357,7 +366,7 @@ private:
     Item top_decl(bool in_template = false) {
         Span sp = span();
         // Konstruktor/Destruktor eines Klassentemplates: `K<T>::K(...)`, `K<T>::~K()`
-        if (in_template && is_class_template(peek()) && peek(1).is_p(P::Lt)) {
+        if (is_class_template(peek()) && peek(1).is_p(P::Lt)) {
             size_t k = skip_angles(1);
             if (k && peek(k).is_p(P::ColonColon) &&
                 (peek(k + 1).is_p(P::Tilde) || (peek(k + 1).is_ident(peek().text) && peek(k + 2).is_p(P::LParen)))) {
@@ -407,7 +416,7 @@ private:
 
         // `Ret Klasse::name(...)` oder `int Klasse::feld = ...;` (auch `Klasse<T>::`)
         bool tmpl_qual = false;
-        if (in_template && is_class_template(peek()) && peek(1).is_p(P::Lt)) {
+        if (is_class_template(peek()) && peek(1).is_p(P::Lt)) {
             size_t k = skip_angles(1);
             tmpl_qual = k && peek(k).is_p(P::ColonColon);
         }
@@ -436,12 +445,20 @@ private:
         }
 
         FnName name = fn_name();
-        if (in_template && !name.is_operator) fn_templates_.insert(name.name);
+        bool has_spec_args = false;
+        std::vector<TemplateArg> spec_args;
+        if (in_template && at(P::Lt) && fn_templates_.count(name.display())) {
+            spec_args = template_args();  // explizite Spezialisierung `f<int>(...)`
+            has_spec_args = true;
+        }
+        if (in_template) fn_templates_.insert(name.display());
         if (at(P::LParen)) {
             Item it;
             it.kind = IK::Function;
             it.span = sp;
             it.func = func_rest(name, ty, sp);
+            it.func.has_spec_args = has_spec_args;
+            it.func.spec_args = std::move(spec_args);
             it.func.is_static = spec.is_static;
             if (it.func.is_const || it.func.is_override || it.func.is_pure) {
                 fail("`const`, `override` und `= 0` sind nur für Methoden erlaubt", sp);
@@ -599,20 +616,22 @@ private:
         std::optional<uint64_t> len;
         std::string len_param;
         bool is_ty = false;
-        if (peek().kind == TokKind::Int) {
+        std::shared_ptr<const Expr> len_expr;
+        if (peek().kind == TokKind::Int && peek(1).is_p(P::RBracket)) {
             uint64_t v = bump().ival;
             if (v == 0) error("Arrays der Länge 0 sind nicht erlaubt");
             len = v;
-        } else if (tparam_kind(peek(), is_ty) && !is_ty) {
+        } else if (tparam_kind(peek(), is_ty) && !is_ty && peek(1).is_p(P::RBracket)) {
             len_param = bump().text;
         } else if (!at(P::RBracket)) {
-            error("Array-Länge (Zahl) erwartet, gefunden " + peek().describe());
+            len_expr = std::shared_ptr<const Expr>(cond().release());  // konstanter Ausdruck, z. B. `N + 1`
         }
         expect(P::RBracket);
         if (at(P::LBracket)) error("mehrdimensionale Arrays werden nicht unterstützt");
         AType a = AType::wrap(AType::Array, ty, false);
         a.len = len;
         a.len_param = len_param;
+        a.len_expr = len_expr;
         return a;
     }
 
@@ -717,10 +736,19 @@ private:
         c.span = span();
         c.is_struct = bump().is_kw(Kw::Struct);
         c.name = ident();
+        if (at(P::Lt)) {
+            if (!class_templates_.count(c.name)) {
+                error("`" + c.name + "` ist kein bekanntes Klassentemplate – das primäre Template muss vorher stehen");
+            }
+            if (!is_template) error("eine Spezialisierung braucht `template <...>` bzw. `template <>` davor");
+            c.spec_args = template_args();
+            c.has_spec_args = true;
+        }
         if (is_template) class_templates_.insert(c.name);
         else classes_.insert(c.name);
         std::optional<Inject> inject;
         if (is_template) inject.emplace(classes_, c.name);
+        if (c.has_spec_args && at(P::Semi)) error("Vorwärtsdeklarationen von Spezialisierungen werden nicht unterstützt");
         if (eat(P::Semi)) {
             c.forward = true;
             return c;

@@ -76,17 +76,26 @@ struct TemplateValue {
     int64_t value = 0;
 };
 
+struct PartialSpec {
+    const ast::ClassDecl* decl = nullptr;                     // mit `spec_args` als Muster
+    const std::vector<ast::TemplateParam>* params = nullptr;  // eigene Parameter
+};
+
 struct ClassTemplate {
-    const ast::ClassDecl* decl = nullptr;
+    const ast::ClassDecl* decl = nullptr;  // primäres Template
     const std::vector<ast::TemplateParam>* params = nullptr;
     std::vector<const ast::Item*> members;     // Definitionen ausserhalb der Klasse
     std::map<std::string, ClassId> instances;  // Schlüssel: kodierte Argumente
+    std::vector<PartialSpec> partials;                          // `template <class T> class K<T*>`
+    std::map<std::string, const ast::ClassDecl*> explicit_specs;  // `template <> class K<int>`
+    std::vector<std::pair<std::string, const ast::Item*>> member_specs;  // `template <> void K<int>::f()`
 };
 
 struct FuncTemplate {
     const ast::FuncDecl* decl = nullptr;
     const std::vector<ast::TemplateParam>* params = nullptr;
     std::map<std::string, FnId> instances;
+    std::map<std::string, const ast::FuncDecl*> explicit_specs;  // `template <> f<int>(...)`
 };
 
 struct Class {
@@ -94,6 +103,8 @@ struct Class {
     std::string c_name;  // Name in C, z. B. `Stapel_i`
     std::optional<std::string> tmpl;   // Instanz dieses Klassentemplates
     std::vector<TemplateValue> targs;
+    bool from_primary = true;          // aus dem primären Template (nicht aus einer Spezialisierung)
+    bool explicit_spec = false;        // aus einer expliziten Spezialisierung
     bool defined = false;
     Span span;
     std::optional<ClassId> base;
@@ -212,7 +223,16 @@ private:
     bool declarations_done_ = false;
 
     // ----- sema_template.cpp: Templates --------------------------------------
-    int64_t const_value(const ast::Expr& e) const;
+    int const_depth_ = 0;
+    int64_t const_value(const ast::Expr& e);
+    void declare_template_item(const ast::Item& item);
+    void declare_function_spec(const ast::Item& item);
+    void apply_member_spec(const ast::Item& item, ClassId inst);
+    bool match_spec(const ast::AType& pat, const Type& t, const std::set<std::string>& names,
+                    std::map<std::string, TemplateValue>& b, Span span);
+    bool match_spec_arg(const ast::TemplateArg& pat, const TemplateValue& v, const std::set<std::string>& names,
+                        std::map<std::string, TemplateValue>& b, Span span);
+    bool more_specialized(const PartialSpec& a, const PartialSpec& b);
     std::vector<TemplateValue> template_values(const std::vector<ast::TemplateParam>& params,
                                                const std::vector<ast::TemplateArg>& args, Span span,
                                                const std::string& what);
@@ -250,7 +270,7 @@ private:
     void add_implicit_members(ClassId id);
     void build_vtable(ClassId id);
     void compute_traits(ClassId id);
-    void attach_out_of_line(const ast::Item& item);
+    void attach_out_of_line(const ast::Item& item, bool replace = false);
     std::string type_code(const Type& t) const;
     void assign_names(const std::vector<FnId>& ids, const std::function<std::string(const Func&)>& base);
     void finish_declarations();
@@ -262,6 +282,7 @@ private:
 
 public:
     std::string type_name(const Type& t) const;
+    int64_t const_value_public(const ast::Expr& e) { return const_value(e); }
 
 private:
     // ----- sema_expr.cpp: Ausdrücke ----------------------------------------

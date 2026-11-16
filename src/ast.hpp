@@ -17,6 +17,7 @@
 namespace cpp2c::ast {
 
 struct TemplateArg;
+struct Expr;
 
 /// Typ in Quelltextform.
 struct AType {
@@ -32,6 +33,7 @@ struct AType {
     bool konst = false;                   // Ptr/Ref: Ziel ist `const`
     std::optional<uint64_t> len;          // Array (fehlt bei `int a[] = {...}`)
     std::string len_param;                // Array mit Länge aus Template-Parameter `T a[N]`
+    std::shared_ptr<const Expr> len_expr; // Array mit konstantem Ausdruck als Länge `T a[N + 1]`
     std::vector<TemplateArg> targs;       // TemplateId
     std::shared_ptr<const Type> resolved; // Resolved
 
@@ -201,6 +203,8 @@ struct ParamDecl {
 
 struct FuncDecl {
     FnName name;
+    bool has_spec_args = false;            // `name<args>(...)` bei expliziter Spezialisierung
+    std::vector<TemplateArg> spec_args;
     std::vector<ParamDecl> params;
     AType ret;
     std::unique_ptr<Block> body;
@@ -253,6 +257,8 @@ struct BaseSpec {
 
 struct ClassDecl {
     std::string name;
+    bool has_spec_args = false;            // `class Name<args>`: (partielle) Spezialisierung
+    std::vector<TemplateArg> spec_args;
     bool is_struct = false;
     bool forward = false;
     std::optional<BaseSpec> base;

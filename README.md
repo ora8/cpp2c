@@ -193,6 +193,38 @@ groesster<double>(1, 2.5);  // explizit: → groesster_d
   nicht übersetzbar wäre.
 - Fehler in einer Instanz nennen sie: `… (bei der Instanziierung von `groesster<Bruch>`)`
 
+### Spezialisierungen
+
+```cpp
+template <int N> struct Fak { static const long wert = N * Fak<N - 1>::wert; };
+template <>      struct Fak<0> { static const long wert = 1; };          // explizit
+
+template <class T> struct IstZeiger     { static const bool wert = false; };
+template <class T> struct IstZeiger<T*> { static const bool wert = true; };   // partiell
+
+template <class T> const char* typname() { return "unbekannt"; }
+template <> const char* typname<int>() { return "int"; }                  // Funktion
+
+template <> void Kiste<double>::beschreibe() const { ... }                // nur eine Methode
+```
+
+- **explizite Spezialisierungen** von Klassentemplates (`template <> class K<int> { … };`).
+  Ihre Methoden werden ausserhalb wie in C++ *ohne* `template <>` definiert
+  (`void K<int>::f() { … }`).
+- **partielle Spezialisierungen** von Klassentemplates, mit Mustern wie `K<T*>`, `K<T, T>`,
+  `K<T, int>`, `K<T, 0>`, `K<Box<T>>`. Passen mehrere, gewinnt wie in C++ die speziellste
+  (partielle Ordnung). Sind zwei gleich speziell, gibt es eine Fehlermeldung.
+- **explizite Spezialisierungen von Funktionstemplates**, mit Argumenten (`f<int>(…)`) oder
+  abgeleitet (`template <> void drucke(const bool& b)`). Wie in C++ nimmt die
+  Überladungsauflösung das primäre Template, die Spezialisierung liefert nur den Rumpf.
+- **Spezialisierung einzelner Methoden** (`template <> void K<double>::f() { … }`); der Rest
+  der Klasse kommt aus dem primären Template.
+- **Konstanten zur Übersetzungszeit**: `static const`-Ganzzahlen mit Initialisierer (auch
+  rekursiv über andere Instanzen) und globale `const int` dürfen in Template-Argumenten und
+  Array-Längen stehen, etwa `Feld<int, Fak<4>::wert>` oder `int puffer[BASIS * 2];`.
+  Damit funktioniert klassische Template-Metaprogrammierung. Endlose Rekursion wird erkannt.
+- Spezialisierungen müssen wie in C++ vor der ersten Verwendung stehen.
+
 ## Was cpp2c von Klassen versteht
 
 **Grundlagen**
@@ -279,7 +311,8 @@ Argumenten und Rückgabewerten sowie deklarierte, aber nie definierte Funktionen
 ## Grenzen
 
 Nicht unterstützt: die Standardbibliothek (`std::string`, `std::vector`, …),
-Template-Spezialisierungen (`template<>`, partiell), variadische Templates, Member-Templates,
+Methoden partieller Spezialisierungen ausserhalb der Klasse, Vorwärtsdeklarationen von
+Spezialisierungen, variadische Templates, Member-Templates,
 abhängige Namen (`typename T::x`), Mehrfach- und virtuelle Vererbung, `namespace` (ausser
 `std`), `enum`, `switch`, Ausnahmen, Lambdas, Move-Semantik (`T&&`), `operator()`,
 `++`/`--` als überladene Operatoren, Konvertierungsoperatoren, `new T[n]`, globale Objekte
@@ -301,7 +334,7 @@ Seiteneffekten kann die Ausgabe darum abweichen.
 | `src/sema.cpp`            | Klassen, Vererbung, vtable-Aufbau, implizite Elemente, Name-Mangling |
 | `src/sema_expr.cpp`       | Namensauflösung, Konvertierungen, Überladungsauflösung, Operatoren   |
 | `src/sema_stmt.cpp`       | Anweisungen, Konstruktor-Prolog, Destruktor-Epilog, Referenzen       |
-| `src/sema_template.cpp`   | Instanziierung (Kopieren mit Ersetzen), Deduktion, Template-Argumente |
+| `src/sema_template.cpp`   | Instanziierung (Kopieren mit Ersetzen), Deduktion, Spezialisierungen und partielle Ordnung, Konstanten |
 | `src/tir.hpp`             | typisierte Zwischendarstellung (C++-Konzepte bereits aufgelöst)      |
 | `src/codegen.*`           | C-Ausgabe: Strukturen, vtables, Lebensdauer von Objekten             |
 | `src/types.*`             | Typen und arithmetische Konvertierungen (LP64)                       |
@@ -324,6 +357,7 @@ Knoten (TIR).
 | `rundgang.cpp`     | Aggregate, freie Operatoren, `auto`, `do-while`, NRVO-freie Rückgabe    |
 | `templates.cpp`    | Funktions-/Klassentemplates, Deduktion, `Feld<T, N>`, `Liste<Paar<…>>`  |
 | `makros.cpp`       | `#include` eigener Header (`include/`), Makros mit `#`/`##`, `#if`      |
+| `spezialisierung.cpp` | explizite und partielle Spezialisierungen, `Fak<N>`/`Fib<N>`, Typeigenschaften |
 
 ## Tests
 
@@ -340,7 +374,8 @@ Eine eigene kleine Testumgebung (`tests/test.hpp`), keine externen Abhängigkeit
   (`-std=c++17 -fno-elide-constructors`) sowie gezielte Semantiktests, z. B. Reihenfolge
   von Konstruktion und Zerstörung, virtuelle Aufrufe im Konstruktor, Slicing, temporäre
   Objekte, Zuweisung, `continue` mit Objekten im Schleifenrumpf, Templates (Vererbung,
-  Deduktion, Objekt-Arrays) und `#include` mit `-I`/`-D`
+  Deduktion, Objekt-Arrays), Spezialisierungen mit Objekten, Konstanten zur Übersetzungszeit
+  und `#include` mit `-I`/`-D`
 
 Einzelne Tests lassen sich über einen Namensteil auswählen, z. B. `./build/integration_tests slicing`.
 

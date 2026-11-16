@@ -211,8 +211,8 @@ private:
             out_ += "\n/* ---- Globale und statische Variablen ---- */\n";
             for (const auto& g : p_.globals) {
                 std::string d = decl(g.ty, g.c_name);
-                if (g.init) line("static " + d + " = " + expr(g.init) + ";");
-                else line("static " + d + ";");
+                if (g.init) line("static CPP_UNUSED " + d + " = " + expr(g.init) + ";");
+                else line("static CPP_UNUSED " + d + ";");
             }
         }
 

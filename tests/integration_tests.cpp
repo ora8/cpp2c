@@ -342,6 +342,70 @@ TEST(template_objekt_arrays_und_kopien) {
         })");
 }
 
+TEST(spezialisierungen_mit_objekten) {
+    wie_gpp("spez_objekte", R"(#include <iostream>
+        using namespace std;
+        struct Spur { const char* n; Spur(const char* x) : n(x) { cout << "+" << n << " "; } ~Spur() { cout << "-" << n << " "; } };
+        template <class T> class Halter {
+        public:
+            Halter(T w) : s_("allgemein"), w_(w) {}
+            void zeige() const { cout << "Wert " << w_ << endl; }
+        private:
+            Spur s_;
+            T w_;
+        };
+        template <class T> class Halter<T*> {   // für Zeiger: Ziel zeigen
+        public:
+            Halter(T* p) : s_("zeiger"), p_(p) {}
+            void zeige() const { cout << "zeigt auf " << *p_ << endl; }
+        private:
+            Spur s_;
+            T* p_;
+        };
+        template <> class Halter<const char*> {
+        public:
+            Halter(const char* t) : t_(t) {}
+            ~Halter();
+            void zeige() const { cout << "Text " << t_ << endl; }
+        private:
+            const char* t_;
+        };
+        Halter<const char*>::~Halter() { cout << "~Text "; }
+        template <class T> struct Zaehler { static int n; void zaehle() { n++; } };
+        template <class T> int Zaehler<T>::n = 0;
+        template <> void Zaehler<double>::zaehle() { n += 10; }
+        int main() {
+            int x = 7;
+            {
+                Halter<int> a(3);
+                Halter<int*> b(&x);
+                Halter<const char*> c("hallo");
+                a.zeige(); b.zeige(); c.zeige();
+            }
+            cout << endl;
+            Zaehler<int> zi; Zaehler<double> zd;
+            zi.zaehle(); zi.zaehle(); zd.zaehle();
+            cout << Zaehler<int>::n << " " << Zaehler<double>::n << endl;
+        })");
+}
+
+TEST(konstanten_zur_uebersetzungszeit) {
+    CHECK_EQ(wie_gpp("konstanten", R"(#include <iostream>
+        template <int N> struct Zweihoch { static const int wert = 2 * Zweihoch<N - 1>::wert; };
+        template <> struct Zweihoch<0> { static const int wert = 1; };
+        template <int A, int B> struct Max { static const int wert = A > B ? A : B; };
+        template <class T, int N> struct Feld { T d[N]; int groesse() const { return N; } };
+        const int BASIS = 3;
+        int main() {
+            Feld<int, Zweihoch<4>::wert> f;
+            Feld<char, Max<BASIS, 2 * BASIS>::wert + 1> g;
+            int puffer[BASIS * 2];
+            puffer[5] = Zweihoch<10>::wert;
+            std::cout << f.groesse() << " " << g.groesse() << " " << puffer[5] << "\n";
+        })"),
+             std::string("16 7 1024\n"));
+}
+
 // ----- Präprozessor ---------------------------------------------------------------
 
 TEST(praeprozessor_include_pfade) {

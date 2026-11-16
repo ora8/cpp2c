@@ -46,6 +46,7 @@ struct Subst {
             case AType::Ref: r.inner = std::make_shared<const AType>(type(*t.inner)); return r;
             case AType::Array: {
                 r.inner = std::make_shared<const AType>(type(*t.inner));
+                if (t.len_expr) r.len_expr = std::shared_ptr<const Expr>(expr(*t.len_expr).release());
                 auto it = b.find(t.len_param);
                 if (!t.len_param.empty() && it != b.end() && !it->second.is_type) {
                     if (it->second.value <= 0) fail("Array-Länge muss positiv sein", Span{});
@@ -275,8 +276,46 @@ CompileError with_context(const CompileError& e, const std::string& ctx) {
 
 // ----- Template-Argumente ----------------------------------------------------------
 
-int64_t Sema::const_value(const Expr& e) const {
+int64_t Sema::const_value(const Expr& e) {
     switch (e.kind) {
+        case EK::Scoped: {
+            // `K<N - 1>::wert` – statische Konstante, auch einer Template-Instanz
+            if (const_depth_ > 400) fail("Template-Instanziierung ist zu tief verschachtelt (Endlosrekursion?)", e.span);
+            ++const_depth_;
+            struct Dec {
+                int& d;
+                ~Dec() { --d; }
+            } dec{const_depth_};
+            ClassId cid = scoped_class(e);
+            ClassId owner;
+            StaticInfo st;
+            if (!find_static(cid, e.s2, owner, st)) {
+                fail("`" + classes_[cid].name + "::" + e.s2 + "` ist kein statisches Feld", e.span);
+            }
+            const ast::Init* in = st.init;
+            if (!st.konst || !st.ty.is_integer() || !in || in->kind == ast::Init::None) {
+                fail("`" + classes_[cid].name + "::" + e.s2 + "` ist keine Konstante zur Übersetzungszeit", e.span);
+            }
+            const Expr& x = in->kind == ast::Init::Assign ? *in->expr : *in->list.at(0);
+            return const_value(x);
+        }
+        case EK::Name: {
+            auto g = globals_.find(e.s1);
+            if (g != globals_.end() && g->second.konst && g->second.ty.is_integer() && g->second.init &&
+                g->second.init->kind != ast::Init::None) {
+                const ast::Init& in = *g->second.init;
+                return const_value(in.kind == ast::Init::Assign ? *in.expr : *in.list.at(0));
+            }
+            break;
+        }
+        case EK::Cast:
+        case EK::Construct:
+            if (e.type.kind == AType::PrimT && is_integer(e.type.prim)) {
+                if (e.kind == EK::Cast) return const_value(*e.a);
+                if (e.args.size() == 1) return const_value(*e.args[0]);
+                if (e.args.empty()) return 0;
+            }
+            break;
         case EK::Int:
         case EK::Char: return static_cast<int64_t>(e.ival);
         case EK::Bool: return e.flag ? 1 : 0;
@@ -405,13 +444,54 @@ ClassId Sema::instantiate_class(const std::string& name, const std::vector<Templ
     class_ids_[c_name] = id;
     ct.instances[key] = id;
 
+    // Welche Definition gilt? Explizite Spezialisierung, sonst die speziellste
+    // passende partielle Spezialisierung, sonst das primäre Template.
     Subst s;
-    for (size_t i = 0; i < vals.size(); ++i) s.b[(*ct.params)[i].name] = vals[i];
+    const ClassDecl* chosen = ct.decl;
+    if (auto e = ct.explicit_specs.find(key); e != ct.explicit_specs.end()) {
+        chosen = e->second;
+        classes_[id].explicit_spec = true;
+        classes_[id].from_primary = false;
+    } else {
+        std::vector<std::pair<size_t, std::map<std::string, TemplateValue>>> matches;
+        for (size_t k = 0; k < ct.partials.size(); ++k) {
+            const PartialSpec ps = ct.partials[k];
+            std::set<std::string> names;
+            for (const auto& p : *ps.params) names.insert(p.name);
+            std::map<std::string, TemplateValue> b;
+            bool ok = ps.decl->spec_args.size() == vals.size();
+            for (size_t i = 0; ok && i < vals.size(); ++i) ok = match_spec_arg(ps.decl->spec_args[i], vals[i], names, b, span);
+            for (const auto& p : *ps.params) ok = ok && b.count(p.name);
+            if (ok) matches.emplace_back(k, std::move(b));
+        }
+        if (!matches.empty()) {
+            std::vector<size_t> best;
+            for (const auto& m : matches) {
+                bool beats_all = true;
+                for (const auto& o : matches) {
+                    if (o.first == m.first) continue;
+                    const PartialSpec a = ct.partials[m.first], c = ct.partials[o.first];
+                    if (!more_specialized(a, c) || more_specialized(c, a)) beats_all = false;
+                }
+                if (beats_all) best.push_back(m.first);
+            }
+            if (best.size() != 1) {
+                fail("mehrere partielle Spezialisierungen passen gleich gut zu `" + classes_[id].name + "`", span);
+            }
+            for (const auto& m : matches)
+                if (m.first == best[0]) s.b = m.second;
+            chosen = ct.partials[best[0]].decl;
+            classes_[id].from_primary = false;
+        } else {
+            for (size_t i = 0; i < vals.size(); ++i) s.b[(*ct.params)[i].name] = vals[i];
+        }
+    }
+    classes_[id].span = chosen->span;
     s.inj_from = name;
     s.inj_to = c_name;
     auto item = std::make_unique<Item>();
     item->kind = IK::Class;
-    item->cls = s.cls(*ct.decl);
+    item->cls = s.cls(*chosen);
     item->cls.name = c_name;
     const ClassDecl& decl = item->cls;
     owned_.push_back(std::move(item));
@@ -419,7 +499,12 @@ ClassId Sema::instantiate_class(const std::string& name, const std::vector<Templ
     std::string ctx = "bei der Instanziierung von `" + classes_[id].name + "`";
     try {
         declare_class(decl);
-        for (const Item* m : std::vector<const Item*>(ct.members)) apply_template_member(*m, id);
+        if (classes_[id].from_primary) {
+            for (const Item* m : std::vector<const Item*>(ct.members)) apply_template_member(*m, id);
+            auto specs = ct.member_specs;
+            for (const auto& [k, m] : specs)
+                if (k == key) apply_member_spec(*m, id);
+        }
     } catch (const CompileError& e) {
         throw with_context(e, ctx);
     }
@@ -471,15 +556,22 @@ FnId Sema::instantiate_function(const std::string& name, size_t index, const std
     const FuncDecl& tdecl = *ft.decl;
     bool several = fn_templates_.at(name).size() > 1;
 
-    Subst s;
-    for (size_t i = 0; i < vals.size(); ++i) s.b[tparams[i].name] = vals[i];
-    auto item = std::make_unique<Item>();
-    item->kind = IK::Function;
-    item->func = s.func(tdecl);
-    const FuncDecl& fd = item->func;
-    owned_.push_back(std::move(item));
-
-    std::string ctx = "bei der Instanziierung von `" + template_display(name, vals) + "`";
+    const FuncDecl* fdp;
+    std::string ctx;
+    if (auto e = ft.explicit_specs.find(key); e != ft.explicit_specs.end()) {
+        fdp = e->second;  // explizite Spezialisierung: eigener Rumpf, nichts zu ersetzen
+        ctx = "in der Spezialisierung `" + template_display(name, vals) + "`";
+    } else {
+        Subst s;
+        for (size_t i = 0; i < vals.size(); ++i) s.b[tparams[i].name] = vals[i];
+        auto item = std::make_unique<Item>();
+        item->kind = IK::Function;
+        item->func = s.func(tdecl);
+        fdp = &item->func;
+        owned_.push_back(std::move(item));
+        ctx = "bei der Instanziierung von `" + template_display(name, vals) + "`";
+    }
+    const FuncDecl& fd = *fdp;
     Func f;
     f.name = name;
     f.kind = FnKind::Free;
@@ -594,6 +686,288 @@ std::vector<FnId> Sema::template_candidates(const std::string& name, bool has_ta
         if (ok) out.push_back(instantiate_function(name, k, vals, span));
     }
     return out;
+}
+
+// ----- Spezialisierungen ---------------------------------------------------------
+
+namespace {
+
+/// Textuelle Darstellung eines Typmusters (für die partielle Ordnung).
+std::string atype_key(const AType& t) {
+    std::string k = std::to_string(static_cast<int>(t.kind)) + ":" + t.name + ":" +
+                    std::to_string(static_cast<int>(t.prim)) + (t.konst ? "c" : "");
+    if (t.inner) k += "(" + atype_key(*t.inner) + ")";
+    if (t.len) k += "[" + std::to_string(*t.len) + "]";
+    if (!t.len_param.empty()) k += "[" + t.len_param + "]";
+    if (t.resolved) k += "{" + std::to_string(static_cast<int>(t.resolved->kind)) + "}";
+    for (const auto& a : t.targs) k += a.is_type ? "<" + atype_key(a.type) + ">" : "<v>";
+    return k;
+}
+
+bool mentions_name(const TemplateArg& a, const std::string& n);
+
+bool mentions_name(const AType& t, const std::string& n) {
+    if ((t.kind == AType::TParam && t.name == n) || t.len_param == n) return true;
+    if (t.inner && mentions_name(*t.inner, n)) return true;
+    for (const auto& a : t.targs)
+        if (mentions_name(a, n)) return true;
+    return false;
+}
+
+bool mentions_name(const TemplateArg& a, const std::string& n) {
+    if (a.is_type) return mentions_name(a.type, n);
+    return a.value->kind == EK::Name && a.value->s1 == n;
+}
+
+/// Passt das Muster `pat` (Parameter `names`) auf das Muster `arg` (Parameter `anames`)?
+struct PatternMatcher {
+    const std::set<std::string>& names;
+    const std::set<std::string>& anames;
+    std::map<std::string, std::string> b;
+    Sema& sema;
+
+    bool bind(const std::string& n, const std::string& v) {
+        auto it = b.find(n);
+        if (it != b.end()) return it->second == v;
+        b[n] = v;
+        return true;
+    }
+
+    bool type(const AType& pat, const AType& arg) {
+        if (pat.kind == AType::TParam && names.count(pat.name)) return bind(pat.name, atype_key(arg));
+        if (arg.kind == AType::TParam && anames.count(arg.name)) return false;
+        if (pat.kind != arg.kind) return false;
+        switch (pat.kind) {
+            case AType::Ptr:
+            case AType::Ref: return pat.konst == arg.konst && type(*pat.inner, *arg.inner);
+            case AType::Array:
+                if (!pat.len_param.empty() && names.count(pat.len_param)) {
+                    if (!bind(pat.len_param, arg.len_param.empty() ? std::to_string(arg.len.value_or(0)) : "P:" + arg.len_param)) {
+                        return false;
+                    }
+                } else if (pat.len != arg.len || !arg.len_param.empty()) {
+                    return false;
+                }
+                return type(*pat.inner, *arg.inner);
+            case AType::TemplateId:
+                if (pat.name != arg.name || pat.targs.size() != arg.targs.size()) return false;
+                for (size_t i = 0; i < pat.targs.size(); ++i)
+                    if (!targ(pat.targs[i], arg.targs[i])) return false;
+                return true;
+            default: return atype_key(pat) == atype_key(arg);
+        }
+    }
+
+    bool targ(const TemplateArg& pat, const TemplateArg& arg) {
+        if (pat.is_type != arg.is_type) return false;
+        if (pat.is_type) return type(pat.type, arg.type);
+        bool arg_param = arg.value->kind == EK::Name && anames.count(arg.value->s1);
+        if (pat.value->kind == EK::Name && names.count(pat.value->s1)) {
+            return bind(pat.value->s1, arg_param ? "P:" + arg.value->s1 : std::to_string(sema_value(*arg.value)));
+        }
+        if (arg_param) return false;
+        return sema_value(*pat.value) == sema_value(*arg.value);
+    }
+
+    int64_t sema_value(const Expr& e) { return sema.const_value_public(e); }
+};
+
+}  // namespace
+
+bool Sema::more_specialized(const PartialSpec& a, const PartialSpec& b) {
+    // `a` ist mindestens so speziell wie `b`, wenn `b`s Muster auf `a`s Muster passen.
+    std::set<std::string> an, bn;
+    for (const auto& p : *a.params) an.insert(p.name);
+    for (const auto& p : *b.params) bn.insert(p.name);
+    PatternMatcher m{bn, an, {}, *this};
+    if (a.decl->spec_args.size() != b.decl->spec_args.size()) return false;
+    for (size_t i = 0; i < a.decl->spec_args.size(); ++i)
+        if (!m.targ(b.decl->spec_args[i], a.decl->spec_args[i])) return false;
+    return true;
+}
+
+bool Sema::match_spec(const AType& pat, const Type& t, const std::set<std::string>& names,
+                      std::map<std::string, TemplateValue>& b, Span span) {
+    switch (pat.kind) {
+        case AType::TParam: {
+            if (!names.count(pat.name)) return false;
+            auto it = b.find(pat.name);
+            if (it != b.end()) return it->second.is_type && it->second.type == t;
+            b[pat.name] = TemplateValue{true, t, 0};
+            return true;
+        }
+        case AType::Ptr:
+        case AType::Ref:
+            return t.kind == (pat.kind == AType::Ptr ? TypeKind::Ptr : TypeKind::Ref) && t.konst == pat.konst &&
+                   match_spec(*pat.inner, t.elem(), names, b, span);
+        case AType::Array:
+            if (!t.is(TypeKind::Array)) return false;
+            if (!pat.len_param.empty() && names.count(pat.len_param)) {
+                auto it = b.find(pat.len_param);
+                int64_t n = static_cast<int64_t>(t.len);
+                if (it != b.end() && (it->second.is_type || it->second.value != n)) return false;
+                b[pat.len_param] = TemplateValue{false, Type{}, n};
+            } else if (pat.len != t.len) {
+                return false;
+            }
+            return match_spec(*pat.inner, t.elem(), names, b, span);
+        case AType::TemplateId: {
+            if (!t.is_class()) return false;
+            const Class& c = classes_[t.cls];
+            if (!c.tmpl || *c.tmpl != pat.name || c.targs.size() != pat.targs.size()) return false;
+            std::vector<TemplateValue> targs = c.targs;
+            for (size_t i = 0; i < pat.targs.size(); ++i)
+                if (!match_spec_arg(pat.targs[i], targs[i], names, b, span)) return false;
+            return true;
+        }
+        default: return resolve_type(pat, span) == t;
+    }
+}
+
+bool Sema::match_spec_arg(const TemplateArg& pat, const TemplateValue& v, const std::set<std::string>& names,
+                          std::map<std::string, TemplateValue>& b, Span span) {
+    if (pat.is_type) return v.is_type && match_spec(pat.type, v.type, names, b, span);
+    if (v.is_type) return false;
+    if (pat.value->kind == EK::Name && names.count(pat.value->s1)) {
+        auto it = b.find(pat.value->s1);
+        if (it != b.end()) return !it->second.is_type && it->second.value == v.value;
+        b[pat.value->s1] = TemplateValue{false, Type{}, v.value};
+        return true;
+    }
+    return const_value(*pat.value) == v.value;
+}
+
+void Sema::declare_template_item(const Item& item) {
+    switch (item.kind) {
+        case IK::Class: {
+            const std::string& n = item.cls.name;
+            if (!item.cls.has_spec_args) {
+                if (class_templates_.count(n) || class_ids_.count(n)) fail("`" + n + "` ist mehrfach definiert", item.span);
+                class_templates_[n] = ClassTemplate{&item.cls, &item.tparams, {}, {}, {}, {}, {}};
+                return;
+            }
+            auto it = class_templates_.find(n);
+            if (it == class_templates_.end()) fail("Spezialisierung von `" + n + "` ohne primäres Template", item.span);
+            ClassTemplate& ct = it->second;
+            if (item.tparams.empty()) {
+                std::vector<TemplateValue> vals = template_values(*ct.params, item.cls.spec_args, item.span, n);
+                std::string key = template_key(vals);
+                std::string disp = template_display(n, vals);
+                if (ct.instances.count(key)) fail("Spezialisierung von `" + disp + "` nach ihrer ersten Verwendung", item.span);
+                if (ct.explicit_specs.count(key)) fail("`" + disp + "` ist mehrfach spezialisiert", item.span);
+                ct.explicit_specs[key] = &item.cls;
+                return;
+            }
+            if (item.cls.spec_args.size() != ct.params->size()) {
+                fail("partielle Spezialisierung braucht " + std::to_string(ct.params->size()) + " Template-Argument(e)",
+                     item.span);
+            }
+            for (const auto& p : item.tparams) {
+                bool used = std::any_of(item.cls.spec_args.begin(), item.cls.spec_args.end(),
+                                        [&](const TemplateArg& a) { return mentions_name(a, p.name); });
+                if (!used) fail("Template-Parameter `" + p.name + "` kommt in der partiellen Spezialisierung nicht vor", p.span);
+            }
+            ct.partials.push_back(PartialSpec{&item.cls, &item.tparams});
+            return;
+        }
+        case IK::Function:
+            if (item.tparams.empty()) return declare_function_spec(item);
+            if (item.func.has_spec_args) {
+                fail("partielle Spezialisierungen von Funktionstemplates gibt es in C++ nicht (stattdessen überladen)",
+                     item.span);
+            }
+            fn_templates_[item.func.name.display()].push_back(FuncTemplate{&item.func, &item.tparams, {}, {}});
+            return;
+        case IK::OutOfLine:
+        case IK::StaticFieldDef: {
+            auto it = class_templates_.find(item.class_name);
+            if (it == class_templates_.end()) fail("`" + item.class_name + "` ist kein Klassentemplate", item.span);
+            ClassTemplate& ct = it->second;
+            if (item.tparams.empty()) {
+                // `template <> void K<int>::f() {...}`: nur dieses eine Mitglied von K<int> spezialisieren
+                std::vector<TemplateValue> vals = template_values(*ct.params, item.class_targs, item.span, item.class_name);
+                std::string key = template_key(vals);
+                ct.member_specs.emplace_back(key, &item);
+                if (auto f = ct.instances.find(key); f != ct.instances.end()) apply_member_spec(item, f->second);
+                return;
+            }
+            bool primary = item.class_targs.size() == item.tparams.size();
+            for (size_t i = 0; primary && i < item.tparams.size(); ++i) {
+                const TemplateArg& a = item.class_targs[i];
+                primary = a.is_type ? (a.type.kind == AType::TParam && a.type.name == item.tparams[i].name)
+                                    : (a.value->kind == EK::Name && a.value->s1 == item.tparams[i].name);
+            }
+            if (!primary) {
+                fail("Definitionen ausserhalb einer partiellen Spezialisierung werden nicht unterstützt – bitte im "
+                     "Klassenrumpf definieren",
+                     item.span);
+            }
+            ct.members.push_back(&item);
+            std::vector<ClassId> existing;
+            for (const auto& [k, id] : ct.instances)
+                if (classes_[id].from_primary) existing.push_back(id);
+            for (ClassId id : existing) apply_template_member(item, id);
+            return;
+        }
+        case IK::Globals: fail("Variablentemplates werden nicht unterstützt", item.span);
+    }
+}
+
+void Sema::apply_member_spec(const Item& item, ClassId inst) {
+    const Class& c = classes_[inst];
+    Subst s;
+    s.inj_from = *c.tmpl;
+    s.inj_to = c.c_name;
+    auto clone = std::make_unique<Item>(s.item(item));
+    clone->class_name = c.c_name;
+    const Item& ref = *clone;
+    owned_.push_back(std::move(clone));
+    if (ref.kind == IK::OutOfLine) attach_out_of_line(ref, /*replace=*/c.from_primary);
+    else declare_item(ref);
+}
+
+void Sema::declare_function_spec(const Item& item) {
+    const FuncDecl& sf = item.func;
+    const std::string name = sf.name.display();
+    auto it = fn_templates_.find(name);
+    if (it == fn_templates_.end()) fail("`" + name + "` ist kein Funktionstemplate – `template <>` passt nicht", item.span);
+    if (!sf.body) fail("explizite Spezialisierungen brauchen hier einen Rumpf", item.span);
+    std::vector<Param> sp = resolve_params(sf.params);
+    Type sret = resolve_type(sf.ret, sf.span);
+    std::vector<std::pair<size_t, std::vector<TemplateValue>>> found;
+    for (size_t k = 0; k < it->second.size(); ++k) {
+        const FuncTemplate ft = it->second[k];
+        const auto& params = *ft.params;
+        if (ft.decl->params.size() != sp.size()) continue;
+        std::set<std::string> names;
+        for (const auto& p : params) names.insert(p.name);
+        std::map<std::string, TemplateValue> b;
+        bool ok = !sf.has_spec_args || sf.spec_args.size() <= params.size();
+        for (size_t i = 0; ok && sf.has_spec_args && i < sf.spec_args.size(); ++i) {
+            const TemplateArg& a = sf.spec_args[i];
+            if (a.is_type != params[i].is_type) ok = false;
+            else if (a.is_type) b[params[i].name] = TemplateValue{true, resolve_type(a.type, sf.span), 0};
+            else b[params[i].name] = TemplateValue{false, Type{}, const_value(*a.value)};
+        }
+        for (size_t i = 0; ok && i < sp.size(); ++i) ok = match_spec(ft.decl->params[i].ty, sp[i].ty, names, b, sf.span);
+        ok = ok && match_spec(ft.decl->ret, sret, names, b, sf.span);
+        std::vector<TemplateValue> vals;
+        for (const auto& p : params) {
+            if (!ok) break;
+            auto f = b.find(p.name);
+            if (f == b.end()) ok = false;
+            else vals.push_back(f->second);
+        }
+        if (ok) found.emplace_back(k, vals);
+    }
+    if (found.empty()) fail("keine passende Deklaration eines Funktionstemplates für diese Spezialisierung", item.span);
+    if (found.size() > 1) fail("diese Spezialisierung passt zu mehreren Funktionstemplates", item.span);
+    FuncTemplate& ft = it->second[found[0].first];
+    std::string key = template_key(found[0].second);
+    std::string disp = template_display(name, found[0].second);
+    if (ft.instances.count(key)) fail("Spezialisierung von `" + disp + "` nach ihrer ersten Verwendung", item.span);
+    if (ft.explicit_specs.count(key)) fail("`" + disp + "` ist mehrfach spezialisiert", item.span);
+    ft.explicit_specs[key] = &sf;
 }
 
 // ----- Namen und Abschlussprüfungen ------------------------------------------------
