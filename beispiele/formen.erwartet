@@ -1,0 +1,10 @@
+Anzahl Formen: 3
+Rechteck: Fläche 12, Umfang 14
+Kreis: Fläche 3.14159, Umfang 6.28318
+Quadrat: Fläche 4, Umfang 8
+Gesamtfläche: 19.1416
+~Form(Rechteck)
+~Form(Kreis)
+~Quadrat
+~Form(Quadrat)
+Anzahl Formen: 0

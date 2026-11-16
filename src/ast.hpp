@@ -1,0 +1,243 @@
+// Syntaxbaum, wie ihn der Parser liefert (Namen noch nicht aufgelöst).
+//
+// Die Knoten sind bewusst "breit" gehalten: ein Knotentyp mit Art-Feld und
+// den Feldern aller Varianten. Welche Felder belegt sind, steht jeweils am
+// Aufzählungswert.
+#pragma once
+
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "error.hpp"
+#include "lexer.hpp"
+#include "types.hpp"
+
+namespace cpp2c::ast {
+
+/// Typ in Quelltextform.
+struct AType {
+    enum Kind { Void, PrimT, Class, Auto, Ostream, Ptr, Ref, Array } kind = Void;
+    Prim prim = Prim::Int;                // PrimT
+    std::string name;                     // Class
+    std::shared_ptr<const AType> inner;   // Ptr, Ref, Array
+    bool konst = false;                   // Ptr/Ref: Ziel ist `const`
+    std::optional<uint64_t> len;          // Array (fehlt bei `int a[] = {...}`)
+
+    static AType simple(Kind k) {
+        AType t;
+        t.kind = k;
+        return t;
+    }
+    static AType wrap(Kind k, AType inner, bool konst) {
+        AType t;
+        t.kind = k;
+        t.inner = std::make_shared<const AType>(std::move(inner));
+        t.konst = konst;
+        return t;
+    }
+};
+
+enum class Access { Public, Protected, Private };
+
+enum class UnOp { Neg, Plus, Not, BitNot, Deref, Addr, PreInc, PreDec, PostInc, PostDec };
+
+enum class BinOp {
+    Mul, Div, Rem, Add, Sub, Shl, Shr, Lt, Le, Gt, Ge, Eq, Ne, BitAnd, BitXor, BitOr, And, Or,
+};
+
+const char* binop_symbol(BinOp op);
+bool is_comparison(BinOp op);
+
+struct Expr;
+using ExprP = std::unique_ptr<Expr>;
+
+enum class EK {
+    Int,        // ival, suf
+    Float,      // fval, flag = f-Suffix
+    Char,       // ival
+    Str,        // s1 = Bytes
+    Bool,       // flag
+    Null,
+    This,
+    Name,       // s1
+    Scoped,     // s1::s2
+    Construct,  // type(args), flag = geschweifte Klammern
+    Call,       // a(args)
+    Member,     // a.s1 bzw. a->s1 (flag = Pfeil)
+    Index,      // a[b]
+    Unary,      // uop a
+    Binary,     // a bop b
+    Assign,     // a = b bzw. a bop= b (has_bop)
+    Cond,       // a ? b : c
+    Cast,       // (type) a
+    New,        // new type, flag = mit Argumenten (args)
+    Delete,     // delete a
+};
+
+struct Expr {
+    EK kind = EK::Null;
+    Span span;
+    uint64_t ival = 0;
+    IntSuffix suf;
+    double fval = 0;
+    bool flag = false;
+    std::string s1, s2;
+    AType type;
+    UnOp uop = UnOp::Neg;
+    BinOp bop = BinOp::Add;
+    bool has_bop = false;
+    ExprP a, b, c;
+    std::vector<ExprP> args;
+};
+
+struct Init {
+    enum Kind { None, Assign, Paren, Brace } kind = None;
+    ExprP expr;                  // Assign
+    std::vector<ExprP> list;     // Paren, Brace
+};
+
+struct VarDecl {
+    std::string name;
+    AType ty;
+    bool konst = false;
+    Init init;
+    Span span;
+};
+
+struct Stmt;
+using StmtP = std::unique_ptr<Stmt>;
+
+struct Block {
+    std::vector<StmtP> stmts;
+    Span span;
+};
+
+enum class SK {
+    Decl,      // decls
+    Expr,      // e
+    If,        // if (e) s1 else s2
+    While,     // while (e) s1
+    DoWhile,   // do s1 while (e)
+    For,       // for (s1; e; step) s2
+    Block,     // block
+    Break,
+    Continue,
+    Return,    // e (kann fehlen)
+    Empty,
+};
+
+struct Stmt {
+    SK kind = SK::Empty;
+    Span span;
+    std::vector<VarDecl> decls;
+    ExprP e, step;
+    StmtP s1, s2;
+    Block block;
+};
+
+struct FnName {
+    bool is_operator = false;
+    std::string name;  // Bezeichner bzw. Operatorsymbol
+    std::string display() const { return is_operator ? "operator" + name : name; }
+};
+
+struct ParamDecl {
+    std::optional<std::string> name;
+    AType ty;
+    bool konst = false;
+    ExprP def;
+    Span span;
+};
+
+struct FuncDecl {
+    FnName name;
+    std::vector<ParamDecl> params;
+    AType ret;
+    std::unique_ptr<Block> body;
+    bool is_const = false, is_virtual = false, is_override = false, is_pure = false,
+         is_static = false;
+    Span span;
+};
+
+struct MemInit {
+    std::string name;
+    std::vector<ExprP> args;
+    Span span;
+};
+
+struct CtorDecl {
+    std::vector<ParamDecl> params;
+    std::vector<MemInit> inits;
+    std::unique_ptr<Block> body;
+    bool is_default = false;
+    Span span;
+};
+
+struct DtorDecl {
+    std::unique_ptr<Block> body;
+    bool is_virtual = false;
+    bool is_default = false;
+    Span span;
+};
+
+enum class MK { Field, Method, Ctor, Dtor, FriendFunction, FriendClass };
+
+struct Member {
+    MK kind = MK::Field;
+    Access access = Access::Public;
+    VarDecl decl;       // Field
+    bool is_static = false;
+    FuncDecl func;      // Method, FriendFunction
+    CtorDecl ctor;      // Ctor
+    DtorDecl dtor;      // Dtor
+    std::string name;   // FriendClass
+    Span span;
+};
+
+struct BaseSpec {
+    std::string name;
+    Access access;
+    Span span;
+};
+
+struct ClassDecl {
+    std::string name;
+    bool is_struct = false;
+    bool forward = false;
+    std::optional<BaseSpec> base;
+    std::vector<Member> members;
+    Span span;
+};
+
+enum class IK {
+    Class,           // cls
+    Function,        // func
+    OutOfLine,       // class_name::(func | ctor | dtor), je nach oo
+    Globals,         // globals
+    StaticFieldDef,  // ty class_name::name init
+};
+
+enum class OOK { Method, Ctor, Dtor };
+
+struct Item {
+    IK kind = IK::Class;
+    ClassDecl cls;
+    FuncDecl func;
+    std::string class_name;
+    OOK oo = OOK::Method;
+    CtorDecl ctor;
+    DtorDecl dtor;
+    std::vector<VarDecl> globals;
+    std::string name;
+    AType ty;
+    Init init;
+    Span span;
+};
+
+struct Program {
+    std::vector<Item> items;
+};
+
+}  // namespace cpp2c::ast
