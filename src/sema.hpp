@@ -128,6 +128,9 @@ struct MemberTemplate {
 struct Class {
     std::string name;    // für Meldungen, bei Instanzen z. B. `Stapel<int>`
     std::string c_name;  // Name in C, z. B. `Stapel_i`
+    std::string key;     // Schlüssel in `class_ids_`, z. B. `Aussen::Innen` oder `Liste_i::Knoten`
+    std::optional<ClassId> outer;       // verschachtelt in dieser Klasse
+    Access member_access = Access::Public;
     std::optional<std::string> tmpl;   // Instanz dieses Klassentemplates
     std::vector<TemplateValue> targs;
     bool from_primary = true;          // aus dem primären Template (nicht aus einer Spezialisierung)
@@ -310,6 +313,8 @@ private:
     void declare_item(const ast::Item& item);
     FnId declare_free(const ast::FuncDecl& f);
     void declare_class(const ast::ClassDecl& decl);
+    ClassId register_nested(ClassId outer, const ast::ClassDecl& decl, Access access);
+    bool is_nested_in(std::optional<ClassId> inner, ClassId outer) const;
     void declare_field(ClassId id, const ast::VarDecl& v, bool is_static, Access access);
     FnId declare_method(ClassId id, const ast::FuncDecl& f, Access access);
     void declare_ctor(ClassId id, const ast::CtorDecl& c, Access access);

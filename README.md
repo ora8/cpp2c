@@ -302,6 +302,45 @@ p.schreibe(42);  p.schreibe<int>('A');  Protokoll::doppelt<double>(1.25);  z.tem
   `virtual` sein. Jede Instanz wird nur übersetzt, wenn sie benutzt wird
   (`Box_d_umwandeln_t0_i` für `Box<double>::umwandeln<int>`).
 
+## Verschachtelte Klassen
+
+```cpp
+class Bank {
+public:
+    class Konto {                            // öffentlich: Bank::Konto
+    public:
+        void zeige() const;
+    private:
+        long saldo_;
+    };
+    static const char* waehrung();
+private:
+    struct Pruefer;                          // privat, nur vorwärts deklariert
+};
+void Bank::Konto::zeige() const { cout << saldo_ << " " << waehrung(); }
+
+template <typename T> class Liste {
+    struct Knoten { T wert; Knoten* naechster; };   // privat
+public:
+    class Iterator { Knoten* k_; /* … */ };
+};
+for (typename Liste<T>::Iterator it = l.anfang(); it.gueltig(); it.weiter()) …
+```
+
+- `class`/`struct` in Klassen und Klassentemplates, beliebig tief (`Aussen::Mitte::Innen`)
+- Vorwärtsdeklaration im Klassenrumpf, Definition später im Rumpf oder ausserhalb
+  (`class Bank::Konto { … };`), Methoden und statische Elemente ausserhalb
+  (`void Bank::Konto::zeige() const`)
+- Zugriffsrechte: verschachtelte Klassen sehen private Elemente der umschliessenden Klasse;
+  eine private verschachtelte Klasse darf nur innerhalb ihrer Klasse benutzt werden
+- Im Rumpf gelten einfache Namen der umschliessenden Klassen: Typen (`Knoten`), statische
+  Methoden und statische Felder (`waehrung()`, `anzahl`)
+- Ausdrücke `Bank::Konto(…)`, `new Bank::Konto(…)`, `Bank::Konto::statisch()`
+- Bei Klassentemplates gehören die verschachtelten Klassen zur Instanz: `Liste<int>::Iterator`
+  wird zu `struct Liste_i_Iterator`; ihre Methoden werden ebenfalls nur bei Bedarf übersetzt.
+  `typename` vor `Liste<T>::Iterator` ist erlaubt
+- Methoden verschachtelter Klassen eines Klassentemplates müssen im Klassenrumpf stehen
+
 ## Was cpp2c von Klassen versteht
 
 **Grundlagen**
@@ -390,9 +429,9 @@ Argumenten und Rückgabewerten sowie deklarierte, aber nie definierte Funktionen
 Nicht unterstützt: die Standardbibliothek (`std::string`, `std::vector`, …),
 Methoden partieller Spezialisierungen ausserhalb der Klasse, Vorwärtsdeklarationen von
 Spezialisierungen, mehrere Packs in einem Funktionstemplate, der allgemeine Komma-Operator
-(nur in Fold-Ausdrücken), Member-Klassentemplates und verschachtelte Klassen, Spezialisierungen
-von Member-Templates,
-abhängige Namen (`typename T::x`), Mehrfach- und virtuelle Vererbung, `namespace` (ausser
+(nur in Fold-Ausdrücken), Member-Klassentemplates, Spezialisierungen von Member-Templates,
+Methoden verschachtelter Klassen eines Klassentemplates ausserhalb der Klasse,
+abhängige Namen von Template-Parametern (`typename T::x`), Mehrfach- und virtuelle Vererbung, `namespace` (ausser
 `std`), `enum`, `switch`, Ausnahmen, Lambdas, Move-Semantik (`T&&`), `operator()`,
 `++`/`--` als überladene Operatoren, Konvertierungsoperatoren, `new T[n]`, globale Objekte
 vom Klassentyp, statische lokale Variablen, `sizeof`.
@@ -439,6 +478,7 @@ Knoten (TIR).
 | `spezialisierung.cpp` | explizite und partielle Spezialisierungen, `Fak<N>`/`Fib<N>`, Typeigenschaften |
 | `variadisch.cpp`   | Parameterpacks, rekursives `drucke`, Fold-Ausdrücke, `Tupel<Ts...>`, Wert-Packs |
 | `member_templates.cpp` | Methoden- und Konstruktor-Templates, Definition mit zwei Köpfen, `obj.template f<N>()` |
+| `verschachtelt.cpp` | `Bank::Konto` mit Zugriff auf `Bank`, `Liste<T>::Knoten`/`Iterator`, drei Ebenen |
 
 ## Tests
 

@@ -548,4 +548,51 @@ TEST(praeprozessor_include_pfade) {
              std::string("42\n"));
 }
 
+TEST(verschachtelte_klassen_ausserhalb_definiert) {
+    wie_gpp("verschachtelt2", R"(#include <iostream>
+using namespace std;
+class A {
+public:
+    class B;
+    struct Basis {
+        virtual int f() const { return 1; }
+        virtual ~Basis() {}
+    };
+    struct Abgeleitet : Basis {
+        int f() const override { return 2 + geheim(); }
+    };
+    static int zaehler;
+    static int hole() { return zaehler; }
+    A() : x_(7) {}
+    int lies(const B& b) const;
+private:
+    int x_;
+    static int geheim() { return 40; }
+};
+class A::B {
+public:
+    B(int v) : v_(v) { ++zaehler; }
+    int summe(const A& a) const { return a.x_ + v_ + hole(); }
+    static B mache(int v) { return B(v * 2); }
+    int v_;
+};
+int A::zaehler = 0;
+int A::lies(const B& b) const { return b.v_ + x_; }
+int main() {
+    A a;
+    A::B b(3);
+    A::B c = A::B::mache(5);
+    A::B* p = new A::B(1);
+    cout << b.summe(a) << " " << c.v_ << " " << a.lies(*p) << " " << A::hole() << endl;
+    delete p;
+    A::Abgeleitet d;
+    const A::Basis& r = d;
+    cout << r.f() << endl;
+    A::B tmp = A::B(9);
+    cout << tmp.v_ << endl;
+    return 0;
+}
+)");
+}
+
 TEST_MAIN

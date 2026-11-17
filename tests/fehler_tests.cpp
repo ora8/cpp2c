@@ -168,6 +168,19 @@ TEST(variadisch) {
     CHECK(ok("auto f(int x) { return x * 2.5; } int main() { double d = f(2); return d > 4 ? 0 : 1; }"));
 }
 
+TEST(verschachtelte_klassen) {
+    erwarte("class A { struct P { int x; }; public: A() {} }; int main() { A::P p; p.x = 1; }", "`A::P` ist privat");
+    erwarte("class A { public: A() {} }; int main() { A::Q q; }", "`A` hat keine verschachtelte Klasse `Q`");
+    erwarte("template <class T> struct L { struct K { T w; }; }; int main() { L<int>::Z z; }",
+            "`L<int>` hat keine verschachtelte Klasse `Z`");
+    erwarte("class A { int x; public: struct B { int f(A& a) { return a.x; } }; }; struct C { int f(A& a) { return a.x; } };"
+            " int main() {}",
+            "`A::x` ist privat");
+    erwarte("class A { public: class B; }; int main() { A::B b; }", "unvollständig");
+    CHECK(ok("class A { int x; public: A() : x(1) {} struct B { int f(const A& a) const { return a.x; } }; };"
+             " int main() { A a; A::B b; return b.f(a) - 1; }"));
+}
+
 TEST(praeprozessor) {
     erwarte("#define F(a, b) a + b\nint main() { return F(1); }", "Makro `F` erwartet 2 Argument(e), bekommen 1");
     erwarte("#error Das ist ein Test\n", "#error Das ist ein Test");

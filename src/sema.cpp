@@ -56,11 +56,13 @@ std::string op_word(const std::string& sym, bool unary) {
 TProgram Sema::run(const ast::Program& program) {
     add_builtins();
     for (const auto& item : program.items) {
-        if (item.kind == ast::IK::Class && !item.is_template && !class_ids_.count(item.cls.name)) {
+        if (item.kind == ast::IK::Class && !item.is_template && !class_ids_.count(item.cls.name) &&
+            item.cls.name.find("::") == std::string::npos) {
             class_ids_[item.cls.name] = classes_.size();
             Class c;
             c.name = item.cls.name;
             c.c_name = item.cls.name;
+            c.key = item.cls.name;
             c.span = item.cls.span;
             classes_.push_back(std::move(c));
         }
@@ -114,7 +116,22 @@ Type Sema::resolve_type(const ast::AType& t, Span span) {
         case ast::AType::PrimT: return Type::of(t.prim);
         case ast::AType::Ostream: return Type::ostream();
         case ast::AType::Auto: fail("`auto` ist hier nicht erlaubt", span);
-        case ast::AType::Class: return Type::class_(class_ids_.at(t.name));
+        case ast::AType::Class: {
+            auto it = class_ids_.find(t.name);
+            if (it == class_ids_.end()) fail("unbekannte Klasse `" + t.name + "`", span);
+            const Class& c = classes_[it->second];
+            // private verschachtelte Klasse ausserhalb benutzt?
+            if (c.outer && c.member_access != Access::Public && cx_.fid) {
+                check_access(*c.outer, c.member_access, t.name.substr(t.name.rfind("::") + 2), span);
+            }
+            return Type::class_(it->second);
+        }
+        case ast::AType::Nested: {
+            ClassId o = resolve_type(*t.inner, span).cls;
+            auto it = class_ids_.find(classes_[o].key + "::" + t.name);
+            if (it == class_ids_.end()) fail("`" + classes_[o].name + "` hat keine verschachtelte Klasse `" + t.name + "`", span);
+            return Type::class_(it->second);
+        }
         case ast::AType::TemplateId: return Type::class_(instantiate_class(t.name, t.targs, span));
         case ast::AType::Resolved: return *t.resolved;
         case ast::AType::TParam: fail("Template-Parameter `" + t.name + "` ausserhalb einer Instanziierung", span);
@@ -315,9 +332,40 @@ FnId Sema::declare_free(const ast::FuncDecl& f) {
     return id;
 }
 
+ClassId Sema::register_nested(ClassId outer, const ast::ClassDecl& decl, Access access) {
+    auto it = class_ids_.find(decl.name);
+    if (it != class_ids_.end()) return it->second;  // schon vorwärts deklariert
+    const std::string simple = decl.name.substr(decl.name.rfind("::") + 2);
+    Class c;
+    c.name = classes_[outer].name + "::" + simple;
+    c.c_name = classes_[outer].c_name + "_" + simple;
+    c.key = decl.name;
+    c.outer = outer;
+    c.member_access = access;
+    c.span = decl.span;
+    ClassId id = classes_.size();
+    classes_.push_back(std::move(c));
+    class_ids_[decl.name] = id;
+    return id;
+}
+
+bool Sema::is_nested_in(std::optional<ClassId> inner, ClassId outer) const {
+    for (auto c = inner; c; c = classes_[*c].outer)
+        if (*c == outer) return true;
+    return false;
+}
+
 void Sema::declare_class(const ast::ClassDecl& decl) {
     ClassId id = class_ids_.at(decl.name);
     if (decl.forward) return;
+    // Eine Instanziierung kann mitten in einer Funktion ausgelöst werden; die
+    // Deklaration der Klasse gehört aber nicht zu deren Kontext.
+    struct CtxGuard {
+        Ctx& ref;
+        Ctx saved;
+        ~CtxGuard() { ref = std::move(saved); }
+    } guard{cx_, std::move(cx_)};
+    cx_ = Ctx{};
     if (classes_[id].defined) fail("Klasse `" + decl.name + "` ist mehrfach definiert", decl.span);
     if (decl.base) {
         if (decl.base->access != Access::Public) {
@@ -330,6 +378,11 @@ void Sema::declare_class(const ast::ClassDecl& decl) {
         classes_[id].base = bid;
     }
     classes_[id].span = decl.span;
+    // Verschachtelte Klassen zuerst: Felder und Methoden der äusseren Klasse dürfen sie benutzen.
+    for (const auto& m : decl.members)
+        if (m.kind == ast::MK::Nested) register_nested(id, *m.nested, m.access);
+    for (const auto& m : decl.members)
+        if (m.kind == ast::MK::Nested && !m.nested->forward) declare_class(*m.nested);
     for (const auto& m : decl.members) {
         if (!m.tparams.empty()) {
             MemberTemplate mt;
@@ -345,6 +398,7 @@ void Sema::declare_class(const ast::ClassDecl& decl) {
             continue;
         }
         switch (m.kind) {
+            case ast::MK::Nested: break;  // schon oben deklariert
             case ast::MK::Field: declare_field(id, m.decl, m.is_static, m.access); break;
             case ast::MK::Method: {
                 FnId fid = declare_method(id, m.func, m.access);

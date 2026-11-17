@@ -248,6 +248,26 @@ TEST(parser_member_templates) {
     CHECK(m[3]->decls[0].init.expr->kind == EK::Binary);  // `a.x < 3` bleibt ein Vergleich
 }
 
+TEST(parser_verschachtelte_klassen) {
+    Program p = parse(R"(
+        class A { public: class B; struct C { struct D { int x; }; D d; }; private: int y; };
+        class A::B { public: void f(); };
+        void A::B::f() {}
+        template <class T> struct L { struct K { T w; }; K* kopf; };
+        int main() { A::C::D d; L<int>::K k; A::B* b = new A::B(); })");
+    const ClassDecl& a = p.items[0].cls;
+    CHECK(a.members[0].kind == MK::Nested && a.members[0].nested->forward);
+    CHECK_EQ(a.members[0].nested->name, "A::B");
+    CHECK_EQ(a.members[1].nested->name, "A::C");
+    CHECK_EQ(a.members[1].nested->members[0].nested->name, "A::C::D");
+    CHECK_EQ(p.items[1].cls.name, "A::B");
+    CHECK(!p.items[1].cls.forward);
+    const auto& m = p.items[4].func.body->stmts;
+    CHECK(m[0]->decls[0].ty.kind == AType::Class && m[0]->decls[0].ty.name == "A::C::D");
+    CHECK(m[1]->decls[0].ty.kind == AType::Nested && m[1]->decls[0].ty.name == "K");
+    CHECK(m[1]->decls[0].ty.inner->kind == AType::TemplateId);
+}
+
 TEST(parser_fehler) {
     CHECK(throws([] { parse("int main() { int x = 1, 2; }"); }));
     CHECK(throws([] { parse("class A {}; int main() { A a(); }"); }));

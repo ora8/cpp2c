@@ -164,13 +164,18 @@ std::optional<std::vector<FnId>> Sema::find_methods(ClassId cls, const std::stri
 bool Sema::is_friend(ClassId owner) const {
     const Class& c = classes_[owner];
     if (!cx_.cls && std::count(c.friends.begin(), c.friends.end(), cx_.fn_name)) return true;
-    return cx_.cls && std::count(c.friend_classes.begin(), c.friend_classes.end(), classes_[*cx_.cls].name);
+    if (!cx_.cls) return false;
+    const std::string& me = classes_[*cx_.cls].name;
+    const std::string simple = me.substr(me.rfind("::") == std::string::npos ? 0 : me.rfind("::") + 2);
+    return std::count(c.friend_classes.begin(), c.friend_classes.end(), me) ||
+           std::count(c.friend_classes.begin(), c.friend_classes.end(), simple);
 }
 
 void Sema::check_access(ClassId owner, Access access, const std::string& what, Span span) const {
     bool ok = access == Access::Public ||
-              (access == Access::Private && (cx_.cls == owner || is_friend(owner))) ||
-              (access == Access::Protected && ((cx_.cls && is_derived(*cx_.cls, owner)) || is_friend(owner)));
+              (access == Access::Private && (cx_.cls == owner || is_nested_in(cx_.cls, owner) || is_friend(owner))) ||
+              (access == Access::Protected &&
+               ((cx_.cls && is_derived(*cx_.cls, owner)) || is_nested_in(cx_.cls, owner) || is_friend(owner)));
     if (ok) return;
     std::string kind = access == Access::Private ? "privat" : "geschützt (protected)";
     fail("`" + classes_[owner].name + "::" + what + "` ist " + kind, span);
@@ -853,6 +858,16 @@ TExprP Sema::name_expr(const std::string& name, Span span) {
             return v;
         }
         if (find_methods(*cx_.cls, name)) fail("Methode `" + name + "` muss aufgerufen werden", span);
+        // statische Elemente umschliessender Klassen sind ohne Qualifikation sichtbar
+        for (auto o = classes_[*cx_.cls].outer; o; o = classes_[*o].outer) {
+            if (find_static(*o, name, owner, st)) {
+                check_access(owner, st.access, name, span);
+                require_defined(owner, st, span);
+                auto v = mk_lv(TKind::Var, st.ty, st.konst);
+                v->s = st.c_name;
+                return v;
+            }
+        }
     }
     auto g = globals_.find(name);
     if (g != globals_.end()) {
@@ -915,6 +930,13 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
                     TExprP obj = cx_.has_this ? this_obj() : nullptr;
                     FnId f = resolve(*ms, obj ? &obj : nullptr, args, n, span);
                     return make_call(f, obj, args, false, span);
+                }
+                // statische Methoden umschliessender Klassen
+                for (auto o = classes_[*cx_.cls].outer; o; o = classes_[*o].outer) {
+                    if (auto ms = method_candidates(*o, n, args, callee.has_targs, callee.targs, span)) {
+                        FnId f = resolve(*ms, nullptr, args, n, span);
+                        return make_call(f, nullptr, args, false, span);
+                    }
                 }
             }
             if (callee.has_targs) {

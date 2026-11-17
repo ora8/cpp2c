@@ -32,6 +32,14 @@ struct Subst {
     /// in einem Expansionsschritt: `args` → `args__1`
     std::map<std::string, std::string> renames;
 
+    /// Eingespeisten Klassennamen ersetzen, auch als Präfix: `Liste::Knoten` → `Liste_i::Knoten`.
+    std::string rename(const std::string& n) const {
+        if (inj_from.empty()) return n;
+        if (n == inj_from) return inj_to;
+        if (n.rfind(inj_from + "::", 0) == 0) return inj_to + n.substr(inj_from.size());
+        return n;
+    }
+
     // ----- Parameterpacks ----------------------------------------------------
 
     bool is_pack_name(const std::string& n) const {
@@ -117,9 +125,8 @@ struct Subst {
                 x.resolved = std::make_shared<const Type>(it->second.type);
                 return x;
             }
-            case AType::Class:
-                if (!inj_from.empty() && t.name == inj_from) r.name = inj_to;
-                return r;
+            case AType::Class: r.name = rename(t.name); return r;
+            case AType::Nested: r.inner = std::make_shared<const AType>(type(*t.inner)); return r;
             case AType::TemplateId: r.targs = targs(t.targs); return r;
             case AType::Ptr:
             case AType::Ref: r.inner = std::make_shared<const AType>(type(*t.inner)); return r;
@@ -285,9 +292,7 @@ struct Subst {
         r->has_bop = e.has_bop;
         r->has_targs = e.has_targs;
         r->targs = targs(e.targs);
-        if (e.kind == EK::Scoped && !inj_from.empty() && e.s1 == inj_from && e.type.kind != AType::TemplateId) {
-            r->s1 = inj_to;
-        }
+        if (e.kind == EK::Scoped && e.type.kind != AType::TemplateId) r->s1 = rename(e.s1);
         if (e.a) r->a = expr(*e.a);
         if (e.b) r->b = expr(*e.b);
         if (e.c) r->c = expr(*e.c);
@@ -417,7 +422,7 @@ struct Subst {
 
     ClassDecl cls(const ClassDecl& c) const {
         ClassDecl r;
-        r.name = c.name;
+        r.name = rename(c.name);
         r.is_struct = c.is_struct;
         r.forward = c.forward;
         if (c.base) {
@@ -436,6 +441,7 @@ struct Subst {
             n.ctor = ctor(m.ctor);
             n.dtor = dtor(m.dtor);
             n.name = m.name;
+            if (m.nested) n.nested = std::make_shared<ClassDecl>(cls(*m.nested));
             n.span = m.span;
             r.members.push_back(std::move(n));
         }
@@ -465,6 +471,7 @@ bool mentions_tparam(const AType& t) {
         case AType::TParam: return true;
         case AType::Ptr:
         case AType::Ref:
+        case AType::Nested:
         case AType::Array: return mentions_tparam(*t.inner);
         case AType::TemplateId:
             return std::any_of(t.targs.begin(), t.targs.end(),
@@ -668,6 +675,7 @@ ClassId Sema::instantiate_class(const std::string& name, const std::vector<Templ
     Class c;
     c.name = template_display(name, vals);
     c.c_name = c_name;
+    c.key = c_name;
     c.tmpl = name;
     c.targs = vals;
     c.span = ct.decl->span;
@@ -745,22 +753,30 @@ ClassId Sema::instantiate_class(const std::string& name, const std::vector<Templ
     } catch (const CompileError& e) {
         throw with_context(e, ctx);
     }
+    // Die Instanz und ihre verschachtelten Klassen (die nach ihr registriert wurden).
+    std::vector<ClassId> family;
+    for (ClassId k = id; k < classes_.size(); ++k)
+        if (is_nested_in(k, id) && classes_[k].defined) family.push_back(k);
     // Methoden nur übersetzen, wenn sie benutzt werden; Destruktor, Kopie,
     // Zuweisung und virtuelle Methoden braucht der erzeugte Code immer.
-    const Class& cls = classes_[id];
-    std::vector<FnId> all = cls.methods;
-    all.insert(all.end(), cls.ctors.begin(), cls.ctors.end());
-    if (cls.dtor) all.push_back(*cls.dtor);
-    for (FnId f : all) {
-        Func& fn = funcs_[f];
-        fn.context = ctx;
-        bool always = fn.is_virtual || fn.implicit || fn.kind == FnKind::Dtor || cls.copy_ctor == f ||
-                      (fn.name == "operator=" && fn.params.size() == 1 && fn.params[0].ty.unref() == Type::class_(id));
-        fn.lazy = !always;
+    for (ClassId k : family) {
+        const Class& cls = classes_[k];
+        std::vector<FnId> all = cls.methods;
+        all.insert(all.end(), cls.ctors.begin(), cls.ctors.end());
+        if (cls.dtor) all.push_back(*cls.dtor);
+        for (FnId f : all) {
+            Func& fn = funcs_[f];
+            fn.context = ctx;
+            bool always = fn.is_virtual || fn.implicit || fn.kind == FnKind::Dtor || cls.copy_ctor == f ||
+                          (fn.name == "operator=" && fn.params.size() == 1 && fn.params[0].ty.unref() == Type::class_(k));
+            fn.lazy = !always;
+        }
     }
     if (declarations_done_) {
-        name_class(id);
-        check_class_complete(id);
+        for (ClassId k : family) {
+            name_class(k);
+            check_class_complete(k);
+        }
     }
     return id;
 }

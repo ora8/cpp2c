@@ -26,6 +26,7 @@ struct AType {
         TParam,      // Template-Typparameter `T` (name)
         TemplateId,  // `Name<args>` (name, targs)
         Resolved,    // bei der Instanziierung eingesetzter Typ (resolved)
+        Nested,      // verschachtelte Klasse eines Klassentemplates: `inner::name`, z. B. `Liste<T>::Knoten`
     } kind = Void;
     Prim prim = Prim::Int;                // PrimT
     std::string name;                     // Class, TParam, TemplateId
@@ -242,7 +243,9 @@ struct DtorDecl {
     Span span;
 };
 
-enum class MK { Field, Method, Ctor, Dtor, FriendFunction, FriendClass };
+enum class MK { Field, Method, Ctor, Dtor, FriendFunction, FriendClass, Nested };
+
+struct ClassDecl;
 
 struct Member {
     MK kind = MK::Field;
@@ -254,6 +257,7 @@ struct Member {
     CtorDecl ctor;      // Ctor
     DtorDecl dtor;      // Dtor
     std::string name;   // FriendClass
+    std::shared_ptr<ClassDecl> nested;  // Nested: verschachtelte Klasse
     Span span;
 };
 
