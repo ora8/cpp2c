@@ -195,9 +195,11 @@ private:
     /// oder bis vor die `}`, die den umgebenden Block schliesst.
     ///
     /// Ausnahme: Hat das Konstrukt schon Tokens verbraucht und steht der Fehler
-    /// am Anfang einer Zeile (typisch: vergessenes `;`), geht es gleich dort weiter.
+    /// am Anfang einer Zeile (typisch: vergessenes `;`), geht es gleich dort weiter –
+    /// ausser bei `else`, mit dem keine Anweisung beginnen kann: Der `else`-Zweig
+    /// gehört zum fehlerhaften `if` und wird mit übersprungen.
     void recover(size_t start) {
-        if (pos_ > start && peek().bol) return;
+        if (pos_ > start && peek().bol && !peek().is_kw(Kw::Else)) return;
         if (pos_ == start) bump();  // Fortschritt erzwingen
         int parens = 0, braces = 0;
         while (peek().kind != TokKind::Eof) {

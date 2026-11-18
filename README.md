@@ -451,7 +451,7 @@ fehler: `)` erwartet, gefunden `{`
   fehlerhaftem `y` wird `w` also erst im nächsten Durchgang geprüft.
 - Endlose Template-Rekursion beendet die Übersetzung sofort.
 
-Ein Beispiel ist `beispiele/fehler.cpp` (`./build/cpp2c beispiele/fehler.cpp`).
+Beispiele: `beispiele/syntaxfehler.cpp` (Syntax) und `beispiele/fehler.cpp` (Semantik).
 In der Programmierschnittstelle ist das ein `CompileErrors` (abgeleitet von `CompileError`,
 nach aussen der erste Fehler); `all()` liefert alle.
 
@@ -511,6 +511,7 @@ Knoten (TIR).
 | `member_templates.cpp` | Methoden- und Konstruktor-Templates, Definition mit zwei Köpfen, `obj.template f<N>()` |
 | `verschachtelt.cpp` | `Bank::Konto` mit Zugriff auf `Bank`, `Liste<T>::Knoten`/`Iterator`, drei Ebenen |
 | `fehler.cpp`      | absichtlich fehlerhaft: sechs Fehler in einem Durchgang, Folgefehler unterdrückt (Ausgabe in `fehler.fehler`) |
+| `syntaxfehler.cpp` | absichtlich fehlerhaft: sechs Syntaxfehler, der Parser macht nach jedem weiter (Ausgabe in `syntaxfehler.fehler`) |
 
 ## Tests
 
