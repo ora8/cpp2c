@@ -1,0 +1,74 @@
+// Korrektheitstests für rc_ptr. Mit -fsanitize=address,undefined übersetzen,
+// dann fallen Lecks, doppelte Freigaben und Zugriffe auf Freigegebenes auf.
+#include "rc_ptr.hpp"
+
+#include <cassert>
+#include <cstdio>
+#include <set>
+#include <string>
+#include <vector>
+
+static int lebend = 0;  // wie viele Zaehler-Objekte gerade existieren
+
+struct Zaehler {
+    int wert;
+    explicit Zaehler(int w) : wert(w) { ++lebend; }
+    ~Zaehler() { --lebend; }
+};
+
+int main() {
+    {  // Erzeugen, Kopieren, Zerstören
+        auto a = make_rc_ptr<Zaehler>(42);
+        assert(a.use_count() == 1 && a->wert == 42 && lebend == 1);
+        {
+            rc_ptr<Zaehler> b = a;
+            assert(a.use_count() == 2 && b == a);
+        }
+        assert(a.use_count() == 1 && lebend == 1);
+    }
+    assert(lebend == 0);
+
+    {  // Verschieben fasst den Zähler nicht an
+        auto a = make_rc_ptr<Zaehler>(1);
+        rc_ptr<Zaehler> b = std::move(a);
+        assert(a == nullptr && !a && b.use_count() == 1);
+    }
+    assert(lebend == 0);
+
+    {  // Zuweisung, auch an sich selbst
+        auto a = make_rc_ptr<Zaehler>(1);
+        auto b = make_rc_ptr<Zaehler>(2);
+        b = a;  // altes Objekt 2 wird freigegeben
+        assert(lebend == 1 && a.use_count() == 2 && b->wert == 1);
+        b = b;
+        assert(b.use_count() == 2);
+        b = std::move(b);
+        assert(lebend == 1);
+        a.reset();
+        assert(b.use_count() == 1 && b->wert == 1);
+    }
+    assert(lebend == 0);
+
+    {  // In Containern
+        auto a = make_rc_ptr<Zaehler>(7);
+        std::vector<rc_ptr<Zaehler>> v(1000, a);
+        assert(a.use_count() == 1001);
+        v.resize(10);
+        assert(a.use_count() == 11);
+        v.clear();
+        assert(a.use_count() == 1);
+    }
+    assert(lebend == 0);
+
+    {  // Mit const T, wie das HideSet in cpp2c
+        using Hide = rc_ptr<const std::set<std::string>>;
+        Hide h = make_rc_ptr<const std::set<std::string>>(std::set<std::string>{"A", "B"});
+        Hide k = h;
+        assert(k->count("A") == 1 && h.use_count() == 2);
+        Hide leer;
+        assert(leer.get() == nullptr && leer.use_count() == 0);
+    }
+
+    static_assert(sizeof(rc_ptr<int>) == sizeof(void*));
+    std::puts("Alle rc_ptr-Tests bestanden.");
+}
