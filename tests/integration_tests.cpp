@@ -128,10 +128,42 @@ std::vector<fs::path> beispiele() {
 
 // ----- Beispielprogramme -------------------------------------------------------
 
+/// Beispiele mit `.fehler`-Datei sind absichtlich fehlerhaft: Dort steht die
+/// erwartete Fehlerausgabe (mit dem blossen Dateinamen in den `-->`-Zeilen).
+bool absichtlich_fehlerhaft(const fs::path& f) {
+    fs::path p = f;
+    return fs::exists(p.replace_extension(".fehler"));
+}
+
+TEST(beispiele_mit_fehlern) {
+    int anzahl = 0;
+    for (const auto& f : beispiele()) {
+        if (!absichtlich_fehlerhaft(f)) continue;
+        ++anzahl;
+        std::string src = read_file(f);
+        cpp2c::CompileOptions opts;
+        opts.file_name = f.string();
+        std::string got;
+        try {
+            cpp2c::compile(src, opts);
+        } catch (const cpp2c::CompileError& e) {
+            got = e.render(src, f.filename().string());
+        }
+        fs::path erw = f;
+        erw.replace_extension(".fehler");
+        if (got.empty()) throw test::Failure{"  " + f.string() + " hätte fehlschlagen sollen"};
+        if (got != read_file(erw)) {
+            throw test::Failure{"  Fehlerausgabe von " + f.string() + " weicht von " + erw.string() + " ab:\n" + got};
+        }
+    }
+    CHECK(anzahl > 0);
+}
+
 TEST(beispiele_wie_erwartet) {
     auto files = beispiele();
     CHECK(!files.empty());
     for (const auto& f : files) {
+        if (absichtlich_fehlerhaft(f)) continue;
         std::string name = f.stem().string();
         cpp2c::CompileOptions opts;
         opts.file_name = f.string();
@@ -144,7 +176,8 @@ TEST(beispiele_wie_erwartet) {
 }
 
 TEST(beispiele_wie_gpp) {
-    for (const auto& f : beispiele()) wie_gpp(f.stem().string(), read_file(f), f.parent_path().string());
+    for (const auto& f : beispiele())
+        if (!absichtlich_fehlerhaft(f)) wie_gpp(f.stem().string(), read_file(f), f.parent_path().string());
 }
 
 // ----- Klassensemantik -----------------------------------------------------------
