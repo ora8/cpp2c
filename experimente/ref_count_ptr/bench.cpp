@@ -1,11 +1,11 @@
-// Laufzeitvergleich rc_ptr ↔ std::shared_ptr.
+// Laufzeitvergleich ref_count_ptr ↔ std::shared_ptr.
 //
 // std::shared_ptr wird zweimal gemessen: zuerst, solange das Programm nur
 // einen Thread hat, dann nachdem einmal ein std::thread gestartet wurde.
 // libstdc++ prüft nämlich `__libc_single_threaded` und zählt in einem
 // einfädigen Programm ohne atomare Befehle. Nach dem ersten Thread bleibt
 // die Variable für immer `false`.
-#include "rc_ptr.hpp"
+#include "ref_count_ptr.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -92,23 +92,23 @@ Results run(Make make) {
 }
 
 int main() {
-    auto neu_rc = [] { return make_rc_ptr<Obj>(); };
+    auto neu_rc = [] { return make_ref_count_ptr<Obj>(); };
     auto neu_sp = [] { return std::make_shared<Obj>(); };
 
-    Results rc = run<rc_ptr<Obj>>(neu_rc);
+    Results rc = run<ref_count_ptr<Obj>>(neu_rc);
     Results sp1 = run<std::shared_ptr<Obj>>(neu_sp);
     std::thread([] {}).join();  // ab jetzt gilt das Programm als mehrfädig
     Results sp2 = run<std::shared_ptr<Obj>>(neu_sp);
 
     std::printf("ns pro Operation (kleiner ist besser)\n\n");
-    std::printf("%-28s %10s %14s %14s\n", "", "rc_ptr", "shared_ptr", "shared_ptr");
-    std::printf("%-28s %10s %14s %14s\n", "", "", "(1 Thread)", "(mehrfädig)");
+    std::printf("%-28s %14s %14s %14s\n", "", "ref_count_ptr", "shared_ptr", "shared_ptr");
+    std::printf("%-28s %14s %14s %14s\n", "", "", "(1 Thread)", "(mehrfädig)");
     auto row = [](const char* name, double a, double b, double c) {
-        std::printf("%-28s %10.2f %14.2f %14.2f\n", name, a, b, c);
+        std::printf("%-28s %14.2f %14.2f %14.2f\n", name, a, b, c);
     };
     row("Erzeugen + Freigeben", rc.make, sp1.make, sp2.make);
     row("Kopie als Argument", rc.call, sp1.call, sp2.call);
     row("Kopien im Vektor", rc.vec, sp1.vec, sp2.vec);
     row("Token-Vektor kopieren", rc.tokens, sp1.tokens, sp2.tokens);
-    std::printf("\nsizeof: rc_ptr %zu, shared_ptr %zu Bytes\n", sizeof(rc_ptr<Obj>), sizeof(std::shared_ptr<Obj>));
+    std::printf("\nsizeof: ref_count_ptr %zu, shared_ptr %zu Bytes\n", sizeof(ref_count_ptr<Obj>), sizeof(std::shared_ptr<Obj>));
 }
