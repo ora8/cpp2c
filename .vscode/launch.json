@@ -1,0 +1,95 @@
+{
+    // Debuggen mit gdb über die Erweiterung „C/C++“ (ms-vscode.cpptools).
+    // Start: F5 bzw. Ausführen und Debuggen → Konfiguration oben auswählen.
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "cpp2c: Beispiel übersetzen",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build-debug/cpp2c",
+            "args": ["beispiele/${input:beispiel}.cpp", "-o", "build-debug/${input:beispiel}.c"],
+            "cwd": "${workspaceFolder}",
+            "preLaunchTask": "cpp2c: Debug-Build",
+            "MIMode": "gdb",
+            "setupCommands": [
+                { "description": "Pretty-Printing (std::string, std::vector …)", "text": "-enable-pretty-printing", "ignoreFailures": true }
+            ]
+        },
+        {
+            "name": "cpp2c: offene .cpp-Datei übersetzen",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build-debug/cpp2c",
+            "args": ["${file}", "-o", "${workspaceFolder}/build-debug/${fileBasenameNoExtension}.c"],
+            "cwd": "${workspaceFolder}",
+            "preLaunchTask": "cpp2c: Debug-Build",
+            "MIMode": "gdb",
+            "setupCommands": [
+                { "description": "Pretty-Printing", "text": "-enable-pretty-printing", "ignoreFailures": true }
+            ]
+        },
+        {
+            "name": "cpp2c: Beispiel übersetzen, bei Fehlermeldung anhalten",
+            // Hält bei jedem geworfenen CompileError an – auch bei solchen, die cpp2c intern
+            // auffängt (z. B. beim Ausprobieren von Template-Kandidaten). Weiter mit F5.
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build-debug/cpp2c",
+            "args": ["beispiele/${input:beispiel}.cpp", "-o", "build-debug/${input:beispiel}.c"],
+            "cwd": "${workspaceFolder}",
+            "preLaunchTask": "cpp2c: Debug-Build",
+            "MIMode": "gdb",
+            "setupCommands": [
+                { "description": "Pretty-Printing", "text": "-enable-pretty-printing", "ignoreFailures": true },
+                { "description": "Bei throw anhalten", "text": "catch throw", "ignoreFailures": false }
+            ]
+        },
+        {
+            "name": "Erzeugtes C-Programm debuggen",
+            // Übersetzt das Beispiel mit cpp2c, baut den C-Code mit -g und startet ihn.
+            // Haltepunkte in build-debug/beispiele/<name>.c setzen (oder unten „break“ nutzen).
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build-debug/beispiele/${input:beispiel}",
+            "cwd": "${workspaceFolder}",
+            "preLaunchTask": "cpp2c: Beispiel nach C übersetzen (mit -g)",
+            "stopAtEntry": true,
+            "MIMode": "gdb",
+            "setupCommands": [
+                { "description": "Pretty-Printing", "text": "-enable-pretty-printing", "ignoreFailures": true }
+            ]
+        },
+        {
+            "name": "Tests debuggen",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build-debug/${input:test}",
+            "cwd": "${workspaceFolder}",
+            "preLaunchTask": "cpp2c: Debug-Build",
+            "MIMode": "gdb",
+            "setupCommands": [
+                { "description": "Pretty-Printing", "text": "-enable-pretty-printing", "ignoreFailures": true }
+            ]
+        }
+    ],
+    "inputs": [
+        {
+            "id": "beispiel",
+            "type": "pickString",
+            "description": "Welches Beispiel?",
+            "default": "stapel",
+            "options": [
+                "formen", "konto", "lebensdauer", "makros", "member_templates", "punkt", "rundgang",
+                "spezialisierung", "stapel", "templates", "variadisch", "verschachtelt"
+            ]
+        },
+        {
+            "id": "test",
+            "type": "pickString",
+            "description": "Welche Testsammlung?",
+            "default": "unit_tests",
+            "options": ["unit_tests", "fehler_tests", "integration_tests"]
+        }
+    ]
+}
