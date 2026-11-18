@@ -5,7 +5,7 @@
 // libstdc++ prüft nämlich `__libc_single_threaded` und zählt in einem
 // einfädigen Programm ohne atomare Befehle. Nach dem ersten Thread bleibt
 // die Variable für immer `false`.
-#include "ref_count_ptr.hpp"
+#include "../../src/ref_count_ptr.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -13,6 +13,9 @@
 #include <memory>
 #include <thread>
 #include <vector>
+
+using cpp2c::make_ref_count_ptr;
+using cpp2c::ref_count_ptr;
 
 struct Obj {
     int x = 1;

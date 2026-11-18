@@ -14,14 +14,15 @@
 #include <string>
 #include <vector>
 
+#include "ref_count_ptr.hpp"
 #include "types.hpp"
 
 namespace cpp2c {
 
 struct TExpr;
-using TExprP = std::shared_ptr<TExpr>;
+using TExprP = ref_count_ptr<TExpr>;
 struct VarInit;
-using VarInitP = std::shared_ptr<VarInit>;
+using VarInitP = ref_count_ptr<VarInit>;
 
 /// Wie ein Argument übergeben wird.
 enum class ArgK {
@@ -186,7 +187,7 @@ struct TProgram {
 // ----- Bausteine -------------------------------------------------------------
 
 inline TExprP mk(TKind k, Type ty) {
-    auto e = std::make_shared<TExpr>();
+    auto e = make_ref_count_ptr<TExpr>();
     e->kind = k;
     e->ty = std::move(ty);
     return e;
@@ -206,7 +207,7 @@ inline TExprP mk_text(TKind k, std::string s, Type ty) {
 }
 
 inline VarInitP vi(VIK k) {
-    auto v = std::make_shared<VarInit>();
+    auto v = make_ref_count_ptr<VarInit>();
     v->kind = k;
     return v;
 }

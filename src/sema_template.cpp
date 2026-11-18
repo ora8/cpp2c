@@ -122,17 +122,17 @@ struct Subst {
                 if (it == b.end()) return r;
                 if (it->second.is_pack) unexpanded(t.name, Span{});
                 AType x = AType::simple(AType::Resolved);
-                x.resolved = std::make_shared<const Type>(it->second.type);
+                x.resolved = make_ref_count_ptr<const Type>(it->second.type);
                 return x;
             }
             case AType::Class: r.name = rename(t.name); return r;
-            case AType::Nested: r.inner = std::make_shared<const AType>(type(*t.inner)); return r;
+            case AType::Nested: r.inner = make_ref_count_ptr<const AType>(type(*t.inner)); return r;
             case AType::TemplateId: r.targs = targs(t.targs); return r;
             case AType::Ptr:
-            case AType::Ref: r.inner = std::make_shared<const AType>(type(*t.inner)); return r;
+            case AType::Ref: r.inner = make_ref_count_ptr<const AType>(type(*t.inner)); return r;
             case AType::Array: {
-                r.inner = std::make_shared<const AType>(type(*t.inner));
-                if (t.len_expr) r.len_expr = std::shared_ptr<const Expr>(expr(*t.len_expr).release());
+                r.inner = make_ref_count_ptr<const AType>(type(*t.inner));
+                if (t.len_expr) r.len_expr = share(expr(*t.len_expr));
                 auto it = b.find(t.len_param);
                 if (!t.len_param.empty() && it != b.end() && !it->second.is_type) {
                     if (it->second.value <= 0) fail("Array-Länge muss positiv sein", Span{});
@@ -150,7 +150,7 @@ struct Subst {
         n.is_type = a.is_type;
         n.pack_expand = a.pack_expand;
         if (a.is_type) n.type = type(a.type);
-        else n.value = std::shared_ptr<const Expr>(expr(*a.value).release());
+        else n.value = share(expr(*a.value));
         return n;
     }
 
@@ -441,7 +441,7 @@ struct Subst {
             n.ctor = ctor(m.ctor);
             n.dtor = dtor(m.dtor);
             n.name = m.name;
-            if (m.nested) n.nested = std::make_shared<ClassDecl>(cls(*m.nested));
+            if (m.nested) n.nested = make_ref_count_ptr<ClassDecl>(cls(*m.nested));
             n.span = m.span;
             r.members.push_back(std::move(n));
         }

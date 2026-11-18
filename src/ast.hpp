@@ -12,6 +12,7 @@
 
 #include "error.hpp"
 #include "lexer.hpp"
+#include "ref_count_ptr.hpp"
 #include "types.hpp"
 
 namespace cpp2c::ast {
@@ -30,13 +31,13 @@ struct AType {
     } kind = Void;
     Prim prim = Prim::Int;                // PrimT
     std::string name;                     // Class, TParam, TemplateId
-    std::shared_ptr<const AType> inner;   // Ptr, Ref, Array
+    ref_count_ptr<const AType> inner;   // Ptr, Ref, Array
     bool konst = false;                   // Ptr/Ref: Ziel ist `const`
     std::optional<uint64_t> len;          // Array (fehlt bei `int a[] = {...}`)
     std::string len_param;                // Array mit Länge aus Template-Parameter `T a[N]`
-    std::shared_ptr<const Expr> len_expr; // Array mit konstantem Ausdruck als Länge `T a[N + 1]`
+    ref_count_ptr<const Expr> len_expr; // Array mit konstantem Ausdruck als Länge `T a[N + 1]`
     std::vector<TemplateArg> targs;       // TemplateId
-    std::shared_ptr<const Type> resolved; // Resolved
+    ref_count_ptr<const Type> resolved; // Resolved
 
     // Definitionen weiter unten – `TemplateArg` muss dafür vollständig sein.
     AType();
@@ -56,7 +57,7 @@ struct TemplateArg {
     bool is_type = true;
     bool pack_expand = false;  // `Ts...` bzw. `Muster...`
     AType type;
-    std::shared_ptr<const Expr> value;
+    ref_count_ptr<const Expr> value;
 };
 
 inline AType::AType() = default;
@@ -75,7 +76,7 @@ inline AType AType::simple(Kind k) {
 inline AType AType::wrap(Kind k, AType inner, bool konst) {
     AType t;
     t.kind = k;
-    t.inner = std::make_shared<const AType>(std::move(inner));
+    t.inner = make_ref_count_ptr<const AType>(std::move(inner));
     t.konst = konst;
     return t;
 }
@@ -149,6 +150,11 @@ struct Expr {
     bool has_targs = false;
     std::vector<TemplateArg> targs;
 };
+
+/// Macht aus einem eigenen Ausdruck einen geteilten (für Template-Argumente
+/// und Array-Längen, die beim Kopieren von Typen mitwandern). Der Knoten wird
+/// verschoben, seine Kinder behalten ihre Adressen.
+inline ref_count_ptr<const Expr> share(ExprP e) { return make_ref_count_ptr<const Expr>(std::move(*e)); }
 
 struct Init {
     enum Kind { None, Assign, Paren, Brace } kind = None;
@@ -257,7 +263,7 @@ struct Member {
     CtorDecl ctor;      // Ctor
     DtorDecl dtor;      // Dtor
     std::string name;   // FriendClass
-    std::shared_ptr<ClassDecl> nested;  // Nested: verschachtelte Klasse
+    ref_count_ptr<ClassDecl> nested;  // Nested: verschachtelte Klasse
     Span span;
 };
 

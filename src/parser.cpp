@@ -325,7 +325,7 @@ private:
             } else {
                 a.is_type = false;
                 ++no_gt_;
-                a.value = std::shared_ptr<const Expr>(cond().release());
+                a.value = share(cond());
                 --no_gt_;
             }
             a.pack_expand = eat(P::Ellipsis);
@@ -366,7 +366,7 @@ private:
                     TemplateArg d;
                     d.is_type = false;
                     ++no_gt_;
-                    d.value = std::shared_ptr<const Expr>(cond().release());
+                    d.value = share(cond());
                     --no_gt_;
                     p.def = d;
                 }
@@ -701,7 +701,7 @@ private:
             }
             if (!rel.empty()) {
                 AType n = AType::simple(AType::Nested);
-                n.inner = std::make_shared<const AType>(t);
+                n.inner = make_ref_count_ptr<const AType>(t);
                 n.name = rel;
                 t = n;
             }
@@ -811,7 +811,7 @@ private:
         std::optional<uint64_t> len;
         std::string len_param;
         bool is_ty = false;
-        std::shared_ptr<const Expr> len_expr;
+        ref_count_ptr<const Expr> len_expr;
         if (peek().kind == TokKind::Int && peek(1).is_p(P::RBracket)) {
             uint64_t v = bump().ival;
             if (v == 0) error("Arrays der Länge 0 sind nicht erlaubt");
@@ -819,7 +819,7 @@ private:
         } else if (tparam_kind(peek(), is_ty) && !is_ty && peek(1).is_p(P::RBracket)) {
             len_param = bump().text;
         } else if (!at(P::RBracket)) {
-            len_expr = std::shared_ptr<const Expr>(cond().release());  // konstanter Ausdruck, z. B. `N + 1`
+            len_expr = share(cond());  // konstanter Ausdruck, z. B. `N + 1`
         }
         expect(P::RBracket);
         if (at(P::LBracket)) error("mehrdimensionale Arrays werden nicht unterstützt");
@@ -1030,7 +1030,7 @@ private:
             m.kind = MK::Nested;
             m.access = access;
             m.span = sp;
-            m.nested = std::make_shared<ClassDecl>(class_decl(false, qual));
+            m.nested = make_ref_count_ptr<ClassDecl>(class_decl(false, qual));
             out.push_back(std::move(m));
             return;
         }

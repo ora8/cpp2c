@@ -9,11 +9,16 @@
 //   - Umwandlung ref_count_ptr<Abgeleitet> → ref_count_ptr<Basis>
 // Dafür liegen Zähler und Objekt in EINER Allokation (wie bei make_shared),
 // und ein ref_count_ptr ist nur einen Zeiger gross (std::shared_ptr: zwei).
+//
+// T darf bei der Deklaration unvollständig sein (`struct X { ref_count_ptr<X> next; }`),
+// erst Erzeugen und Zerstören brauchen den vollständigen Typ.
 #pragma once
 
 #include <cstddef>
 #include <new>
 #include <utility>
+
+namespace cpp2c {
 
 template <class T>
 class ref_count_ptr {
@@ -31,9 +36,13 @@ class ref_count_ptr {
     void inc() const noexcept {
         if (b_) ++b_->count;
     }
-    void dec() noexcept {
-        if (b_ && --b_->count == 0) delete b_;
+    void dec() noexcept { release(b_); }
+    static void release(Block* b) noexcept {
+        if (b && --b->count == 0) delete b;
     }
+    // Erst umhängen, dann das alte Objekt freigeben: Dessen Destruktor darf
+    // so auch die Quelle der Zuweisung zerstören (`p = p->next`).
+    void replace(Block* n) noexcept { release(std::exchange(b_, n)); }
 
     template <class U, class... A>
     friend ref_count_ptr<U> make_ref_count_ptr(A&&... a);
@@ -45,9 +54,14 @@ public:
     ref_count_ptr(const ref_count_ptr& o) noexcept : b_(o.b_) { inc(); }
     ref_count_ptr(ref_count_ptr&& o) noexcept : b_(std::exchange(o.b_, nullptr)) {}
 
-    // Kopieren-und-Tauschen: korrekt auch bei Selbstzuweisung (p = p).
-    ref_count_ptr& operator=(ref_count_ptr o) noexcept {
-        swap(o);
+    // Korrekt auch bei Selbstzuweisung (p = p, p = std::move(p)).
+    ref_count_ptr& operator=(const ref_count_ptr& o) noexcept {
+        o.inc();
+        replace(o.b_);
+        return *this;
+    }
+    ref_count_ptr& operator=(ref_count_ptr&& o) noexcept {
+        replace(std::exchange(o.b_, nullptr));
         return *this;
     }
 
@@ -71,3 +85,5 @@ template <class T, class... A>
 ref_count_ptr<T> make_ref_count_ptr(A&&... a) {
     return ref_count_ptr<T>(new typename ref_count_ptr<T>::Block(std::forward<A>(a)...));
 }
+
+}  // namespace cpp2c

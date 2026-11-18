@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "error.hpp"
+#include "ref_count_ptr.hpp"
 
 namespace cpp2c {
 
@@ -53,7 +54,7 @@ enum class TokKind { Int, Float, Char, Str, Ident, Kw, P, Other, Eof };
 
 /// Namen der Makros, die beim Erzeugen eines Tokens schon expandiert wurden
 /// (verhindert endlose Rekursion).
-using HideSet = std::shared_ptr<const std::set<std::string>>;
+using HideSet = ref_count_ptr<const std::set<std::string>>;
 
 struct Token {
     TokKind kind = TokKind::Eof;

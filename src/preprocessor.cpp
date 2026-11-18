@@ -49,17 +49,17 @@ struct Frame {
 };
 
 HideSet with_name(const HideSet& hs, const std::string& name) {
-    auto s = hs ? std::make_shared<std::set<std::string>>(*hs) : std::make_shared<std::set<std::string>>();
-    s->insert(name);
-    return s;
+    std::set<std::string> s = hs ? *hs : std::set<std::string>{};
+    s.insert(name);
+    return make_ref_count_ptr<const std::set<std::string>>(std::move(s));
 }
 
 HideSet merge(const HideSet& a, const HideSet& b) {
     if (!a) return b;
     if (!b) return a;
-    auto s = std::make_shared<std::set<std::string>>(*a);
-    s->insert(b->begin(), b->end());
-    return s;
+    std::set<std::string> s = *a;
+    s.insert(b->begin(), b->end());
+    return make_ref_count_ptr<const std::set<std::string>>(std::move(s));
 }
 
 /// Platzhalter für leere Argumente neben `##`.

@@ -6,6 +6,8 @@
 #include <memory>
 #include <optional>
 
+#include "ref_count_ptr.hpp"
+
 namespace cpp2c {
 
 /// Index in die Klassentabelle der Semantikanalyse.
@@ -31,7 +33,7 @@ bool promotes_to(Prim from, Prim to);
 enum class TypeKind { Void, Prim, Class, Ptr, Ref, Array, Ostream, NullPtr };
 
 struct Type;
-using TypeP = std::shared_ptr<const Type>;
+using TypeP = ref_count_ptr<const Type>;
 
 /// Unveränderlicher Typwert; Zeiger/Referenzen/Arrays teilen ihren Zieltyp.
 struct Type {
@@ -58,7 +60,7 @@ struct Type {
     static Type ptr(Type inner, bool konst) {
         Type t;
         t.kind = TypeKind::Ptr;
-        t.inner = std::make_shared<const Type>(std::move(inner));
+        t.inner = make_ref_count_ptr<const Type>(std::move(inner));
         t.konst = konst;
         return t;
     }
@@ -70,7 +72,7 @@ struct Type {
     static Type array(Type inner, uint64_t len) {
         Type t;
         t.kind = TypeKind::Array;
-        t.inner = std::make_shared<const Type>(std::move(inner));
+        t.inner = make_ref_count_ptr<const Type>(std::move(inner));
         t.len = len;
         return t;
     }
