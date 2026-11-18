@@ -258,6 +258,27 @@ private:
     std::deque<std::unique_ptr<ast::Item>> owned_;  // instanziierte Syntaxbäume
     bool declarations_done_ = false;
 
+    // ----- Fehlererholung -----
+    Diagnostics diag_;
+    /// Namen, deren Deklaration fehlschlug: Meldungen, die sie nennen, wären Folgefehler.
+    std::set<std::string> poisoned_;
+    /// Zusatz für Meldungen aus der gerade geprüften Funktion, z. B. „bei der Instanziierung von …“.
+    std::string err_context_;
+    /// Fehler merken statt abbrechen (Folgefehler werden verworfen).
+    void report(const CompileError& e);
+    /// Führt `f` aus; ein Fehler wird gemeldet und `false` geliefert.
+    template <class F>
+    bool guarded(F&& f) {
+        try {
+            f();
+            return true;
+        } catch (const CompileError& e) {
+            report(e);
+            return false;
+        }
+    }
+    void poison_item(const ast::Item& item);
+
     // ----- sema_template.cpp: Templates --------------------------------------
     int const_depth_ = 0;
     int64_t const_value(const ast::Expr& e);

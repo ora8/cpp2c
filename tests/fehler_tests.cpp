@@ -23,6 +23,20 @@ void erwarte(const std::string& src, const std::string& teil) {
     }
 }
 
+/// Alle Meldungen, in der gemeldeten Reihenfolge.
+std::vector<std::string> alle(const std::string& src) {
+    try {
+        cpp2c::compile(src);
+    } catch (const cpp2c::CompileErrors& es) {
+        std::vector<std::string> v;
+        for (const auto& e : es.all()) v.push_back(e.msg());
+        return v;
+    } catch (const CompileError& e) {
+        return {e.msg()};
+    }
+    throw test::Failure{"  hätte fehlschlagen sollen:\n  " + src};
+}
+
 bool ok(const std::string& src) {
     try {
         cpp2c::compile(src);
@@ -199,6 +213,80 @@ TEST(praeprozessor) {
     cpp2c::compile("#warning achtung\nint main() {}", o);
     CHECK_EQ(w.size(), 1u);
     CHECK(w[0].find("warnung: achtung") != std::string::npos);
+}
+
+TEST(mehrere_fehler_syntax) {
+    // Nach einem Syntaxfehler geht es an der nächsten sicheren Stelle weiter.
+    auto v = alle(
+        "class A {\n"
+        "  int f() { return 1 }\n"          // `;` fehlt vor `}`
+        "  int g() { return 2; }\n"
+        "}\n"                               // `;` nach der Klasse fehlt
+        "int main() {\n"
+        "  int a = 1\n"                     // `;` fehlt am Zeilenende
+        "  int b = (a + 2;\n"               // `)` fehlt
+        "  for (int i = 0; i < 3; i++ { }\n"
+        "  return a;\n"
+        "}\n");
+    CHECK_EQ(v.size(), 5u);
+    CHECK(v[0].find("`;` erwartet, gefunden `}`") != std::string::npos);
+    CHECK(v[1].find("`;` erwartet, gefunden `int`") != std::string::npos);
+    CHECK(v[3].find("`)` erwartet") != std::string::npos);
+    CHECK(v[4].find("`)` erwartet") != std::string::npos);
+    // Fehler am Dateiende: nur eine Meldung
+    CHECK_EQ(alle("int main() { return 0;").size(), 1u);
+    // nicht unterstützte Schlüsselwörter: alle auf einmal
+    CHECK_EQ(alle("int main() { switch (1) {} goto x; }").size(), 2u);
+}
+
+TEST(mehrere_fehler_semantik) {
+    auto v = alle(
+        "class K { public: K(int x) : x_(x) {} void f(int) {} private: int x_; };\n"
+        "int h(int a) { return *a; }\n"
+        "int main() {\n"
+        "  K k(1);\n"
+        "  k.f(\"a\");\n"
+        "  k.x_ = 2;\n"
+        "  K z(\"z\");\n"                 // z ist danach unbekannt ...
+        "  z.f(1);\n"                       // ... aber das ist kein eigener Fehler
+        "  int y = k.g();\n"
+        "  y = 3;\n"                        // Folgefehler, wird verworfen
+        "  return w;\n"
+        "}\n");
+    CHECK_EQ(v.size(), 6u);
+    CHECK(v[0].find("nicht anwendbar") != std::string::npos);      // Zeile 2, vor main
+    CHECK(v[1].find("Überladung von `f`") != std::string::npos);
+    CHECK(v[2].find("`K::x_` ist privat") != std::string::npos);
+    CHECK(v[3].find("Überladung von `K`") != std::string::npos);
+    CHECK(v[4].find("keine Methode `g`") != std::string::npos);
+    CHECK(v[5].find("unbekannter Name `w`") != std::string::npos);
+    // Ein vergifteter Name gilt nur in seinem Block
+    auto w = alle("int f() { { int x = \"a\"; } return x; } int main() { return f(); }");
+    CHECK_EQ(w.size(), 2u);
+    CHECK(w[1].find("unbekannter Name `x`") != std::string::npos);
+    // Fehler in mehreren Funktionen und Template-Instanzen
+    auto t = alle("template <class T> T eins(T x) { return x.wert; }\n"
+                  "int a() { return \"a\"; }\n"
+                  "int main() { return eins(1) + a(); }");
+    CHECK_EQ(t.size(), 2u);
+    CHECK(t[0].find("bei der Instanziierung von `eins<int>`") != std::string::npos);
+}
+
+TEST(mehrere_fehler_hoechstzahl_und_darstellung) {
+    std::string src = "int main() {\n";
+    for (int i = 0; i < 80; ++i) src += "  int x" + std::to_string(i) + " = \"a\";\n";
+    src += "}\n";
+    auto v = alle(src);
+    CHECK_EQ(v.size(), cpp2c::Diagnostics::kLimit + 1);
+    CHECK(v.back().find("zu viele Fehler") != std::string::npos);
+    try {
+        cpp2c::compile("int main() { int a = \"x\"; return b; }");
+        CHECK(false);
+    } catch (const CompileError& e) {
+        std::string text = e.render("int main() { int a = \"x\"; return b; }", "t.cpp");
+        CHECK(text.find("2 Fehler gefunden.") != std::string::npos);
+        CHECK(text.find("unbekannter Name `b`") != std::string::npos);
+    }
 }
 
 TEST(position_und_darstellung) {

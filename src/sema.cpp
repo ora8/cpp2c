@@ -67,9 +67,41 @@ TProgram Sema::run(const ast::Program& program) {
             classes_.push_back(std::move(c));
         }
     }
-    for (const auto& item : program.items) declare_item(item);
-    finish_declarations();
-    return check_all();
+    TProgram prog;
+    try {
+        for (const auto& item : program.items)
+            if (!guarded([&] { declare_item(item); })) poison_item(item);
+        finish_declarations();
+        prog = check_all();
+    } catch (const Diagnostics::LimitReached&) {
+    } catch (const Diagnostics::Fatal&) {
+    }
+    diag_.raise_if_any();
+    return prog;
+}
+
+void Sema::report(const CompileError& e) {
+    for (const auto& name : poisoned_)
+        if (e.msg().find("`" + name + "`") != std::string::npos) return;
+    if (!err_context_.empty() && e.msg().find(err_context_) == std::string::npos) {
+        diag_.add(CompileError(e.msg() + " (" + err_context_ + ")", e.span()));
+    } else {
+        diag_.add(e);
+    }
+    // Endlosrekursion: jede schon erzeugte Instanz würde sie von neuem auslösen
+    if (e.msg().find("zu tief verschachtelt") != std::string::npos) throw Diagnostics::Fatal{};
+}
+
+void Sema::poison_item(const ast::Item& item) {
+    switch (item.kind) {
+        case ast::IK::Class: poisoned_.insert(item.cls.name); break;
+        case ast::IK::Function: poisoned_.insert(item.func.name.display()); break;
+        case ast::IK::Globals:
+            for (const auto& g : item.globals) poisoned_.insert(g.name);
+            break;
+        case ast::IK::StaticFieldDef: poisoned_.insert(item.name); break;
+        case ast::IK::OutOfLine: break;
+    }
 }
 
 void Sema::add_builtins() {
@@ -837,8 +869,10 @@ void Sema::assign_names(const std::vector<FnId>& ids, const std::function<std::s
 void Sema::finish_declarations() {
     for (ClassId id = 0; id < classes_.size(); ++id) {
         if (!classes_[id].defined) continue;
-        name_class(id);
-        check_class_complete(id);
+        guarded([&] {
+            name_class(id);
+            check_class_complete(id);
+        });
     }
     std::vector<FnId> free;
     for (const auto& [n, ids] : free_fns_)
@@ -852,7 +886,7 @@ void Sema::finish_declarations() {
     auto it = free_fns_.find("main");
     bool has_main = it != free_fns_.end() &&
                     std::any_of(it->second.begin(), it->second.end(), [&](FnId f) { return funcs_[f].body.has_value(); });
-    if (!has_main) fail("keine Funktion `main` gefunden", Span{1, 1});
+    if (!has_main) report(CompileError("keine Funktion `main` gefunden", Span{1, 1}));
     declarations_done_ = true;
 }
 
@@ -890,15 +924,13 @@ TProgram Sema::check_all() {
             if (!needed) continue;
             done[fid] = true;
             progress = true;
-            std::string ctx = f.context;
-            try {
+            err_context_ = f.context;
+            guarded([&] {
                 auto pre = prechecked_.find(fid);
                 if (pre != prechecked_.end()) prog.functions.push_back(pre->second);
                 else prog.functions.push_back(check_function(fid));
-            } catch (const CompileError& e) {
-                if (ctx.empty() || e.msg().find(ctx) != std::string::npos) throw;
-                throw CompileError(e.msg() + " (" + ctx + ")", e.span());
-            }
+            });
+            err_context_.clear();
         }
         // Globale Variablen und statische Felder
         cx_ = Ctx{};
@@ -907,15 +939,19 @@ TProgram Sema::check_all() {
             progress = true;
             for (const auto& name : global_order_) {
                 const GlobalVar g = globals_.at(name);
-                prog.globals.push_back(TGlobal{g.c_name, g.ty, constant_init(g.ty, g.init, g.konst, g.span)});
+                guarded([&] {
+                    prog.globals.push_back(TGlobal{g.c_name, g.ty, constant_init(g.ty, g.init, g.konst, g.span)});
+                });
             }
         }
         for (; classes_done < classes_.size(); ++classes_done) {
             progress = true;
             std::vector<StaticInfo> statics = classes_[classes_done].statics;
             for (const auto& st : statics) {
-                TExprP init = st.init ? constant_init(st.ty, st.init, st.konst, st.span) : nullptr;
-                prog.globals.push_back(TGlobal{st.c_name, st.ty, init});
+                guarded([&] {
+                    TExprP init = st.init ? constant_init(st.ty, st.init, st.konst, st.span) : nullptr;
+                    prog.globals.push_back(TGlobal{st.c_name, st.ty, init});
+                });
             }
         }
     }

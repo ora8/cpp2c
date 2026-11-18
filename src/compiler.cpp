@@ -20,10 +20,17 @@ PreprocessOptions pp_options(const CompileOptions& opts) {
 /// Führt `f` aus; Fehler aus eingebundenen Dateien bekommen ihren Ursprung.
 template <class F>
 auto with_origin(const SourceManager& sm, F f) {
+    auto fix = [&](CompileError& e) {
+        if (e.span().file != 0) e.set_origin(sm.path(e.span().file), sm.text(e.span().file));
+    };
     try {
         return f();
+    } catch (CompileErrors& es) {
+        fix(es);
+        for (auto& e : es.all()) fix(e);
+        throw;
     } catch (CompileError& e) {
-        if (e.span().file != 0) e.set_origin(sm.path(e.span().file), sm.text(e.span().file));
+        fix(e);
         throw;
     }
 }

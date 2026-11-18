@@ -124,35 +124,106 @@ class Parser {
 public:
     explicit Parser(std::vector<Token> tokens) : toks_(std::move(tokens)) {}
 
+    /// Parst das ganze Programm. Fehler werden gesammelt (siehe `diagnostics()`);
+    /// nach einem Fehler geht es an der nächsten sicheren Stelle weiter.
     Program program() {
         Program prog;
-        while (peek().kind != TokKind::Eof) {
-            if (eat_kw(Kw::Using)) {
-                if (!eat_kw(Kw::Namespace)) error("nur `using namespace std;` wird unterstützt");
-                std::string n = ident();
-                if (n != "std") error("nur der Namensraum `std` ist bekannt");
-                expect(P::Semi);
-                continue;
+        try {
+            while (peek().kind != TokKind::Eof) {
+                if (eat(P::Semi)) continue;
+                attempt([&] { top_item(prog); });
             }
-            if (eat(P::Semi)) continue;
-            if (peek().is_kw(Kw::Template)) {
-                prog.items.push_back(template_decl());
-                continue;
-            }
-            if (peek().is_kw(Kw::Class) || peek().is_kw(Kw::Struct)) {
-                Item it;
-                it.kind = IK::Class;
-                it.span = span();
-                it.cls = class_decl();
-                prog.items.push_back(std::move(it));
-                continue;
-            }
-            prog.items.push_back(top_decl());
+        } catch (const Stop&) {
+        } catch (const Diagnostics::LimitReached&) {
         }
         return prog;
     }
 
+    const Diagnostics& diagnostics() const { return diag_; }
+
 private:
+    void top_item(Program& prog) {
+        if (eat_kw(Kw::Using)) {
+            if (!eat_kw(Kw::Namespace)) error("nur `using namespace std;` wird unterstützt");
+            std::string n = ident();
+            if (n != "std") error("nur der Namensraum `std` ist bekannt");
+            expect(P::Semi);
+            return;
+        }
+        if (peek().is_kw(Kw::Template)) {
+            prog.items.push_back(template_decl());
+            return;
+        }
+        if (peek().is_kw(Kw::Class) || peek().is_kw(Kw::Struct)) {
+            Item it;
+            it.kind = IK::Class;
+            it.span = span();
+            it.cls = class_decl();
+            prog.items.push_back(std::move(it));
+            return;
+        }
+        prog.items.push_back(top_decl());
+    }
+
+    // ----- Fehlererholung --------------------------------------------------
+
+    /// Abbruch des Parsens (Fehler am Dateiende: es gibt nichts mehr zu retten).
+    struct Stop {};
+
+    Diagnostics diag_;
+
+    /// Führt `f` aus. Bei einem Fehler wird er gesammelt, der Parser-Zustand
+    /// zurückgesetzt und bis zur nächsten sicheren Stelle übersprungen.
+    template <class F>
+    void attempt(F f) {
+        const size_t start = pos_;
+        const size_t tparams = tparams_.size();
+        const int no_gt = no_gt_;
+        try {
+            f();
+        } catch (const CompileError& e) {
+            diag_.add(e);
+            tparams_.resize(tparams);
+            no_gt_ = no_gt;
+            if (peek().kind == TokKind::Eof) throw Stop{};
+            recover(start);
+        }
+    }
+
+    /// Überspringt den Rest des fehlerhaften Konstrukts: bis hinter das nächste
+    /// `;` bzw. bis hinter einen vollständigen `{…}`-Block auf gleicher Ebene,
+    /// oder bis vor die `}`, die den umgebenden Block schliesst.
+    ///
+    /// Ausnahme: Hat das Konstrukt schon Tokens verbraucht und steht der Fehler
+    /// am Anfang einer Zeile (typisch: vergessenes `;`), geht es gleich dort weiter.
+    void recover(size_t start) {
+        if (pos_ > start && peek().bol) return;
+        if (pos_ == start) bump();  // Fortschritt erzwingen
+        int parens = 0, braces = 0;
+        while (peek().kind != TokKind::Eof) {
+            const Token& t = peek();
+            if (t.is_p(P::LParen) || t.is_p(P::LBracket)) {
+                ++parens;
+            } else if (t.is_p(P::RParen) || t.is_p(P::RBracket)) {
+                if (parens > 0) --parens;
+            } else if (t.is_p(P::LBrace)) {
+                ++braces;
+            } else if (t.is_p(P::RBrace)) {
+                if (braces == 0) return;  // schliesst den umgebenden Block
+                bump();
+                if (--braces == 0 && parens == 0) {
+                    eat(P::Semi);
+                    return;
+                }
+                continue;
+            } else if (t.is_p(P::Semi) && parens == 0 && braces == 0) {
+                bump();
+                return;
+            }
+            bump();
+        }
+    }
+
     std::vector<Token> toks_;
     size_t pos_ = 0;
     std::set<std::string> classes_;           // qualifizierte Namen, z. B. `Aussen::Innen`
@@ -926,7 +997,7 @@ private:
                 continue;
             }
             if (eat(P::Semi)) continue;
-            member(simple, c.name, access, c.members);
+            attempt([&] { member(simple, c.name, access, c.members); });
         }
         expect(P::Semi);
         return c;
@@ -1147,7 +1218,7 @@ private:
         b.span = expect(P::LBrace);
         while (!eat(P::RBrace)) {
             if (peek().kind == TokKind::Eof) error("`}` fehlt");
-            b.stmts.push_back(stmt());
+            attempt([&] { b.stmts.push_back(stmt()); });
         }
         return b;
     }
@@ -1690,6 +1761,15 @@ private:
 Program parse(const std::vector<Token>& raw) {
     std::vector<Token> tokens;
     tokens.reserve(raw.size());
+    // Tokens, die in der Teilmenge nicht vorkommen dürfen: alle melden, dann aufhören –
+    // ohne sie liefe der Parser nur in Folgefehler.
+    Diagnostics bad;
+    auto reject = [&](std::string msg, Span sp) {
+        try {
+            bad.add(CompileError(std::move(msg), sp));
+        } catch (const Diagnostics::LimitReached&) {
+        }
+    };
     for (size_t i = 0; i < raw.size(); ++i) {
         const Token& t = raw[i];
         if (t.is_ident("std") && i + 1 < raw.size() && raw[i + 1].is_p(P::ColonColon)) {
@@ -1698,15 +1778,21 @@ Program parse(const std::vector<Token>& raw) {
         }
         bool sizeof_pack = t.is_ident("sizeof") && i + 1 < raw.size() && raw[i + 1].is_p(P::Ellipsis);
         if (t.is_ident() && is_unsupported_keyword(t.text) && !sizeof_pack) {
-            fail("`" + t.text + "` wird von dieser C++-Teilmenge nicht unterstützt", t.span);
+            reject("`" + t.text + "` wird von dieser C++-Teilmenge nicht unterstützt", t.span);
+        } else if (t.is_p(P::Hash) || t.is_p(P::HashHash)) {
+            reject("`#` ausserhalb einer Präprozessor-Direktive", t.span);
+        } else if (t.kind == TokKind::Other) {
+            reject("unerwartetes " + t.describe(), t.span);
         }
-        if (t.is_p(P::Hash) || t.is_p(P::HashHash)) fail("`#` ausserhalb einer Präprozessor-Direktive", t.span);
-        if (t.kind == TokKind::Other) fail("unerwartetes " + t.describe(), t.span);
         tokens.push_back(t);
         if (t.kind == TokKind::Eof) break;
     }
+    bad.raise_if_any();
     if (tokens.empty() || tokens.back().kind != TokKind::Eof) tokens.emplace_back();
-    return Parser(std::move(tokens)).program();
+    Parser parser(std::move(tokens));
+    Program prog = parser.program();
+    parser.diagnostics().raise_if_any();
+    return prog;
 }
 
 Program parse(const std::string& src) {

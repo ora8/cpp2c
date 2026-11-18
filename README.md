@@ -424,6 +424,36 @@ Geprüft werden u. a. Zugriffsrechte, `const`-Korrektheit, abstrakte Klassen, `o
 überschriebene Methode, fehlende Standardkonstruktoren, mehrdeutige Überladungen, Typen von
 Argumenten und Rückgabewerten sowie deklarierte, aber nie definierte Funktionen.
 
+### Mehrere Fehler auf einmal
+
+cpp2c hört nicht beim ersten Fehler auf, sondern meldet alle (höchstens 50) in der
+Reihenfolge des Quelltexts und schliesst mit `N Fehler gefunden.`:
+
+```text
+fehler: `;` erwartet, gefunden `}`
+ --> punkt.cpp:7:31
+...
+fehler: `)` erwartet, gefunden `{`
+  --> punkt.cpp:23:32
+...
+5 Fehler gefunden.
+```
+
+- **Syntax:** Nach einem Fehler überspringt der Parser den Rest des Konstrukts bis zum nächsten
+  `;` bzw. bis hinter den nächsten `{…}`-Block und macht dort weiter – auf oberster Ebene, im
+  Klassenrumpf und in jedem Block. Steht der Fehler am Anfang einer Zeile (typisch: vergessenes
+  `;` in der Zeile davor), geht es gleich dort weiter.
+- **Semantik** wird erst geprüft, wenn die Syntax fehlerfrei ist – ein lückenhafter Syntaxbaum
+  würde nur Folgefehler liefern. Gemeldet wird dann pro Anweisung, Funktion und Deklaration.
+- **Folgefehler** werden unterdrückt: Scheitert z. B. `K z("x");`, sind spätere Meldungen über
+  `z` bis zum Ende des Blocks still; ebenso Meldungen über Klassen und Funktionen, deren
+  Deklaration scheiterte. Eine Anweisung endet beim ersten Fehler – in `y + w` mit
+  fehlerhaftem `y` wird `w` also erst im nächsten Durchgang geprüft.
+- Endlose Template-Rekursion beendet die Übersetzung sofort.
+
+In der Programmierschnittstelle ist das ein `CompileErrors` (abgeleitet von `CompileError`,
+nach aussen der erste Fehler); `all()` liefert alle.
+
 ## Grenzen
 
 Nicht unterstützt: die Standardbibliothek (`std::string`, `std::vector`, …),

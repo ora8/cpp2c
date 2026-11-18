@@ -68,7 +68,17 @@ std::string Sema::fresh_temp() { return "_lt" + std::to_string(++tmp_counter_); 
 std::vector<TStmt> Sema::block(const std::vector<ast::StmtP>& stmts) {
     ScopeGuard g(cx_);
     std::vector<TStmt> out;
-    for (const auto& s : stmts) stmt(*s, out);
+    std::vector<std::string> poisoned_here;
+    for (const auto& s : stmts) {
+        // Fehler pro Anweisung melden und mit der nächsten weitermachen. Scheitert
+        // eine Deklaration, wären spätere Meldungen zu ihren Namen nur Folgefehler –
+        // bis zum Ende dieses Blocks, wo der Name ohnehin nicht mehr gilt.
+        if (!guarded([&] { stmt(*s, out); }) && s->kind == SK::Decl) {
+            for (const auto& d : s->decls)
+                if (poisoned_.insert(d.name).second) poisoned_here.push_back(d.name);
+        }
+    }
+    for (const auto& n : poisoned_here) poisoned_.erase(n);
     return out;
 }
 
@@ -408,16 +418,18 @@ void Sema::ensure_return_type(FnId f, Span span) {
     }
     funcs_[f].ret_deducing = true;
     Ctx saved = cx_;
-    std::string ctx = funcs_[f].context;
-    try {
-        prechecked_[f] = check_function(f);
-    } catch (const CompileError& e) {
-        cx_ = saved;
-        if (ctx.empty() || e.msg().find(ctx) != std::string::npos) throw;
-        throw CompileError(e.msg() + " (" + ctx + ")", e.span());
-    }
+    std::string saved_context = err_context_;
+    err_context_ = funcs_[f].context;
+    size_t errors = diag_.size();
+    bool ok = guarded([&] { prechecked_[f] = check_function(f); });
     cx_ = saved;
+    err_context_ = saved_context;
     funcs_[f].ret_deducing = false;
+    // Rückgabetyp unsicher: Aufrufe der Funktion nicht weiter beanstanden
+    if (!ok || diag_.size() != errors) {
+        poisoned_.insert(funcs_[f].name);
+        fail("Rückgabetyp von `" + funcs_[f].name + "` unbekannt", span);
+    }
 }
 
 TExprP Sema::this_part(const std::string& path, const Type& ty) const {
