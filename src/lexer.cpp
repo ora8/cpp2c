@@ -71,12 +71,17 @@ int digit_value(char c, int radix) {
 
 class Lexer {
 public:
-    Lexer(const std::string& src, int file) : src_(src), file_(file) {}
+    Lexer(const std::string& src, int file, Diagnostics* diag) : src_(src), file_(file), diag_(diag) {}
 
     std::vector<Token> run() {
         std::vector<Token> tokens;
         for (;;) {
-            skip_trivia();
+            try {
+                skip_trivia();
+            } catch (const CompileError& e) {  // nicht abgeschlossener Kommentar: steht am Dateiende
+                if (!diag_) throw;
+                diag_->add(e);
+            }
             Span span = here();
             Token t;
             size_t start = pos_;
@@ -87,20 +92,35 @@ public:
                 return tokens;
             }
             char c = peek();
-            if (is_digit(c) || (c == '.' && is_digit(peek(1)))) {
-                t = number();
-            } else if (is_alpha(c) || c == '_') {
-                t = word();
-            } else if (c == '"') {
-                t.kind = TokKind::Str;
-                t.text = quoted('"');
-            } else if (c == '\'') {
-                std::string bytes = quoted('\'');
-                if (bytes.size() != 1) fail("Zeichenliteral muss genau ein Byte enthalten", span);
-                t.kind = TokKind::Char;
-                t.ival = static_cast<unsigned char>(bytes[0]);
-            } else {
-                t = punct();
+            try {
+                if (is_digit(c) || (c == '.' && is_digit(peek(1)))) {
+                    t = number();
+                } else if (is_alpha(c) || c == '_') {
+                    t = word();
+                } else if (c == '"') {
+                    t.kind = TokKind::Str;
+                    t.text = quoted('"');
+                } else if (c == '\'') {
+                    std::string bytes = quoted('\'');
+                    if (bytes.size() != 1) fail("Zeichenliteral muss genau ein Byte enthalten", span);
+                    t.kind = TokKind::Char;
+                    t.ival = static_cast<unsigned char>(bytes[0]);
+                } else {
+                    t = punct();
+                }
+            } catch (const CompileError& e) {
+                if (!diag_) throw;
+                diag_->add(e);
+                // Weiter hinter der Fehlerstelle; ein kaputtes Literal reicht bis zum Zeilenende
+                if (pos_ == start) bump();
+                if (c == '"' || c == '\'') {
+                    while (!at_end() && peek() != '\n') bump();
+                } else {
+                    while (!at_end() && (is_alpha(peek()) || is_digit(peek()) || peek() == '_' || peek() == '.')) bump();
+                }
+                line_start_ = false;
+                had_space_ = false;
+                continue;
             }
             t.span = span;
             t.raw = src_.substr(start, pos_ - start);
@@ -115,6 +135,7 @@ public:
 private:
     const std::string& src_;
     int file_;
+    Diagnostics* diag_;
     size_t pos_ = 0;
     int line_ = 1;
     int col_ = 1;
@@ -390,6 +411,6 @@ std::string Token::describe() const {
     return "?";
 }
 
-std::vector<Token> lex(const std::string& src, int file) { return Lexer(src, file).run(); }
+std::vector<Token> lex(const std::string& src, int file, Diagnostics* diag) { return Lexer(src, file, diag).run(); }
 
 }  // namespace cpp2c

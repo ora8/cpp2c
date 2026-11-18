@@ -82,6 +82,8 @@ struct Token {
 
 /// Zerlegt den Quelltext; das letzte Token ist immer `Eof`.
 /// `file` wird in alle Positionen eingetragen.
-std::vector<Token> lex(const std::string& src, int file = 0);
+/// Zerlegt `src` in Tokens. Ohne `diag` bricht ein Fehler ab (`CompileError`);
+/// mit `diag` wird er dort gesammelt, und es geht hinter der Fehlerstelle weiter.
+std::vector<Token> lex(const std::string& src, int file = 0, Diagnostics* diag = nullptr);
 
 }  // namespace cpp2c

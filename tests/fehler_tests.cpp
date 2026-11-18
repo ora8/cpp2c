@@ -239,6 +239,38 @@ TEST(mehrere_fehler_syntax) {
     CHECK_EQ(alle("int main() { switch (1) {} goto x; }").size(), 2u);
 }
 
+TEST(mehrere_fehler_praeprozessor) {
+    auto v = alle(
+        "#include \"gibtsnicht.h\"\n"
+        "#define F(x) (x)\n"
+        "#define G(x, ) x\n"                 // Parameter fehlt
+        "#if 1 +\n"                          // kaputte Bedingung: gilt als falsch ...
+        "int a = 1;\n"
+        "#elif\n"                            // ... `#elif` ohne Bedingung
+        "#endif\n"
+        "#foo\n"
+        "#error eins\n"
+        "#error zwei\n"
+        "int main() { int q = F(1, 2); const char* s = \"offen;\n"
+        "  char c = 'ab'; return q; }\n"
+        "#ifdef X\n");
+    CHECK_EQ(v.size(), 11u);
+    CHECK(v[0].find("nicht gefunden") != std::string::npos);
+    CHECK(v[1].find("Makroparameter erwartet") != std::string::npos);
+    CHECK(v[2].find("unvollständiger Ausdruck in `#if`") != std::string::npos);
+    CHECK(v[3].find("`#elif` ohne Bedingung") != std::string::npos);
+    CHECK(v[4].find("unbekannte Präprozessor-Direktive `#foo`") != std::string::npos);
+    CHECK_EQ(v[5], std::string("#error eins"));
+    CHECK_EQ(v[6], std::string("#error zwei"));
+    CHECK(v[7].find("Makro `F` erwartet 1") != std::string::npos);
+    CHECK(v[8].find("nicht abgeschlossenes Literal") != std::string::npos);
+    CHECK(v[9].find("genau ein Byte") != std::string::npos);
+    CHECK(v[10].find("`#if` ohne `#endif`") != std::string::npos);
+    // Präprozessor-Fehler beenden die Übersetzung vor dem Parser: kein Syntaxfehler dazu
+    CHECK_EQ(alle("#error halt\nint main( {").size(), 1u);
+    CHECK_EQ(alle("/* offen\nint main() {}").size(), 1u);
+}
+
 TEST(mehrere_fehler_semantik) {
     auto v = alle(
         "class K { public: K(int x) : x_(x) {} void f(int) {} private: int x_; };\n"

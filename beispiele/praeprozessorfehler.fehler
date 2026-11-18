@@ -1,0 +1,79 @@
+fehler: Header "konfiguration.hpp" nicht gefunden
+ --> praeprozessorfehler.cpp:8:2
+  |
+8 | #include "konfiguration.hpp"          // (1) Header gibt es nicht
+  |  ^
+
+fehler: Makroparameter erwartet, gefunden `)`
+  --> praeprozessorfehler.cpp:11:18
+   |
+11 | #define SUMME(a, ) ((a) + (b))        // (2) Parametername fehlt
+   |                  ^
+
+fehler: Makro `GROESSE` ist schon anders definiert (vorher `#undef GROESSE`)
+  --> praeprozessorfehler.cpp:13:9
+   |
+13 | #define GROESSE 200                   // (3) anders umdefiniert
+   |         ^
+
+fehler: `)` erwartet in `#if`
+  --> praeprozessorfehler.cpp:15:2
+   |
+15 | #if GROESSE > (10                     // (4) `)` fehlt – der Block gilt als nicht aktiv
+   |  ^
+
+fehler: `#elif` ohne Bedingung
+  --> praeprozessorfehler.cpp:17:2
+   |
+17 | #elif                                 // (5) Bedingung fehlt
+   |  ^
+
+fehler: Makroname erwartet
+  --> praeprozessorfehler.cpp:21:2
+   |
+21 | #ifdef                                // (6) Makroname fehlt
+   |  ^
+
+fehler: unbekannte Präprozessor-Direktive `#inklude`
+  --> praeprozessorfehler.cpp:23:2
+   |
+23 | #inklude <cmath>                      // (7) Tippfehler in der Direktive
+   |  ^
+
+fehler: #error Version 1 wird nicht mehr unterstuetzt
+  --> praeprozessorfehler.cpp:24:1
+   |
+24 | #error Version 1 wird nicht mehr unterstuetzt   // (8)
+   | ^
+
+fehler: #error Bitte KONFIGURATION setzen
+  --> praeprozessorfehler.cpp:25:1
+   |
+25 | #error Bitte KONFIGURATION setzen     // (9) beide #error werden gemeldet
+   | ^
+
+fehler: Makro `QUADRAT` erwartet 1 Argument(e), bekommen 2
+  --> praeprozessorfehler.cpp:28:13
+   |
+28 |     int q = QUADRAT(3, 4);            // (10) zwei Argumente statt einem
+   |             ^
+
+fehler: nicht abgeschlossenes Literal
+  --> praeprozessorfehler.cpp:29:25
+   |
+29 |     const char* gruss = "Hallo;       // (11) Zeichenkette nicht abgeschlossen
+   |                         ^
+
+fehler: Zeichenliteral muss genau ein Byte enthalten
+  --> praeprozessorfehler.cpp:30:14
+   |
+30 |     char c = 'ab';                    // (12) zwei Zeichen im Zeichenliteral
+   |              ^
+
+fehler: `#if` ohne `#endif`
+  --> praeprozessorfehler.cpp:34:2
+   |
+34 | #if 1                                 // (13) `#endif` fehlt
+   |  ^
+
+13 Fehler gefunden.

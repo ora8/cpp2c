@@ -102,8 +102,13 @@ public:
         for (const auto& [name, value] : opts_.defines) define_builtin(name, value.empty() ? "1" : value);
         fs::path dir = fs::path(opts_.file_name).parent_path();
         canon_.push_back(canonical(opts_.file_name));
-        push_file(main_file, dir);
-        loop();
+        try {
+            push_file(main_file, dir);
+            loop();
+        } catch (const Diagnostics::LimitReached&) {
+        } catch (const Diagnostics::Fatal&) {
+        }
+        diag_.raise_if_any();
         return PreprocessResult{std::move(out_), std::move(warnings_)};
     }
 
@@ -118,6 +123,21 @@ private:
     std::deque<Token> in_;
     std::vector<Token> out_;
     std::vector<std::string> warnings_;
+    /// Fehler werden gesammelt; nach einem Fehler geht es mit der nächsten Zeile
+    /// (Direktiven) bzw. dem nächsten Token (Makroaufrufe) weiter.
+    Diagnostics diag_;
+
+    void report(const CompileError& e) { diag_.add(e); }
+
+    /// Bedingung von `#if`/`#elif`; ist sie fehlerhaft, gilt sie als falsch.
+    bool condition(const std::vector<Token>& toks, Span span, const std::string& directive) {
+        try {
+            return eval_condition(toks, span, directive) != 0;
+        } catch (const CompileError& e) {
+            report(e);
+            return false;
+        }
+    }
 
     static std::string canonical(const std::string& p) {
         std::error_code ec;
@@ -137,7 +157,7 @@ private:
     bool active() const { return conds_.empty() || conds_.back().active; }
 
     void push_file(int file, const fs::path& dir) {
-        std::vector<Token> toks = lex(sm_.text(file), file);
+        std::vector<Token> toks = lex(sm_.text(file), file, &diag_);
         frames_.push_back(Frame{file, conds_.size(), dir});
         in_.insert(in_.begin(), toks.begin(), toks.end());
     }
@@ -153,7 +173,10 @@ private:
             Token t = pop();
             if (t.kind == TokKind::Eof && !is_placemarker(t)) {
                 Frame fr = frames_.back();
-                if (conds_.size() > fr.cond_depth) fail("`#if` ohne `#endif`", conds_.back().span);
+                if (conds_.size() > fr.cond_depth) {
+                    report(CompileError("`#if` ohne `#endif`", conds_[fr.cond_depth].span));
+                    conds_.resize(fr.cond_depth);  // offene Blöcke dieser Datei schliessen
+                }
                 frames_.pop_back();
                 if (frames_.empty()) {
                     out_.push_back(t);
@@ -162,11 +185,21 @@ private:
                 continue;
             }
             if (t.is_p(P::Hash) && t.bol) {
-                directive(t);
+                // Die Direktive hat ihre Zeile schon gelesen: weiter mit der nächsten
+                try {
+                    directive(t);
+                } catch (const CompileError& e) {
+                    report(e);
+                }
                 continue;
             }
             if (!active()) continue;
-            if (expand(t)) continue;
+            try {
+                if (expand(t)) continue;
+            } catch (const CompileError& e) {
+                report(e);  // fehlerhafter Makroaufruf: fällt samt Argumenten weg
+                continue;
+            }
             out_.push_back(std::move(t));
         }
     }
@@ -192,9 +225,10 @@ private:
             bool value = false;
             if (parent) {
                 if (name == "if") {
-                    value = eval_condition(rest, span) != 0;
+                    value = condition(rest, span, name);
+                } else if (rest.empty() || !rest[0].is_word()) {
+                    report(CompileError("Makroname erwartet", span));  // Block gilt als nicht aktiv
                 } else {
-                    if (rest.empty() || !rest[0].is_word()) fail("Makroname erwartet", span);
                     value = macros_.count(rest[0].text) > 0;
                     if (name == "ifndef") value = !value;
                 }
@@ -217,7 +251,7 @@ private:
             } else if (!c.parent_active || c.taken) {
                 c.active = false;
             } else {
-                c.active = eval_condition(rest, span) != 0;
+                c.active = condition(rest, span, name);
                 c.taken = c.active;
             }
             return;
@@ -231,7 +265,10 @@ private:
             macros_.erase(rest[0].text);
             return;
         }
-        if (name == "error") fail("#error " + spelling(rest), hash.span);
+        if (name == "error") {
+            report(CompileError("#error " + spelling(rest), hash.span));
+            return;
+        }
         if (name == "warning") {
             warnings_.push_back(sm_.path(span.file) + ":" + std::to_string(span.line) + ": warnung: " + spelling(rest));
             return;
@@ -276,7 +313,10 @@ private:
         }
         std::string canon = canonical(found.string());
         if (once_.count(canon)) return;
-        if (frames_.size() > 200) fail("`#include` ist zu tief verschachtelt (Endlosschleife?)", span);
+        if (frames_.size() > 200) {
+            report(CompileError("`#include` ist zu tief verschachtelt (Endlosschleife?)", span));
+            throw Diagnostics::Fatal{};
+        }
         bool ok = false;
         std::string text = read_file(found, ok);
         if (!ok) fail("`" + found.string() + "` kann nicht gelesen werden", span);
@@ -551,8 +591,8 @@ private:
 
     // ----- `#if`-Ausdrücke ---------------------------------------------------
 
-    int64_t eval_condition(const std::vector<Token>& toks, Span span) {
-        if (toks.empty()) fail("`#if` ohne Bedingung", span);
+    int64_t eval_condition(const std::vector<Token>& toks, Span span, const std::string& directive = "if") {
+        if (toks.empty()) fail("`#" + directive + "` ohne Bedingung", span);
         // 1. `defined X` / `defined(X)` ersetzen
         std::vector<Token> t1;
         for (size_t i = 0; i < toks.size(); ++i) {

@@ -439,6 +439,13 @@ fehler: `)` erwartet, gefunden `{`
 5 Fehler gefunden.
 ```
 
+- **Präprozessor und Lexer:** Eine fehlerhafte Direktive wird gemeldet und ihre Zeile
+  übersprungen; eine kaputte `#if`/`#elif`-Bedingung gilt als falsch. Jedes `#error` wird
+  gemeldet, ohne abzubrechen. Ein fehlerhafter Makroaufruf fällt samt Argumenten weg, ein
+  kaputtes Literal bis zum Zeilenende. Ein offenes `#if` am Dateiende wird gemeldet und
+  geschlossen. Gibt es hier Fehler, endet die Übersetzung nach dem Präprozessor – ein fehlender
+  Header würde im Parser sonst nur Folgefehler („unbekannter Typ“) auslösen. Nur
+  `#include`-Endlosschleifen brechen sofort ab.
 - **Syntax:** Nach einem Fehler überspringt der Parser den Rest des Konstrukts bis zum nächsten
   `;` bzw. bis hinter den nächsten `{…}`-Block und macht dort weiter – auf oberster Ebene, im
   Klassenrumpf und in jedem Block. Steht der Fehler am Anfang einer Zeile (typisch: vergessenes
@@ -451,7 +458,8 @@ fehler: `)` erwartet, gefunden `{`
   fehlerhaftem `y` wird `w` also erst im nächsten Durchgang geprüft.
 - Endlose Template-Rekursion beendet die Übersetzung sofort.
 
-Beispiele: `beispiele/syntaxfehler.cpp` (Syntax) und `beispiele/fehler.cpp` (Semantik).
+Beispiele: `beispiele/praeprozessorfehler.cpp`, `beispiele/syntaxfehler.cpp` und
+`beispiele/fehler.cpp` (Semantik).
 In der Programmierschnittstelle ist das ein `CompileErrors` (abgeleitet von `CompileError`,
 nach aussen der erste Fehler); `all()` liefert alle.
 
@@ -512,6 +520,7 @@ Knoten (TIR).
 | `verschachtelt.cpp` | `Bank::Konto` mit Zugriff auf `Bank`, `Liste<T>::Knoten`/`Iterator`, drei Ebenen |
 | `fehler.cpp`      | absichtlich fehlerhaft: sechs Fehler in einem Durchgang, Folgefehler unterdrückt (Ausgabe in `fehler.fehler`) |
 | `syntaxfehler.cpp` | absichtlich fehlerhaft: sechs Syntaxfehler, der Parser macht nach jedem weiter (Ausgabe in `syntaxfehler.fehler`) |
+| `praeprozessorfehler.cpp` | absichtlich fehlerhaft: 13 Fehler in Direktiven, Makroaufrufen und Literalen (Ausgabe in `praeprozessorfehler.fehler`) |
 
 ## Tests
 
