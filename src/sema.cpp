@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <unordered_set>
 
 #include "sema.hpp"
 
@@ -31,8 +32,9 @@ bool starts_with(const std::string& s, const std::string& p) { return s.rfind(p,
 }  // namespace
 
 std::string c_safe(const std::string& name) {
-    bool reserved = std::any_of(std::begin(C_RESERVED), std::end(C_RESERVED),
-                                [&](std::string_view r) { return name == r; });
+    // Hash-Menge statt linearer Suche: c_safe läuft für jeden lokalen Namen und jedes Feld.
+    static const std::unordered_set<std::string_view> reserved_names(std::begin(C_RESERVED), std::end(C_RESERVED));
+    bool reserved = reserved_names.count(name) > 0;
     if (reserved || (!name.empty() && name[0] == '_')) return name + "_";
     return name;
 }
