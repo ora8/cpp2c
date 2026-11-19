@@ -81,7 +81,7 @@ using HideSet = ref_count_ptr<const std::set<std::string>>;
 // damit der Compiler keine Füllbytes einfügen muss: 112 statt 152 Byte pro Token.
 struct Token {
     std::string text;      // Ident, Str (Bytes)
-    std::string raw;       // Schreibweise im Quelltext
+    std::string_view raw;  // Schreibweise: View in den Quelltext bzw. SourceManager::keep
     uint64_t ival = 0;     // Int, Char
     double fval = 0;       // Float
     HideSet hide;          // Präprozessor
@@ -108,6 +108,7 @@ struct Token {
 /// `file` wird in alle Positionen eingetragen.
 /// Zerlegt `src` in Tokens. Ohne `diag` bricht ein Fehler ab (`CompileError`);
 /// mit `diag` wird er dort gesammelt, und es geht hinter der Fehlerstelle weiter.
-std::vector<Token> lex(const std::string& src, int file = 0, Diagnostics* diag = nullptr);
+/// Die Tokens zeigen mit `raw` in `src`: Der Text muss leben, solange sie benutzt werden.
+std::vector<Token> lex(std::string_view src, int file = 0, Diagnostics* diag = nullptr);
 
 }  // namespace cpp2c

@@ -150,7 +150,7 @@ private:
 
     void define_builtin(const std::string& name, const std::string& value) {
         Macro m;
-        std::vector<Token> toks = lex(value, 0);
+        std::vector<Token> toks = lex(sm_.keep(value), 0);
         toks.pop_back();  // Eof
         for (auto& t : toks) t.bol = false;
         m.body = std::move(toks);
@@ -419,11 +419,11 @@ private:
             if (name == "__LINE__") {
                 r.kind = TokKind::Int;
                 r.ival = static_cast<uint64_t>(t.span.line);
-                r.raw = std::to_string(t.span.line);
+                r.raw = sm_.keep(std::to_string(t.span.line));
             } else {
                 r.kind = TokKind::Str;
                 r.text = sm_.path(t.span.file);
-                r.raw = quote(r.text);
+                r.raw = sm_.keep(quote(r.text));
             }
             r.span = t.span;
             r.space = t.space;
@@ -498,11 +498,11 @@ private:
     }
 
     /// `#arg`: Argument als Zeichenkette.
-    static Token stringize(const std::vector<Token>& arg, const Token& at) {
+    Token stringize(const std::vector<Token>& arg, const Token& at) {
         Token t;
         t.kind = TokKind::Str;
         t.text = spelling(arg);
-        t.raw = quote(t.text);
+        t.raw = sm_.keep(quote(t.text));
         t.span = at.span;
         t.space = at.space;
         return t;
@@ -557,10 +557,10 @@ private:
     Token paste(const Token& a, const Token& b) {
         if (is_placemarker(a)) return b;
         if (is_placemarker(b)) return a;
-        std::string s = a.raw + b.raw;
+        std::string s = std::string(a.raw) + std::string(b.raw);
         std::vector<Token> toks;
         try {
-            toks = lex(s, a.span.file);
+            toks = lex(sm_.keep(s), a.span.file);
         } catch (const CompileError&) {
             toks.clear();
         }
@@ -610,7 +610,7 @@ private:
             Token v;
             v.kind = TokKind::Int;
             v.ival = macros_.count(toks[n].text) ? 1 : 0;
-            v.raw = std::to_string(v.ival);
+            v.raw = v.ival ? "1" : "0";
             v.span = toks[i].span;
             t1.push_back(v);
             i = paren ? n + 1 : n;

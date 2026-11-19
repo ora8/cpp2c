@@ -732,7 +732,10 @@ private:
         if ((t.kind == AType::Class || t.kind == AType::TemplateId || t.kind == AType::Nested) && at(P::ColonColon) &&
             peek(1).is_ident() && peek(2).is_ident()) {
             std::string outer;
-            for (size_t i = start; i < pos_; ++i) outer += (toks_[i].space && i > start ? " " : "") + toks_[i].raw;
+            for (size_t i = start; i < pos_; ++i) {
+                if (toks_[i].space && i > start) outer += ' ';
+                outer += toks_[i].raw;
+            }
             if (t.kind == AType::Class) outer = t.name;
             Span sp = peek(1).span;
             fail("`" + outer + "` hat keine verschachtelte Klasse `" + peek(1).text + "`", sp);

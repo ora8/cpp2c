@@ -10,7 +10,9 @@
 //  * vordefiniert: `__cplusplus`, `__FILE__`, `__LINE__`, `__cpp2c__`
 #pragma once
 
+#include <deque>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -19,6 +21,11 @@
 namespace cpp2c {
 
 /// Alle gelesenen Dateien; der Index steht in `Span::file`.
+///
+/// `Token::raw` zeigt als string_view in diese Texte. Darum liegen sie in einer
+/// deque: Anders als bei einem vector ziehen die Strings beim Hinzufügen nicht
+/// um (kurze Strings stehen sonst direkt im Objekt und bekämen eine neue Adresse).
+/// Der SourceManager muss leben, solange Tokens benutzt werden.
 class SourceManager {
 public:
     int add(std::string path, std::string text) {
@@ -28,11 +35,19 @@ public:
     const std::string& path(int file) const { return files_.at(static_cast<size_t>(file)).path; }
     const std::string& text(int file) const { return files_.at(static_cast<size_t>(file)).text; }
 
+    /// Bewahrt eine vom Präprozessor erzeugte Schreibweise auf (`##`, `#arg`,
+    /// `__LINE__` …) und liefert eine View, die so lange gilt wie der SourceManager.
+    std::string_view keep(std::string s) {
+        spellings_.push_back(std::move(s));
+        return spellings_.back();
+    }
+
 private:
     struct File {
         std::string path, text;
     };
-    std::vector<File> files_;
+    std::deque<File> files_;
+    std::deque<std::string> spellings_;
 };
 
 struct PreprocessOptions {

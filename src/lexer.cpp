@@ -72,7 +72,7 @@ int digit_value(char c, int radix) {
 
 class Lexer {
 public:
-    Lexer(const std::string& src, int file, Diagnostics* diag) : src_(src), file_(file), diag_(diag) {}
+    Lexer(std::string_view src, int file, Diagnostics* diag) : src_(src), file_(file), diag_(diag) {}
 
     std::vector<Token> run() {
         std::vector<Token> tokens;
@@ -128,7 +128,7 @@ public:
                 continue;
             }
             t.span = span;
-            t.raw = src_.substr(start, pos_ - start);
+            t.raw = src_.substr(start, pos_ - start);  // View, keine Kopie
             t.bol = line_start_;
             t.space = had_space_ || line_start_;
             line_start_ = false;
@@ -138,7 +138,7 @@ public:
     }
 
 private:
-    const std::string& src_;
+    std::string_view src_;
     int file_;
     Diagnostics* diag_;
     size_t pos_ = 0;
@@ -415,6 +415,6 @@ std::string Token::describe() const {
     return "?";
 }
 
-std::vector<Token> lex(const std::string& src, int file, Diagnostics* diag) { return Lexer(src, file, diag).run(); }
+std::vector<Token> lex(std::string_view src, int file, Diagnostics* diag) { return Lexer(src, file, diag).run(); }
 
 }  // namespace cpp2c
