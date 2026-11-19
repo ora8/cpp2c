@@ -72,7 +72,8 @@ int digit_value(char c, int radix) {
 
 class Lexer {
 public:
-    Lexer(std::string_view src, int file, Diagnostics* diag) : src_(src), file_(file), diag_(diag) {}
+    Lexer(std::string_view src, int file, Diagnostics* diag, StringStore& store)
+        : src_(src), file_(file), diag_(diag), store_(store) {}
 
     std::vector<Token> run() {
         std::vector<Token> tokens;
@@ -104,7 +105,11 @@ public:
                     t = word();
                 } else if (c == '"') {
                     t.kind = TokKind::Str;
-                    t.text = quoted('"');
+                    size_t open = pos_;
+                    std::string bytes = quoted('"');
+                    // Ohne Escapes stehen die Bytes wörtlich im Quelltext: dann genügt eine View.
+                    std::string_view inner = src_.substr(open + 1, pos_ - open - 2);
+                    t.text = inner == bytes ? inner : store_.keep(std::move(bytes));
                 } else if (c == '\'') {
                     std::string bytes = quoted('\'');
                     if (bytes.size() != 1) fail("Zeichenliteral muss genau ein Byte enthalten", span);
@@ -141,6 +146,7 @@ private:
     std::string_view src_;
     int file_;
     Diagnostics* diag_;
+    StringStore& store_;
     size_t pos_ = 0;
     int line_ = 1;
     int col_ = 1;
@@ -225,7 +231,7 @@ private:
                 break;
             }
         }
-        t.text = s;  // einmal am Stück kopieren
+        t.text = s;  // View in den Quelltext
         return t;
     }
 
@@ -374,8 +380,10 @@ private:
         (void)span;
         Token t;
         t.kind = TokKind::Other;
-        t.text += bump();
-        while (!at_end() && (static_cast<unsigned char>(peek()) & 0xC0) == 0x80) t.text += bump();  // UTF-8
+        size_t start = pos_;
+        bump();
+        while (!at_end() && (static_cast<unsigned char>(peek()) & 0xC0) == 0x80) bump();  // UTF-8
+        t.text = src_.substr(start, pos_ - start);
         return t;
     }
 };
@@ -406,8 +414,8 @@ std::string Token::describe() const {
         case TokKind::Float: return "Zahl";
         case TokKind::Char: return "Zeichenliteral";
         case TokKind::Str: return "Zeichenkette";
-        case TokKind::Other: return "Zeichen `" + text + "`";
-        case TokKind::Ident: return "Bezeichner `" + text + "`";
+        case TokKind::Other: return "Zeichen `" + std::string(text) + "`";
+        case TokKind::Ident: return "Bezeichner `" + std::string(text) + "`";
         case TokKind::Kw: return std::string("`") + kw_name(kw) + "`";
         case TokKind::P: return std::string("`") + p_symbol(p) + "`";
         case TokKind::Eof: return "Dateiende";
@@ -415,6 +423,9 @@ std::string Token::describe() const {
     return "?";
 }
 
-std::vector<Token> lex(std::string_view src, int file, Diagnostics* diag) { return Lexer(src, file, diag).run(); }
+std::vector<Token> lex(std::string_view src, int file, Diagnostics* diag, StringStore* store) {
+    static StringStore fallback;  // ohne eigenen Store, z. B. in Tests
+    return Lexer(src, file, diag, store ? *store : fallback).run();
+}
 
 }  // namespace cpp2c

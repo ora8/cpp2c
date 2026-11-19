@@ -149,7 +149,7 @@ public:
 private:
     const PreprocessOptions& opts_;
     SourceManager& sm_;
-    std::map<std::string, Macro> macros_;
+    std::map<std::string, Macro, std::less<>> macros_;  // less<>: Suche direkt mit string_view
     std::vector<Cond> conds_;
     std::vector<Frame> frames_;
     std::vector<std::string> canon_;  // pro Datei-Index: kanonischer Pfad
@@ -181,7 +181,7 @@ private:
 
     void define_builtin(const std::string& name, const std::string& value) {
         Macro m;
-        std::vector<Token> toks = lex(sm_.keep(value), 0);
+        std::vector<Token> toks = lex(sm_.keep(value), 0, nullptr, &sm_.store());
         toks.pop_back();  // Eof
         for (auto& t : toks) t.bol = false;
         m.body = std::move(toks);
@@ -191,7 +191,7 @@ private:
     bool active() const { return conds_.empty() || conds_.back().active; }
 
     void push_file(int file, const fs::path& dir) {
-        std::vector<Token> toks = lex(sm_.text(file), file, &diag_);
+        std::vector<Token> toks = lex(sm_.text(file), file, &diag_, &sm_.store());
         frames_.push_back(Frame{file, conds_.size(), dir});
         in_.prepend(std::move(toks));
     }
@@ -248,7 +248,7 @@ private:
         std::vector<Token> line = rest_of_line();
         if (line.empty()) return;  // leere Direktive `#`
         if (!line[0].is_word()) fail("Name einer Präprozessor-Direktive erwartet", line[0].span);
-        const std::string name = line[0].text;
+        const std::string name(line[0].text);
         std::vector<Token> rest(line.begin() + 1, line.end());
         Span span = line[0].span;
 
@@ -294,7 +294,7 @@ private:
         if (name == "define") return define(rest, span);
         if (name == "undef") {
             if (rest.empty() || !rest[0].is_word()) fail("Makroname erwartet", span);
-            macros_.erase(rest[0].text);
+            macros_.erase(std::string(rest[0].text));
             return;
         }
         if (name == "error") {
@@ -369,7 +369,7 @@ private:
 
     void define(const std::vector<Token>& toks, Span span) {
         if (toks.empty() || !toks[0].is_word()) fail("Makroname erwartet", span);
-        const std::string name = toks[0].text;
+        const std::string name(toks[0].text);
         if (name == "defined" || name == "__LINE__" || name == "__FILE__") {
             fail("`" + name + "` kann nicht als Makro definiert werden", toks[0].span);
         }
@@ -392,7 +392,7 @@ private:
                 } else if (t.is_word()) {
                     for (const auto& p : m.params)
                         if (p == t.text) fail("Makroparameter `" + p + "` ist doppelt", t.span);
-                    m.params.push_back(t.text);
+                    m.params.emplace_back(t.text);
                     ++i;
                 } else {
                     fail("Makroparameter erwartet, gefunden " + t.describe(), t.span);
@@ -441,8 +441,8 @@ private:
     /// in die Eingabe (damit es erneut untersucht wird).
     bool expand(const Token& t) {
         if (!t.is_word()) return false;
-        const std::string& name = t.text;
-        if (t.hide && t.hide->count(name)) return false;
+        const std::string_view name = t.text;
+        if (t.hide && t.hide->count(std::string(name))) return false;
         if (name == "__LINE__" || name == "__FILE__") {
             Token r;
             if (name == "__LINE__") {
@@ -468,10 +468,10 @@ private:
         } else {
             if (in_.empty() || !in_.front().is_p(P::LParen)) return false;  // nur der Name: kein Aufruf
             pop();
-            std::vector<std::vector<Token>> args = collect_args(m, name, t.span);
+            std::vector<std::vector<Token>> args = collect_args(m, std::string(name), t.span);
             result = substitute(m, args);
         }
-        HideSet hs = with_name(t.hide, name);
+        HideSet hs = with_name(t.hide, std::string(name));
         for (auto& r : result) {
             r.hide = merge(r.hide, hs);
             r.span = t.span;
@@ -517,7 +517,7 @@ private:
         return args;
     }
 
-    static std::string quote(const std::string& s) {
+    static std::string quote(std::string_view s) {
         std::string r = "\"";
         for (char c : s) {
             if (c == '"' || c == '\\') r += '\\';
@@ -530,7 +530,7 @@ private:
     Token stringize(const std::vector<Token>& arg, const Token& at) {
         Token t;
         t.kind = TokKind::Str;
-        t.text = spelling(arg);
+        t.text = sm_.keep(spelling(arg));
         t.raw = sm_.keep(quote(t.text));
         t.span = at.span;
         t.space = at.space;
@@ -589,7 +589,7 @@ private:
         std::string s = std::string(a.raw) + std::string(b.raw);
         std::vector<Token> toks;
         try {
-            toks = lex(sm_.keep(s), a.span.file);
+            toks = lex(sm_.keep(s), a.span.file, nullptr, &sm_.store());
         } catch (const CompileError&) {
             toks.clear();
         }

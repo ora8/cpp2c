@@ -37,17 +37,16 @@ public:
 
     /// Bewahrt eine vom Präprozessor erzeugte Schreibweise auf (`##`, `#arg`,
     /// `__LINE__` …) und liefert eine View, die so lange gilt wie der SourceManager.
-    std::string_view keep(std::string s) {
-        spellings_.push_back(std::move(s));
-        return spellings_.back();
-    }
+    std::string_view keep(std::string s) { return store_.keep(std::move(s)); }
+    /// Speicher für Token-Texte, die nicht wörtlich im Quelltext stehen.
+    StringStore& store() { return store_; }
 
 private:
     struct File {
         std::string path, text;
     };
     std::deque<File> files_;
-    std::deque<std::string> spellings_;
+    StringStore store_;
 };
 
 struct PreprocessOptions {

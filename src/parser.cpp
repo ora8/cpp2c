@@ -231,12 +231,18 @@ private:
     size_t pos_ = 0;
     // Hash-Mengen: Bei grossen Dateien mit tausenden Klassen ist die Suche sonst teuer
     // (jeder Bezeichner wird nachgeschlagen). Die Reihenfolge wird nirgends gebraucht.
-    using NameSet = std::unordered_set<std::string>;
+    // Transparente Hash-Funktion: Suche direkt mit dem string_view eines Tokens,
+    // ohne einen temporären std::string anzulegen.
+    struct NameHash {
+        using is_transparent = void;
+        size_t operator()(std::string_view s) const noexcept { return std::hash<std::string_view>{}(s); }
+    };
+    using NameSet = std::unordered_set<std::string, NameHash, std::equal_to<>>;
     NameSet classes_;                         // qualifizierte Namen, z. B. `Aussen::Innen`
     std::vector<std::string> class_scope_;    // umschliessende Klassen beim Parsen
     NameSet class_templates_, fn_templates_, member_templates_;
 
-    bool is_template_name(const std::string& n) const { return fn_templates_.count(n) || member_templates_.count(n); }
+    bool is_template_name(std::string_view n) const { return fn_templates_.count(n) || member_templates_.count(n); }
 
     /// `<` nach einem Funktionsnamen: Template-Argumente, wenn danach `(` folgt.
     bool targs_follow() const {
@@ -244,7 +250,7 @@ private:
         size_t k = skip_angles(0);
         return k && peek(k).is_p(P::LParen);
     }
-    std::vector<std::map<std::string, bool>> tparams_;  // Name → ist Typparameter
+    std::vector<std::map<std::string, bool, std::less<>>> tparams_;  // Name → ist Typparameter
     int no_gt_ = 0;  // > 0: `>` beendet Template-Argumente statt zu vergleichen
 
     /// Macht einen Namen für die Dauer eines Blocks zum Klassennamen
@@ -467,15 +473,16 @@ private:
     }
     std::string ident() {
         if (!peek().is_ident()) error("Bezeichner erwartet, gefunden " + peek().describe());
-        return bump().text;
+        return std::string(bump().text);
     }
     /// Einfacher Name → qualifizierter Klassenname (innerste umschliessende Klasse zuerst).
-    std::optional<std::string> lookup_class(const std::string& n) const {
+    std::optional<std::string> lookup_class(std::string_view n) const {
         for (auto it = class_scope_.rbegin(); it != class_scope_.rend(); ++it) {
-            std::string q = *it + "::" + n;
+            std::string q = *it + "::";
+            q += n;
             if (classes_.count(q)) return q;
         }
-        if (classes_.count(n)) return n;
+        if (classes_.count(n)) return std::string(n);
         return std::nullopt;
     }
 
@@ -485,8 +492,8 @@ private:
     size_t class_chain(size_t k, std::string* name = nullptr) const {
         std::string q = *lookup_class(peek(k).text);
         ++k;
-        while (peek(k).is_p(P::ColonColon) && peek(k + 1).is_ident() && classes_.count(q + "::" + peek(k + 1).text)) {
-            q += "::" + peek(k + 1).text;
+        while (peek(k).is_p(P::ColonColon) && peek(k + 1).is_ident() && classes_.count(q + "::" + std::string(peek(k + 1).text))) {
+            q += "::" + std::string(peek(k + 1).text);
             k += 2;
         }
         if (name) *name = q;
@@ -599,7 +606,7 @@ private:
                 it.class_name = qualified_class();
             }
             expect(P::ColonColon);
-            if (tmpl_qual && peek().is_ident() && classes_.count(it.class_name + "::" + peek().text)) {
+            if (tmpl_qual && peek().is_ident() && classes_.count(it.class_name + "::" + std::string(peek().text))) {
                 error("Methoden verschachtelter Klassen eines Klassentemplates bitte im Klassenrumpf definieren");
             }
             Inject inject(classes_, it.class_name);
@@ -702,9 +709,9 @@ private:
             // `Liste<T>::Knoten`: verschachtelte Klasse einer Instanz
             std::string rel;
             while (at(P::ColonColon) && peek(1).is_ident() &&
-                   classes_.count(t.name + "::" + (rel.empty() ? "" : rel + "::") + peek(1).text)) {
+                   classes_.count(t.name + "::" + (rel.empty() ? "" : rel + "::") + std::string(peek(1).text))) {
                 bump();
-                rel += (rel.empty() ? "" : "::") + bump().text;
+                rel += (rel.empty() ? "" : "::") + std::string(bump().text);
             }
             if (!rel.empty()) {
                 AType n = AType::simple(AType::Nested);
@@ -718,14 +725,14 @@ private:
             t = AType::simple(AType::Class);
             t.name = qualified_class();
         } else if (is_class_template(p)) {
-            error("Klassentemplate `" + p.text + "` braucht Template-Argumente, z. B. `" + p.text + "<int>`");
+            error("Klassentemplate `" + std::string(p.text) + "` braucht Template-Argumente, z. B. `" + std::string(p.text) + "<int>`");
         } else if (p.is_ident("ostream")) {
             bump();
             t = AType::simple(AType::Ostream);
         } else if (p.is_ident("string")) {
             error("`std::string` wird nicht unterstützt (verwende `const char*`)");
         } else if (p.is_ident()) {
-            error("unbekannter Typ `" + p.text + "`");
+            error("unbekannter Typ `" + std::string(p.text) + "`");
         } else {
             error("Typ erwartet, gefunden " + p.describe());
         }
@@ -738,7 +745,7 @@ private:
             }
             if (t.kind == AType::Class) outer = t.name;
             Span sp = peek(1).span;
-            fail("`" + outer + "` hat keine verschachtelte Klasse `" + peek(1).text + "`", sp);
+            fail("`" + outer + "` hat keine verschachtelte Klasse `" + std::string(peek(1).text) + "`", sp);
         }
         if (eat_kw(Kw::Const)) konst = true;
         return {t, konst};
@@ -988,7 +995,7 @@ private:
                 b.type.targs = template_args();
             } else {
                 if (is_type_param(peek())) error("ein Template-Parameter kann keine Basisklasse sein");
-                if (!is_class(peek())) fail("unbekannte Basisklasse `" + peek().text + "`", b.span);
+                if (!is_class(peek())) fail("unbekannte Basisklasse `" + std::string(peek().text) + "`", b.span);
                 b.name = qualified_class();
                 b.type = AType::simple(AType::Class);
                 b.type.name = b.name;
@@ -1026,7 +1033,7 @@ private:
             if (depth != 1 || !t.is_kw(Kw::Template)) continue;
             for (size_t j = k + 1; peek(j).kind != TokKind::Eof && !peek(j).is_p(P::LBrace) && !peek(j).is_p(P::Semi); ++j) {
                 if (peek(j).is_ident() && peek(j + 1).is_p(P::LParen)) {
-                    member_templates_.insert(peek(j).text);
+                    member_templates_.emplace(peek(j).text);
                     break;
                 }
             }
@@ -1055,7 +1062,7 @@ private:
             if (peek().is_kw(Kw::Friend)) error("`friend`-Templates werden nicht unterstützt");
             // Name vorab bekannt machen, damit `f<T>(...)` auch im eigenen Rumpf geht
             for (size_t k = 0; peek(k).kind != TokKind::Eof && !peek(k).is_p(P::LParen); ++k) {
-                if (peek(k).is_ident() && peek(k + 1).is_p(P::LParen)) member_templates_.insert(peek(k).text);
+                if (peek(k).is_ident() && peek(k + 1).is_p(P::LParen)) member_templates_.emplace(peek(k).text);
             }
             size_t before = out.size();
             member(cls, qual, access, out);
@@ -1255,9 +1262,9 @@ private:
         if (is_type_param(t)) return decl_follows(peek(1));
         if (is_class_template(t) && peek(1).is_p(P::Lt)) {
             size_t k = skip_angles(1);
-            std::string rel = t.text;  // `Liste<int>::Knoten k;`
-            while (k && peek(k).is_p(P::ColonColon) && peek(k + 1).is_ident() && classes_.count(rel + "::" + peek(k + 1).text)) {
-                rel += "::" + peek(k + 1).text;
+            std::string rel(t.text);  // `Liste<int>::Knoten k;`
+            while (k && peek(k).is_p(P::ColonColon) && peek(k + 1).is_ident() && classes_.count(rel + "::" + std::string(peek(k + 1).text))) {
+                rel += "::" + std::string(peek(k + 1).text);
                 k += 2;
             }
             return k && (decl_follows(peek(k)) || unknown_nested(k));
@@ -1789,7 +1796,7 @@ Program parse(std::vector<Token> raw) {
         }
         bool sizeof_pack = t.is_ident("sizeof") && i + 1 < raw.size() && raw[i + 1].is_p(P::Ellipsis);
         if (t.is_ident() && is_unsupported_keyword(t.text) && !sizeof_pack) {
-            reject("`" + t.text + "` wird von dieser C++-Teilmenge nicht unterstützt", t.span);
+            reject("`" + std::string(t.text) + "` wird von dieser C++-Teilmenge nicht unterstützt", t.span);
         } else if (t.is_p(P::Hash) || t.is_p(P::HashHash)) {
             reject("`#` ausserhalb einer Präprozessor-Direktive", t.span);
         } else if (t.kind == TokKind::Other) {

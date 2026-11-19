@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <set>
 #include <string>
 #include <string_view>
@@ -80,7 +81,7 @@ using HideSet = ref_count_ptr<const std::set<std::string>>;
 // Die Felder sind nach Grösse geordnet (erst die 8-Byte-Felder, dann die kleinen),
 // damit der Compiler keine Füllbytes einfügen muss: 112 statt 152 Byte pro Token.
 struct Token {
-    std::string text;      // Ident, Str (Bytes)
+    std::string_view text; // Ident, Str (Bytes), Other: View in den Quelltext oder einen StringStore
     std::string_view raw;  // Schreibweise: View in den Quelltext bzw. SourceManager::keep
     uint64_t ival = 0;     // Int, Char
     double fval = 0;       // Float
@@ -104,11 +105,27 @@ struct Token {
     std::string describe() const;
 };
 
+/// Bewahrt Texte auf, auf die Tokens zeigen, die nicht wörtlich im Quelltext
+/// stehen (z. B. Zeichenketten mit aufgelösten Escapes). Die Views bleiben gültig,
+/// solange der Store lebt; eine deque, damit beim Hinzufügen nichts umzieht.
+class StringStore {
+public:
+    std::string_view keep(std::string s) {
+        strings_.push_back(std::move(s));
+        return strings_.back();
+    }
+
+private:
+    std::deque<std::string> strings_;
+};
+
 /// Zerlegt den Quelltext; das letzte Token ist immer `Eof`.
 /// `file` wird in alle Positionen eingetragen.
 /// Zerlegt `src` in Tokens. Ohne `diag` bricht ein Fehler ab (`CompileError`);
 /// mit `diag` wird er dort gesammelt, und es geht hinter der Fehlerstelle weiter.
-/// Die Tokens zeigen mit `raw` in `src`: Der Text muss leben, solange sie benutzt werden.
-std::vector<Token> lex(std::string_view src, int file = 0, Diagnostics* diag = nullptr);
+/// Die Tokens zeigen mit `raw` und `text` in `src` bzw. in `store`: Beide müssen
+/// leben, solange die Tokens benutzt werden. Ohne `store` (z. B. in Tests) dient
+/// ein Store, der bis zum Programmende lebt.
+std::vector<Token> lex(std::string_view src, int file = 0, Diagnostics* diag = nullptr, StringStore* store = nullptr);
 
 }  // namespace cpp2c
