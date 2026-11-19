@@ -54,6 +54,10 @@ std::string op_word(const std::string& sym, bool unary) {
 // ----- Einstieg ------------------------------------------------------------------
 
 TProgram Sema::run(const ast::Program& program) {
+    // TIR-Knoten und die bei der Instanziierung erzeugten AST-Knoten kommen in
+    // diese Arena; das Ergebnis hält sie am Leben.
+    auto arena = std::make_shared<Arena>();
+    ArenaScope scope(*arena);
     add_builtins();
     for (const auto& item : program.items) {
         if (item.kind == ast::IK::Class && !item.is_template && !class_ids_.count(item.cls.name) &&
@@ -77,6 +81,7 @@ TProgram Sema::run(const ast::Program& program) {
     } catch (const Diagnostics::Fatal&) {
     }
     diag_.raise_if_any();
+    prog.arena = std::move(arena);
     return prog;
 }
 

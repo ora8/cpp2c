@@ -14,15 +14,18 @@
 #include <string>
 #include <vector>
 
+#include "arena.hpp"
 #include "ref_count_ptr.hpp"
 #include "types.hpp"
 
 namespace cpp2c {
 
 struct TExpr;
-using TExprP = ref_count_ptr<TExpr>;
+// TIR-Knoten liegen in der Arena von TProgram (arena.hpp). Mehrere Stellen
+// dürfen auf denselben Knoten zeigen; ein Referenzzähler ist nicht nötig.
+using TExprP = arena_ptr<TExpr>;
 struct VarInit;
-using VarInitP = ref_count_ptr<VarInit>;
+using VarInitP = arena_ptr<VarInit>;
 
 /// Wie ein Argument übergeben wird.
 enum class ArgK {
@@ -178,6 +181,7 @@ struct TFunction {
 };
 
 struct TProgram {
+    std::shared_ptr<Arena> arena;       // besitzt alle TExpr- und VarInit-Knoten; zuerst, damit zuletzt zerstört
     std::vector<ClassLayout> classes;   // indiziert mit ClassId
     std::vector<ClassId> class_order;   // Definitionsreihenfolge
     std::vector<TGlobal> globals;
@@ -187,7 +191,7 @@ struct TProgram {
 // ----- Bausteine -------------------------------------------------------------
 
 inline TExprP mk(TKind k, Type ty) {
-    auto e = make_ref_count_ptr<TExpr>();
+    auto e = make_arena_ptr<TExpr>();
     e->kind = k;
     e->ty = std::move(ty);
     return e;
@@ -207,7 +211,7 @@ inline TExprP mk_text(TKind k, std::string s, Type ty) {
 }
 
 inline VarInitP vi(VIK k) {
-    auto v = make_ref_count_ptr<VarInit>();
+    auto v = make_arena_ptr<VarInit>();
     v->kind = k;
     return v;
 }

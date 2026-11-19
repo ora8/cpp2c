@@ -394,7 +394,7 @@ FnId Sema::resolve(const std::vector<FnId>& cands, const TExprP* obj, const std:
     for (FnId f : cands)
         if (auto s = score(f, obj, args)) scored.push_back(Scored{f, *s});
     if (scored.empty() && obj && *obj && (*obj)->konst) {
-        auto mutable_obj = make_ref_count_ptr<TExpr>(**obj);
+        auto mutable_obj = make_arena_ptr<TExpr>(**obj);
         mutable_obj->konst = false;
         TExprP m = mutable_obj;
         if (std::any_of(cands.begin(), cands.end(), [&](FnId f) { return score(f, &m, args).has_value(); })) {

@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "arena.hpp"
 #include "error.hpp"
 #include "lexer.hpp"
 #include "ref_count_ptr.hpp"
@@ -105,7 +106,7 @@ const char* binop_symbol(BinOp op);
 bool is_comparison(BinOp op);
 
 struct Expr;
-using ExprP = std::unique_ptr<Expr>;
+using ExprP = arena_unique<Expr>;  // Knoten gehören der Arena (arena.hpp)
 
 enum class EK : uint8_t {
     Int,        // ival, suf
@@ -186,7 +187,7 @@ struct VarDecl {
 };
 
 struct Stmt;
-using StmtP = std::unique_ptr<Stmt>;
+using StmtP = arena_unique<Stmt>;
 
 struct Block {
     std::vector<StmtP> stmts;
@@ -330,6 +331,7 @@ struct Item {
 };
 
 struct Program {
+    std::shared_ptr<Arena> arena;  // besitzt die Expr- und Stmt-Knoten; muss zuerst stehen (wird zuletzt zerstört)
     std::vector<Item> items;
 };
 

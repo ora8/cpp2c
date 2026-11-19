@@ -204,7 +204,7 @@ struct Subst {
             else items.insert(items.begin(), expr(*init));
         }
         auto node = [&](EK k) {
-            auto x = std::make_unique<Expr>();
+            auto x = make_arena_unique<Expr>();
             x->kind = k;
             x->span = e.span;
             return x;
@@ -243,12 +243,12 @@ struct Subst {
     }
 
     static ExprP literal(int64_t v, Span span) {
-        auto lit = std::make_unique<Expr>();
+        auto lit = make_arena_unique<Expr>();
         lit->kind = EK::Int;
         lit->span = span;
         lit->ival = static_cast<uint64_t>(v < 0 ? -v : v);
         if (v >= 0) return lit;
-        auto neg = std::make_unique<Expr>();
+        auto neg = make_arena_unique<Expr>();
         neg->kind = EK::Unary;
         neg->uop = UnOp::Neg;
         neg->span = span;
@@ -259,7 +259,7 @@ struct Subst {
     ExprP expr(const Expr& e) const {
         if (e.kind == EK::Name && !e.has_targs) {
             if (auto r = renames.find(e.s1); r != renames.end()) {
-                auto x = std::make_unique<Expr>();
+                auto x = make_arena_unique<Expr>();
                 x->kind = EK::Name;
                 x->span = e.span;
                 x->s1 = r->second;
@@ -277,7 +277,7 @@ struct Subst {
             if (ExprP f = fold(e)) return f;
         }
         if (e.kind == EK::PackExpand && !packs_in(*e.a).empty()) fail("`...` ist an dieser Stelle nicht erlaubt", e.span);
-        auto r = std::make_unique<Expr>();
+        auto r = make_arena_unique<Expr>();
         r->kind = e.kind;
         r->span = e.span;
         r->ival = e.ival;
@@ -330,7 +330,7 @@ struct Subst {
     }
 
     StmtP stmt(const Stmt& s) const {
-        auto r = std::make_unique<Stmt>();
+        auto r = make_arena_unique<Stmt>();
         r->kind = s.kind;
         r->span = s.span;
         for (const auto& d : s.decls) r->decls.push_back(var(d));

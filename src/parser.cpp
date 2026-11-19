@@ -110,7 +110,7 @@ bool is_type_keyword(const Token& t) {
 }
 
 ExprP mk(EK kind, Span span) {
-    auto e = std::make_unique<Expr>();
+    auto e = make_arena_unique<Expr>();
     e->kind = kind;
     e->span = span;
     return e;
@@ -1272,7 +1272,7 @@ private:
         auto [ty, k] = declarator_type(base, k0);
         std::string name = ident();
         if (at(P::Colon)) error("bereichsbasierte for-Schleifen werden nicht unterstützt");
-        auto s = std::make_unique<Stmt>();
+        auto s = make_arena_unique<Stmt>();
         s->kind = SK::Decl;
         s->span = sp;
         s->decls = var_decls_rest(name, ty, k, base, k0, sp);
@@ -1280,7 +1280,7 @@ private:
     }
 
     StmtP stmt() {
-        auto s = std::make_unique<Stmt>();
+        auto s = make_arena_unique<Stmt>();
         s->span = span();
         if (at(P::LBrace)) {
             s->kind = SK::Block;
@@ -1325,7 +1325,7 @@ private:
                 if (is_decl_start()) {
                     s->s1 = decl_stmt();
                 } else {
-                    auto init = std::make_unique<Stmt>();
+                    auto init = make_arena_unique<Stmt>();
                     init->kind = SK::Expr;
                     init->span = span();
                     init->e = expr();
@@ -1800,8 +1800,12 @@ Program parse(std::vector<Token> raw) {
     raw.erase(raw.begin() + static_cast<std::ptrdiff_t>(out), raw.end());
     bad.raise_if_any();
     if (raw.empty() || raw.back().kind != TokKind::Eof) raw.emplace_back();
+    // Alle Expr- und Stmt-Knoten kommen in diese Arena; das Programm hält sie am Leben.
+    auto arena = std::make_shared<Arena>();
+    ArenaScope scope(*arena);
     Parser parser(std::move(raw));
     Program prog = parser.program();
+    prog.arena = std::move(arena);
     parser.diagnostics().raise_if_any();
     return prog;
 }
