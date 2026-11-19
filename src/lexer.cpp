@@ -1,6 +1,8 @@
 #include "lexer.hpp"
 
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <string_view>
 #include <utility>
@@ -57,6 +59,31 @@ constexpr PEntry PUNCT[] = {
     {"*", P::Star}, {"/", P::Slash}, {"%", P::Percent}, {"&", P::Amp}, {"|", P::Pipe},
     {"^", P::Caret}, {"=", P::Assign}, {"<", P::Lt}, {">", P::Gt}, {"#", P::Hash},
 };
+
+/// Index nach dem ersten Zeichen: Für jedes Zeichen die Positionen der
+/// Tabelleneinträge, die damit beginnen, in der Reihenfolge der Tabelle (bei
+/// PUNCT also weiterhin die längsten zuerst). Statt alle Einträge zu prüfen,
+/// prüft der Lexer nur die wenigen mit passendem Anfang.
+struct FirstCharIndex {
+    static constexpr size_t MAX = 8;  // höchstens so viele Einträge pro Anfangszeichen
+    std::array<std::array<uint8_t, MAX>, 256> at{};
+    std::array<uint8_t, 256> count{};
+};
+
+template <class Table, class Name>
+constexpr FirstCharIndex make_index(const Table& table, Name name) {
+    FirstCharIndex ix;
+    for (size_t i = 0; i < std::size(table); ++i) {
+        auto c = static_cast<unsigned char>(name(table[i])[0]);
+        if (ix.count[c] == FirstCharIndex::MAX) throw "FirstCharIndex::MAX zu klein";  // bricht die Übersetzung ab
+        ix.at[c][ix.count[c]++] = static_cast<uint8_t>(i);
+    }
+    return ix;
+}
+
+constexpr FirstCharIndex KEYWORD_INDEX = make_index(KEYWORDS, [](const KwEntry& e) { return e.name; });
+constexpr FirstCharIndex UNSUPPORTED_INDEX = make_index(UNSUPPORTED, [](std::string_view s) { return s; });
+constexpr FirstCharIndex PUNCT_INDEX = make_index(PUNCT, [](const PEntry& e) { return e.sym; });
 
 bool is_digit(char c) { return c >= '0' && c <= '9'; }
 bool is_alpha(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
@@ -224,7 +251,9 @@ private:
         std::string_view s(src_.data() + start, pos_ - start);
         Token t;
         t.kind = TokKind::Ident;
-        for (const auto& k : KEYWORDS) {
+        auto c0 = static_cast<unsigned char>(s[0]);  // ein Wort ist nie leer
+        for (size_t i = 0; i < KEYWORD_INDEX.count[c0]; ++i) {
+            const KwEntry& k = KEYWORDS[KEYWORD_INDEX.at[c0][i]];
             if (s == k.name) {
                 t.kind = TokKind::Kw;
                 t.kw = k.kw;
@@ -364,10 +393,9 @@ private:
 
     Token punct() {
         Span span = here();
-        const char c = peek();
-        for (const auto& [s, p] : PUNCT) {
-            // Erst das erste Zeichen: Daran scheitern fast alle Einträge.
-            if (s[0] != c) continue;
+        const auto c = static_cast<unsigned char>(peek());
+        for (size_t i = 0; i < PUNCT_INDEX.count[c]; ++i) {
+            const auto& [s, p] = PUNCT[PUNCT_INDEX.at[c][i]];
             // compare() kürzt am Dateiende ab, ein zu kurzer Rest passt also nicht.
             if (src_.compare(pos_, s.size(), s) == 0) {
                 for (size_t i = 0; i < s.size(); ++i) bump();
@@ -403,8 +431,10 @@ const char* p_symbol(P p) {
 }
 
 bool is_unsupported_keyword(std::string_view word) {
-    for (std::string_view u : UNSUPPORTED)
-        if (word == u) return true;
+    if (word.empty()) return false;
+    auto c0 = static_cast<unsigned char>(word[0]);
+    for (size_t i = 0; i < UNSUPPORTED_INDEX.count[c0]; ++i)
+        if (word == UNSUPPORTED[UNSUPPORTED_INDEX.at[c0][i]]) return true;
     return false;
 }
 
