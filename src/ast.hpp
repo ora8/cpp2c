@@ -21,23 +21,25 @@ struct TemplateArg;
 struct Expr;
 
 /// Typ in Quelltextform.
+// Felder nach Grösse geordnet, die kleinen am Ende: so entstehen kaum Füllbytes.
 struct AType {
-    enum Kind {
+    enum Kind : uint8_t {
         Void, PrimT, Class, Auto, Ostream, Ptr, Ref, Array,
         TParam,      // Template-Typparameter `T` (name)
         TemplateId,  // `Name<args>` (name, targs)
         Resolved,    // bei der Instanziierung eingesetzter Typ (resolved)
         Nested,      // verschachtelte Klasse eines Klassentemplates: `inner::name`, z. B. `Liste<T>::Knoten`
-    } kind = Void;
-    Prim prim = Prim::Int;                // PrimT
+    };
     std::string name;                     // Class, TParam, TemplateId
-    ref_count_ptr<const AType> inner;   // Ptr, Ref, Array
-    bool konst = false;                   // Ptr/Ref: Ziel ist `const`
-    std::optional<uint64_t> len;          // Array (fehlt bei `int a[] = {...}`)
     std::string len_param;                // Array mit Länge aus Template-Parameter `T a[N]`
-    ref_count_ptr<const Expr> len_expr; // Array mit konstantem Ausdruck als Länge `T a[N + 1]`
     std::vector<TemplateArg> targs;       // TemplateId
-    ref_count_ptr<const Type> resolved; // Resolved
+    std::optional<uint64_t> len;          // Array (fehlt bei `int a[] = {...}`)
+    ref_count_ptr<const AType> inner;     // Ptr, Ref, Array
+    ref_count_ptr<const Expr> len_expr;   // Array mit konstantem Ausdruck als Länge `T a[N + 1]`
+    ref_count_ptr<const Type> resolved;   // Resolved
+    Kind kind = Void;
+    Prim prim = Prim::Int;                // PrimT
+    bool konst = false;                   // Ptr/Ref: Ziel ist `const`
 
     // Definitionen weiter unten – `TemplateArg` muss dafür vollständig sein.
     AType();
@@ -93,9 +95,9 @@ struct TemplateParam {
 
 enum class Access { Public, Protected, Private };
 
-enum class UnOp { Neg, Plus, Not, BitNot, Deref, Addr, PreInc, PreDec, PostInc, PostDec };
+enum class UnOp : uint8_t { Neg, Plus, Not, BitNot, Deref, Addr, PreInc, PreDec, PostInc, PostDec };
 
-enum class BinOp {
+enum class BinOp : uint8_t {
     Mul, Div, Rem, Add, Sub, Shl, Shr, Lt, Le, Gt, Ge, Eq, Ne, BitAnd, BitXor, BitOr, And, Or,
 };
 
@@ -105,7 +107,7 @@ bool is_comparison(BinOp op);
 struct Expr;
 using ExprP = std::unique_ptr<Expr>;
 
-enum class EK {
+enum class EK : uint8_t {
     Int,        // ival, suf
     Float,      // fval, flag = f-Suffix
     Char,       // ival
@@ -133,22 +135,35 @@ enum class EK {
     Comma,      // a, b (nur aus Fold-Ausdrücken)
 };
 
+// Felder nach Grösse geordnet, die kleinen am Ende: so entstehen kaum Füllbytes.
 struct Expr {
-    EK kind = EK::Null;
-    Span span;
-    uint64_t ival = 0;
-    IntSuffix suf;
-    double fval = 0;
-    bool flag = false;
+    /// Typ in Quelltextform (Construct, Cast, New, Template-ID bei Scoped). Ausgelagert,
+    /// weil ein AType 136 Byte gross ist und die meisten Ausdrücke keinen haben.
+    std::unique_ptr<AType> type_;
     std::string s1, s2;
-    AType type;
+    std::vector<ExprP> args;
+    std::vector<TemplateArg> targs;
+    ExprP a, b, c;
+    uint64_t ival = 0;
+    double fval = 0;
+    Span span;
+    EK kind = EK::Null;
     UnOp uop = UnOp::Neg;
     BinOp bop = BinOp::Add;
+    IntSuffix suf;
+    bool flag = false;
     bool has_bop = false;
-    ExprP a, b, c;
-    std::vector<ExprP> args;
     bool has_targs = false;
-    std::vector<TemplateArg> targs;
+
+    /// Der Typ, oder ein leerer AType (`Void`), wenn keiner gesetzt ist.
+    const AType& type() const {
+        static const AType none;
+        return type_ ? *type_ : none;
+    }
+    AType& set_type(AType t) {
+        type_ = std::make_unique<AType>(std::move(t));
+        return *type_;
+    }
 };
 
 /// Macht aus einem eigenen Ausdruck einen geteilten (für Template-Argumente

@@ -686,7 +686,7 @@ TExprP Sema::expr(const ast::Expr& e) {
             return v;
         }
         case EK::Construct: {
-            Type ty = resolve_type(e.type, span);
+            Type ty = resolve_type(e.type(), span);
             if (ty.is_class()) {
                 require_complete(ty, span);
                 require_concrete(ty.cls, span);
@@ -767,7 +767,7 @@ TExprP Sema::expr(const ast::Expr& e) {
             return c;
         }
         case EK::Cast: {
-            Type ty = resolve_type(e.type, span);
+            Type ty = resolve_type(e.type(), span);
             TExprP v = expr(*e.a);
             const Type& vt = v->ty;
             bool ok = ty.is_void() || (ty.is_arith() && vt.is_arith()) ||
@@ -779,7 +779,7 @@ TExprP Sema::expr(const ast::Expr& e) {
             return c;
         }
         case EK::New: {
-            Type ty = resolve_type(e.type, span);
+            Type ty = resolve_type(e.type(), span);
             VarInitP init;
             if (ty.is_class()) {
                 require_complete(ty, span);

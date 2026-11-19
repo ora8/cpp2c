@@ -21,19 +21,19 @@ namespace cpp2c {
 /// Suffix eines Ganzzahl-Literals.
 struct IntSuffix {
     bool is_unsigned = false;
-    int longs = 0;             // 0 = keins, 1 = `l`, 2 = `ll`
+    uint8_t longs = 0;         // 0 = keins, 1 = `l`, 2 = `ll`
     bool non_decimal = false;  // hexadezimal, oktal oder binär geschrieben
     bool operator==(const IntSuffix&) const = default;
 };
 
-enum class Kw {
+enum class Kw : uint8_t {  // ein Byte genügt: hält Token und Expr klein
     Class, Struct, Public, Private, Protected, Virtual, Override, Const, Static, Inline,
     Explicit, Friend, Void, Bool, Char, Short, Int, Long, Unsigned, Signed, Float, Double,
     Auto, If, Else, While, Do, For, Break, Continue, Return, New, Delete, Nullptr, This,
     True, False, Operator, Using, Namespace, StaticCast, Default, Template, Typename,
 };
 
-enum class P {
+enum class P : uint8_t {
     LParen, RParen, LBrace, RBrace, LBracket, RBracket, Semi, Comma, Colon, ColonColon,
     Dot, Arrow, Question, Tilde, Bang, Plus, Minus, Star, Slash, Percent, Amp, Pipe,
     Caret, Shl, Shr, AndAnd, OrOr, Assign, EqEq, Ne, Lt, Le, Gt, Ge, PlusPlus,
@@ -50,26 +50,28 @@ bool is_unsupported_keyword(std::string_view word);
 
 /// `Other`: einzelnes Zeichen, das in C++ kein Token bilden kann (z. B. `@` oder
 /// ein Umlaut). Erst der Parser meldet es – in `#if 0`-Blöcken stört es nicht.
-enum class TokKind { Int, Float, Char, Str, Ident, Kw, P, Other, Eof };
+enum class TokKind : uint8_t { Int, Float, Char, Str, Ident, Kw, P, Other, Eof };
 
 /// Namen der Makros, die beim Erzeugen eines Tokens schon expandiert wurden
 /// (verhindert endlose Rekursion).
 using HideSet = ref_count_ptr<const std::set<std::string>>;
 
+// Die Felder sind nach Grösse geordnet (erst die 8-Byte-Felder, dann die kleinen),
+// damit der Compiler keine Füllbytes einfügen muss: 112 statt 152 Byte pro Token.
 struct Token {
-    TokKind kind = TokKind::Eof;
-    uint64_t ival = 0;     // Int, Char
-    IntSuffix suf;         // Int
-    double fval = 0;       // Float
-    bool fsuf = false;     // Float mit `f`-Suffix
     std::string text;      // Ident, Str (Bytes)
+    std::string raw;       // Schreibweise im Quelltext
+    uint64_t ival = 0;     // Int, Char
+    double fval = 0;       // Float
+    HideSet hide;          // Präprozessor
+    Span span;
+    TokKind kind = TokKind::Eof;
     Kw kw{};
     P p{};
-    Span span;
-    std::string raw;       // Schreibweise im Quelltext
+    IntSuffix suf;         // Int
+    bool fsuf = false;     // Float mit `f`-Suffix
     bool bol = false;      // erstes Token einer Zeile
     bool space = false;    // Leerraum davor
-    HideSet hide;          // Präprozessor
 
     bool is_p(P x) const { return kind == TokKind::P && p == x; }
     bool is_kw(Kw k) const { return kind == TokKind::Kw && kw == k; }

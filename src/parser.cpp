@@ -438,7 +438,8 @@ private:
     }
     Span span() const { return peek().span; }
     /// Liefert das aktuelle Token und rückt weiter. Eine Referenz statt einer
-    /// Kopie: `toks_` ändert sich während des Parsens nicht.
+    /// Kopie: `toks_` wird während des Parsens nie vergrössert (nur close_angle
+    /// ändert ein Token an Ort und Stelle), die Referenz bleibt also gültig.
     const Token& bump() {
         const Token& t = toks_[pos_];
         if (pos_ + 1 < toks_.size()) ++pos_;
@@ -1528,7 +1529,7 @@ private:
                 cur = false;
             }
             if (at(P::LBracket)) error("`new T[n]` wird nicht unterstützt");
-            e->type = t;
+            e->set_type(t);
             if (eat(P::LParen)) {
                 e->flag = true;
                 e->args = call_args();
@@ -1547,7 +1548,7 @@ private:
         if (is_cast_start()) {
             bump();
             ExprP e = mk(EK::Cast, sp);
-            e->type = cast_type();
+            e->set_type(cast_type());
             expect(P::RParen);
             e->a = unary();
             return e;
@@ -1655,7 +1656,7 @@ private:
         if (eat_kw(Kw::StaticCast)) {
             ExprP e = mk(EK::Cast, sp);
             expect(P::Lt);
-            e->type = cast_type();
+            e->set_type(cast_type());
             expect(P::Gt);
             expect(P::LParen);
             e->a = expr();
@@ -1665,7 +1666,7 @@ private:
         if (is_type_keyword(peek())) {
             // funktionale Umwandlung `int(x)` bzw. `double{x}`
             ExprP e = mk(EK::Construct, sp);
-            e->type = builtin_type();
+            e->set_type(builtin_type());
             e->flag = at(P::LBrace);
             if (e->flag) {
                 e->args = brace_list();
@@ -1678,8 +1679,7 @@ private:
         if (is_type_param(peek())) {
             // `T(x)` bzw. `T{}`
             ExprP e = mk(EK::Construct, sp);
-            e->type = AType::simple(AType::TParam);
-            e->type.name = bump().text;
+            e->set_type(AType::simple(AType::TParam)).name = bump().text;
             e->flag = at(P::LBrace);
             if (e->flag) {
                 e->args = brace_list();
@@ -1696,7 +1696,7 @@ private:
             if (eat(P::ColonColon)) {
                 ExprP e = mk(EK::Scoped, sp);
                 e->s1 = t.name;
-                e->type = t;
+                e->set_type(t);
                 e->s2 = fn_name().display();
                 if (member_templates_.count(e->s2) && targs_follow()) {
                     e->has_targs = true;
@@ -1705,7 +1705,7 @@ private:
                 return e;
             }
             ExprP e = mk(EK::Construct, sp);
-            e->type = t;
+            e->set_type(t);
             if (at(P::LBrace)) {
                 e->flag = true;
                 e->args = brace_list();
@@ -1739,8 +1739,7 @@ private:
                 return e;
             }
             ExprP e = mk(EK::Construct, sp);
-            e->type = AType::simple(AType::Class);
-            e->type.name = n;
+            e->set_type(AType::simple(AType::Class)).name = n;
             if (at(P::LBrace)) {
                 e->flag = true;
                 e->args = brace_list();

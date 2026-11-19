@@ -69,7 +69,7 @@ struct Subst {
     static void names_in(const Expr& e, std::set<std::string>& out) {
         if (e.kind == EK::SizeofPack) return;  // `sizeof...(Ts)` expandiert nichts
         if (e.kind == EK::Name) out.insert(e.s1);
-        names_in(e.type, out);
+        names_in(e.type(), out);
         for (const auto& a : e.targs) names_in(a, out);
         if (e.a) names_in(*e.a, out);
         if (e.b) names_in(*e.b, out);
@@ -218,7 +218,7 @@ struct Subst {
             }
             if (e.flag) {
                 auto x = node(EK::Cast);
-                x->type = AType::simple(AType::Void);
+                x->set_type(AType::simple(AType::Void));
                 x->a = literal(0, e.span);
                 return x;
             }
@@ -286,13 +286,13 @@ struct Subst {
         r->flag = e.flag;
         r->s1 = e.s1;
         r->s2 = e.s2;
-        r->type = type(e.type);
+        if (e.type_) r->set_type(type(*e.type_));
         r->uop = e.uop;
         r->bop = e.bop;
         r->has_bop = e.has_bop;
         r->has_targs = e.has_targs;
         r->targs = targs(e.targs);
-        if (e.kind == EK::Scoped && e.type.kind != AType::TemplateId) r->s1 = rename(e.s1);
+        if (e.kind == EK::Scoped && e.type().kind != AType::TemplateId) r->s1 = rename(e.s1);
         if (e.a) r->a = expr(*e.a);
         if (e.b) r->b = expr(*e.b);
         if (e.c) r->c = expr(*e.c);
@@ -527,7 +527,7 @@ int64_t Sema::const_value(const Expr& e) {
         }
         case EK::Cast:
         case EK::Construct:
-            if (e.type.kind == AType::PrimT && is_integer(e.type.prim)) {
+            if (e.type().kind == AType::PrimT && is_integer(e.type().prim)) {
                 if (e.kind == EK::Cast) return const_value(*e.a);
                 if (e.args.size() == 1) return const_value(*e.args[0]);
                 if (e.args.empty()) return 0;
@@ -1533,7 +1533,7 @@ void Sema::check_class_complete(ClassId id) const {
 }
 
 ClassId Sema::scoped_class(const Expr& e) {
-    if (e.type.kind == AType::TemplateId) return resolve_type(e.type, e.span).cls;
+    if (e.type().kind == AType::TemplateId) return resolve_type(e.type(), e.span).cls;
     return class_ids_.at(e.s1);
 }
 

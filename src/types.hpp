@@ -14,7 +14,7 @@ namespace cpp2c {
 using ClassId = std::size_t;
 
 /// Eingebaute arithmetische Typen (Datenmodell LP64 wie unter Linux x86-64).
-enum class Prim {
+enum class Prim : uint8_t {
     Bool, Char, SChar, UChar, Short, UShort, Int, UInt, Long, ULong, LLong, ULLong, Float, Double,
 };
 
