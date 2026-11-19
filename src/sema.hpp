@@ -20,6 +20,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ast.hpp"
@@ -281,6 +282,9 @@ private:
 
     // ----- sema_template.cpp: Templates --------------------------------------
     int const_depth_ = 0;
+    /// Schon berechnete statische Konstanten `K::wert`, Schlüssel (Besitzer, Feldname).
+    /// Ohne den Cache wird `Fib<N - 1>::wert + Fib<N - 2>::wert` exponentiell oft ausgewertet.
+    std::map<std::pair<ClassId, std::string>, int64_t> static_values_;
     int64_t const_value(const ast::Expr& e);
     void declare_template_item(const ast::Item& item);
     void declare_function_spec(const ast::Item& item);

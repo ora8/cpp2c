@@ -505,12 +505,16 @@ int64_t Sema::const_value(const Expr& e) {
             if (!find_static(cid, e.s2, owner, st)) {
                 fail("`" + classes_[cid].name + "::" + e.s2 + "` ist kein statisches Feld", e.span);
             }
+            auto key = std::make_pair(owner, e.s2);
+            if (auto c = static_values_.find(key); c != static_values_.end()) return c->second;
             const ast::Init* in = st.init;
             if (!st.konst || !st.ty.is_integer() || !in || in->kind == ast::Init::None) {
                 fail("`" + classes_[cid].name + "::" + e.s2 + "` ist keine Konstante zur Übersetzungszeit", e.span);
             }
             const Expr& x = in->kind == ast::Init::Assign ? *in->expr : *in->list.at(0);
-            return const_value(x);
+            int64_t v = const_value(x);
+            static_values_.emplace(std::move(key), v);  // erst nach Erfolg: Fehler werden nicht gemerkt
+            return v;
         }
         case EK::Name: {
             auto g = globals_.find(e.s1);
