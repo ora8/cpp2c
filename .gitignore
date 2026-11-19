@@ -1,5 +1,6 @@
 /build*/
 # von cpp2c erzeugter C-Code
 /beispiele/*.c
+/build-debug
 # Benchmark-Binary aus experimente/ref_count_ptr
 /experimente/ref_count_ptr/bench

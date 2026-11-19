@@ -136,7 +136,7 @@ enum class EK : uint8_t {
     Comma,      // a, b (nur aus Fold-Ausdrücken)
 };
 
-// Felder nach Grösse geordnet, die kleinen am Ende: so entstehen kaum Füllbytes.
+/// Felder nach Grösse geordnet, die kleinen am Ende: so entstehen kaum Füllbytes.
 struct Expr {
     /// Typ in Quelltextform (Construct, Cast, New, Template-ID bei Scoped). Ausgelagert,
     /// weil ein AType 136 Byte gross ist und die meisten Ausdrücke keinen haben.

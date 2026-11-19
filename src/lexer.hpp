@@ -8,7 +8,6 @@
 
 #include <cstdint>
 #include <deque>
-#include <memory>
 #include <set>
 #include <string>
 #include <string_view>
@@ -51,12 +50,34 @@ bool is_unsupported_keyword(std::string_view word);
 
 /// `Other`: einzelnes Zeichen, das in C++ kein Token bilden kann (z. B. `@` oder
 /// ein Umlaut). Erst der Parser meldet es – in `#if 0`-Blöcken stört es nicht.
+// Art	Bedeutung	Beispiele	belegte Felder
+// Int	Ganzzahl-Literal	42, 0x1F, 10u, 5LL	ival (Wert), suf (Suffix wie u/L)
+// Float	Gleitkomma-Literal	3.14, 1e-3, 2.5f	fval, fsuf (f-Suffix)
+// Char	Zeichenliteral	'a', '\n'	ival (Zeichencode)
+// Str	Zeichenkette	"Hallo\n"	text (Bytes mit aufgelösten Escapes)
+// Ident	Bezeichner	Konto, saldo_, main, cout	text
+// Kw	Schlüsselwort	class, if, return, int, const	kw (Aufzählung Kw::Class usw.)
+// P	Satzzeichen oder Operator (punctuator)	;, {, ::, ->, <<=, ..., #	p (Aufzählung P::Semi usw.)
+// Other	Zeichen, das kein C++-Token bilden kann	@, $, ä ausserhalb von Strings	text
+// Eof	Dateiende	–	–
 enum class TokKind : uint8_t { Int, Float, Char, Str, Ident, Kw, P, Other, Eof };
 
 /// Namen der Makros, die beim Erzeugen eines Tokens schon expandiert wurden
 /// (verhindert endlose Rekursion).
 using HideSet = ref_count_ptr<const std::set<std::string>>;
 
+// Feld	gilt für	Inhalt
+// ival	Int, Char	Zahlenwert bzw. Zeichencode. Er ist uint64_t, damit auch 18446744073709551615ull passt.
+// suf	Int	Suffix als IntSuffix: is_unsigned (u), longs (0, 1 = l, 2 = ll), non_decimal
+// fval, fsuf	Float	Wert als double, und ob ein f-Suffix da war (2.5f → float)
+// text	Ident, Str, Other	Name des Bezeichners bzw. Bytes der Zeichenkette mit aufgelösten Escapes ("a\n" → a + Zeilenumbruch)
+// kw	Kw	welches Schlüsselwort, z. B. Kw::Class
+// p	P	welches Satzzeichen, z. B. P::Semi oder P::ColonColon
+// Feld	Zweck
+// span	Datei, Zeile und Spalte. Jede Fehlermeldung (--> datei.cpp:13:31) stammt von hier.
+// raw	Originale Schreibweise, z. B. 0x1F bei ival = 31 oder "a\n" mit Backslash. Sie wird gebraucht für cpp2c -E, für ## (verklebt die Schreibweisen und lext sie neu), für #arg (macht ein Argument zur Zeichenkette) und für die Prüfung, ob ein Makro „anders definiert“ ist.
+// bol	beginning of line: erstes Token einer Zeile. Damit erkennt der Präprozessor Direktiven (# nur am Zeilenanfang), und eine Direktive endet beim nächsten Token mit bol. Die Fehlererholung im Parser setzt nach einem vergessenen ; dort wieder auf.
+// space	Vor dem Token stand Leerraum. Wichtig für #define F(x) (Funktionsmakro) gegenüber #define F (x) (Objektmakro, dessen Wert (x) ist) und für eine lesbare Ausgabe von -E.
 // Die Felder sind nach Grösse geordnet (erst die 8-Byte-Felder, dann die kleinen),
 // damit der Compiler keine Füllbytes einfügen muss: 112 statt 152 Byte pro Token.
 struct Token {
