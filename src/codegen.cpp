@@ -217,8 +217,14 @@ private:
         }
 
         out_ += "\n/* ---- Funktionen ---- */\n";
-        for (const auto& f : p_.functions)
-            if (!f.is_main) line(header(f) + ";");
+        // Jeder Funktionskopf wird zweimal gebraucht (Prototyp und Definition),
+        // aber nur einmal zusammengesetzt.
+        std::vector<std::string> headers;
+        headers.reserve(p_.functions.size());
+        for (const auto& f : p_.functions) {
+            headers.push_back(header(f));
+            if (!f.is_main) line(headers.back() + ";");
+        }
 
         bool any_poly = false;
         for (ClassId id : p_.class_order) any_poly = any_poly || p_.classes[id].vtable.has_value();
@@ -240,9 +246,9 @@ private:
             }
         }
 
-        for (const auto& f : p_.functions) {
+        for (size_t i = 0; i < p_.functions.size(); ++i) {
             out_ += '\n';
-            function(f);
+            function(p_.functions[i], headers[i]);
         }
     }
 
@@ -254,12 +260,12 @@ private:
         return f.is_main ? sig : "static CPP_UNUSED " + sig;
     }
 
-    void function(const TFunction& f) {
+    void function(const TFunction& f, const std::string& head) {
         counter_ = 0;
         ret_ = f.ret;
         has_epilogue_ = !f.epilogue.empty();
         epilogue_used_ = false;
-        line(header(f) + " {");
+        line(head + " {");
         ++indent_;
         if (f.downcast_this) {
             const std::string& n = class_name(*f.downcast_this);
