@@ -1,6 +1,7 @@
 #include "preprocessor.hpp"
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -90,34 +91,51 @@ std::string read_file(const fs::path& p, bool& ok) {
     return s.str();
 }
 
-/// Eingabe des Präprozessors als Stapel: Das nächste Token liegt *hinten* im
-/// Vektor. Makroexpansionen und `#include` legen ihre Tokens vorne in die
-/// Eingabe – hier ist das ein Anhängen in umgekehrter Reihenfolge, ohne die
-/// Blockverwaltung einer deque.
+/// Eingabe des Präprozessors als Stapel von Segmenten. Ein Segment ist eine
+/// Token-Folge mit Leseposition: eine Datei, das Ergebnis einer Makroexpansion …
+/// Vorne einfügen (`#include`, Expansion) legt ein neues Segment oben auf – die
+/// Tokens werden dabei weder umgedreht noch umkopiert.
+/// Invariante: Kein Segment im Stapel ist ausgeschöpft.
 class TokenStack {
 public:
-    bool empty() const { return v_.empty(); }
-    size_t size() const { return v_.size(); }
-    const Token& front() const { return v_.back(); }
+    bool empty() const { return segs_.empty(); }
+    size_t size() const {
+        size_t n = 0;
+        for (const auto& s : segs_) n += s.toks.size() - s.pos;
+        return n;
+    }
+    const Token& front() const { return segs_.back().toks[segs_.back().pos]; }
     Token pop_front() {
-        Token t = std::move(v_.back());
-        v_.pop_back();
+        Segment& s = segs_.back();
+        Token t = std::move(s.toks[s.pos++]);
+        if (s.pos == s.toks.size()) segs_.pop_back();
         return t;
     }
-    void push_front(Token t) { v_.push_back(std::move(t)); }
-    /// Legt `toks` vor die bisherige Eingabe (toks[0] kommt als Nächstes).
-    void prepend(std::vector<Token>&& toks) {
-        if (v_.empty()) {
-            std::reverse(toks.begin(), toks.end());
-            v_ = std::move(toks);  // ganze Datei: kein Umkopieren
+    void push_front(Token t) {
+        // Meist wurde gerade ein Token aus dem obersten Segment genommen: dessen Platz nutzen.
+        if (!segs_.empty() && segs_.back().pos > 0) {
+            Segment& s = segs_.back();
+            s.toks[--s.pos] = std::move(t);
             return;
         }
-        v_.insert(v_.end(), std::make_move_iterator(toks.rbegin()), std::make_move_iterator(toks.rend()));
+        std::vector<Token> one;
+        one.push_back(std::move(t));
+        segs_.push_back(Segment{std::move(one), 0});
     }
-    void prepend(const std::vector<Token>& toks) { v_.insert(v_.end(), toks.rbegin(), toks.rend()); }
+    /// Legt `toks` vor die bisherige Eingabe (toks[0] kommt als Nächstes).
+    void prepend(std::vector<Token>&& toks) {
+        if (!toks.empty()) segs_.push_back(Segment{std::move(toks), 0});
+    }
+    void prepend(const std::vector<Token>& toks) {
+        if (!toks.empty()) segs_.push_back(Segment{toks, 0});
+    }
 
 private:
-    std::vector<Token> v_;  // umgekehrte Reihenfolge
+    struct Segment {
+        std::vector<Token> toks;
+        size_t pos = 0;
+    };
+    std::vector<Segment> segs_;  // oberstes Segment hinten
 };
 
 class Preprocessor {
@@ -185,7 +203,19 @@ private:
         toks.pop_back();  // Eof
         for (auto& t : toks) t.bol = false;
         m.body = std::move(toks);
-        macros_[name] = std::move(m);
+        set_macro(name, std::move(m));
+    }
+
+    /// Wie viele Makronamen mit einem Zeichen beginnen: Vorfilter für expand, das
+    /// für jeden Bezeichner läuft. Meist gibt es nur die eingebauten Makros.
+    std::array<uint32_t, 256> macro_first_{};
+    void set_macro(const std::string& name, Macro m) {
+        auto [it, added] = macros_.insert_or_assign(name, std::move(m));
+        (void)it;
+        if (added) ++macro_first_[static_cast<unsigned char>(name[0])];
+    }
+    void erase_macro(const std::string& name) {
+        if (macros_.erase(name)) --macro_first_[static_cast<unsigned char>(name[0])];
     }
 
     bool active() const { return conds_.empty() || conds_.back().active; }
@@ -294,7 +324,7 @@ private:
         if (name == "define") return define(rest, span);
         if (name == "undef") {
             if (rest.empty() || !rest[0].is_word()) fail("Makroname erwartet", span);
-            macros_.erase(std::string(rest[0].text));
+            erase_macro(std::string(rest[0].text));
             return;
         }
         if (name == "error") {
@@ -424,7 +454,7 @@ private:
         if (it != macros_.end() && !same_macro(it->second, m)) {
             fail("Makro `" + name + "` ist schon anders definiert (vorher `#undef " + name + "`)", toks[0].span);
         }
-        macros_[name] = std::move(m);
+        set_macro(name, std::move(m));
     }
 
     // ----- Makroexpansion --------------------------------------------------
@@ -459,6 +489,7 @@ private:
             in_.push_front(std::move(r));
             return true;
         }
+        if (macro_first_[static_cast<unsigned char>(name[0])] == 0) return false;  // kein Makro beginnt so
         auto it = macros_.find(name);
         if (it == macros_.end()) return false;
         const Macro& m = it->second;
