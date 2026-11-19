@@ -1,3 +1,4 @@
 /build*/
 # von cpp2c erzeugter C-Code
 /beispiele/*.c
+/build-debug
