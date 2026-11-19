@@ -20,6 +20,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -257,6 +258,10 @@ private:
     std::map<std::string, ClassTemplate> class_templates_;
     std::map<std::string, std::vector<FuncTemplate>> fn_templates_;
     std::deque<std::unique_ptr<ast::Item>> owned_;  // instanziierte Syntaxbäume
+    /// Methodenrümpfe von Klasseninstanzen, die noch nicht kopiert sind: Platzhalter-Block
+    /// → Kopiervorgang. check_function füllt einen Rumpf erst, wenn er gebraucht wird.
+    std::unordered_map<const ast::Block*, std::function<void()>> pending_bodies_;
+    void fill_body(const ast::Block* b);
     bool declarations_done_ = false;
 
     // ----- Fehlererholung -----

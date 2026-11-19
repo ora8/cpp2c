@@ -1,14 +1,26 @@
 #!/usr/bin/env python3
 """Erzeugt eine große Quelldatei für Laufzeitmessungen von cpp2c.
 
-Aufruf: python3 erzeuge.py N > gross.cpp
+Aufruf: python3 erzeuge.py N [M] > gross.cpp
 N Blöcke mit je einer Klasse, einem Klassentemplate, einer Vererbung und
-einigen Funktionen; main ruft alles auf.
+einigen Funktionen; main ruft alles auf. Mit M bekommt jedes Klassentemplate
+zusätzlich M Methoden, die nie aufgerufen werden (wie in Bibliotheks-Templates).
 """
 import sys
 
 n = int(sys.argv[1]) if len(sys.argv) > 1 else 1000
+ungenutzt = int(sys.argv[2]) if len(sys.argv) > 2 else 0
 out = ["// Erzeugt von experimente/grosse_eingabe/erzeuge.py", "#include <iostream>", "using namespace std;", ""]
+def ungenutzte_methoden():
+    return "".join(f"""
+    T maximum{k}() const {{
+        T m = daten[0];
+        for (int j = 1; j < anzahl; ++j) {{
+            if (daten[j] > m) m = daten[j];
+        }}
+        return m + {k};
+    }}""" for k in range(ungenutzt))
+
 for i in range(n):
     out.append(f"""
 class Konto{i} {{
@@ -38,7 +50,7 @@ struct Puffer{i} {{
         T s = 0;
         for (int k = 0; k < anzahl; ++k) s += daten[k];
         return s;
-    }}
+    }}{ungenutzte_methoden()}
 }};
 
 class Form{i} {{

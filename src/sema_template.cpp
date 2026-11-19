@@ -14,6 +14,8 @@
 //    argumenten abgeleitet (Deduktion, ohne Konvertierungen).
 
 #include <algorithm>
+#include <functional>
+#include <memory>
 
 #include "sema.hpp"
 
@@ -31,6 +33,9 @@ struct Subst {
     mutable std::map<std::string, std::vector<std::string>> fn_packs;
     /// in einem Expansionsschritt: `args` → `args__1`
     std::map<std::string, std::string> renames;
+    /// Bei Klasseninstanzen gesetzt: Methodenrümpfe nicht sofort kopieren, sondern
+    /// vormerken (Platzhalter, Vorlage). Unbenutzte Methoden kosten dann nichts.
+    std::function<void(Block* dst, const Block* src)> defer;
 
     /// Eingespeisten Klassennamen ersetzen, auch als Präfix: `Liste::Knoten` → `Liste_i::Knoten`.
     std::string rename(const std::string& n) const {
@@ -376,13 +381,22 @@ struct Subst {
         return out;
     }
 
-    FuncDecl func(const FuncDecl& f) const {
+    /// `may_defer`: Rumpf darf aufgeschoben werden (nicht bei Member-Templates, deren
+    /// Instanziierung den Rumpf später aus der Klasseninstanz kopiert).
+    FuncDecl func(const FuncDecl& f, bool may_defer = false) const {
         FuncDecl r;
         r.name = f.name;
         auto saved = fn_packs;
         r.params = params(f.params);
         r.ret = type(f.ret);
-        r.body = block(f.body);
+        // Aufschieben nur, wenn die Ersetzung nicht von Parameter-Packs dieser Funktion abhängt.
+        if (may_defer && defer && f.body && fn_packs == saved && renames.empty()) {
+            r.body = std::make_unique<Block>();
+            r.body->span = f.body->span;
+            defer(r.body.get(), f.body.get());
+        } else {
+            r.body = block(f.body);
+        }
         fn_packs = saved;
         r.is_const = f.is_const;
         r.is_virtual = f.is_virtual;
@@ -437,7 +451,7 @@ struct Subst {
             n.access = m.access;
             n.decl = var(m.decl);
             n.is_static = m.is_static;
-            n.func = func(m.func);
+            n.func = func(m.func, m.tparams.empty());
             n.ctor = ctor(m.ctor);
             n.dtor = dtor(m.dtor);
             n.name = m.name;
@@ -736,6 +750,11 @@ ClassId Sema::instantiate_class(const std::string& name, const std::vector<Templ
     s.inj_to = c_name;
     auto item = std::make_unique<Item>();
     item->kind = IK::Class;
+    // Methodenrümpfe erst kopieren, wenn check_function sie braucht (siehe fill_body).
+    auto snapshot = std::make_shared<const Subst>(s);
+    s.defer = [this, snapshot](Block* dst, const Block* src) {
+        pending_bodies_[dst] = [snapshot, dst, src] { *dst = snapshot->block(*src); };
+    };
     try {
         item->cls = s.cls(*chosen);
     } catch (const CompileError& e) {
@@ -783,6 +802,14 @@ ClassId Sema::instantiate_class(const std::string& name, const std::vector<Templ
         }
     }
     return id;
+}
+
+void Sema::fill_body(const ast::Block* b) {
+    auto it = pending_bodies_.find(b);
+    if (it == pending_bodies_.end()) return;
+    auto fill = std::move(it->second);
+    pending_bodies_.erase(it);  // vor dem Kopieren: ein Fehler darin soll nicht wiederholt werden
+    fill();
 }
 
 void Sema::apply_template_member(const Item& item, ClassId inst) {

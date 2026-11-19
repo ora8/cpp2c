@@ -384,6 +384,7 @@ TFunction Sema::check_function(FnId fid) {
         return tf;
     }
     const Body& b = *f.body;
+    fill_body(b.block);  // aufgeschobener Rumpf einer Template-Instanz
     if (f.kind == FnKind::Ctor) {
         static const std::vector<ast::MemInit> none;
         tf.body = ctor_prologue(*f.cls, b.inits ? *b.inits : none, f.span);
