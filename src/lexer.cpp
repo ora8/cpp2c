@@ -32,14 +32,14 @@ constexpr KwEntry KEYWORDS[] = {
     {"template", Kw::Template}, {"typename", Kw::Typename},
 };
 
-constexpr const char* UNSUPPORTED[] = {
+constexpr std::string_view UNSUPPORTED[] = {
     "enum", "union", "switch", "case", "goto", "try", "catch", "throw", "typedef",
     "dynamic_cast", "reinterpret_cast", "const_cast", "mutable", "volatile", "constexpr",
     "decltype", "sizeof", "final", "noexcept", "extern", "register", "concept", "requires",
 };
 
 struct PEntry {
-    const char* sym;
+    std::string_view sym;  // wie KwEntry::name: Länge zur Compile-Zeit bekannt
     P p;
 };
 
@@ -351,8 +351,7 @@ private:
 
     Token punct() {
         Span span = here();
-        for (const auto& [sym, p] : PUNCT) {
-            std::string_view s(sym);
+        for (const auto& [s, p] : PUNCT) {
             bool match = true;
             for (size_t i = 0; i < s.size(); ++i) {
                 if (peek(i) != s[i]) {
@@ -387,12 +386,12 @@ const char* kw_name(Kw k) {
 
 const char* p_symbol(P p) {
     for (const auto& e : PUNCT)
-        if (e.p == p) return e.sym;
+        if (e.p == p) return e.sym.data();  // Literale sind nullterminiert
     return "?";
 }
 
 bool is_unsupported_keyword(std::string_view word) {
-    for (const char* u : UNSUPPORTED)
+    for (std::string_view u : UNSUPPORTED)
         if (word == u) return true;
     return false;
 }
