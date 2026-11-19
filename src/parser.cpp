@@ -9,6 +9,7 @@
 
 #include <map>
 #include <set>
+#include <unordered_set>
 #include <utility>
 
 namespace cpp2c {
@@ -228,9 +229,12 @@ private:
 
     std::vector<Token> toks_;
     size_t pos_ = 0;
-    std::set<std::string> classes_;           // qualifizierte Namen, z. B. `Aussen::Innen`
+    // Hash-Mengen: Bei grossen Dateien mit tausenden Klassen ist die Suche sonst teuer
+    // (jeder Bezeichner wird nachgeschlagen). Die Reihenfolge wird nirgends gebraucht.
+    using NameSet = std::unordered_set<std::string>;
+    NameSet classes_;                         // qualifizierte Namen, z. B. `Aussen::Innen`
     std::vector<std::string> class_scope_;    // umschliessende Klassen beim Parsen
-    std::set<std::string> class_templates_, fn_templates_, member_templates_;
+    NameSet class_templates_, fn_templates_, member_templates_;
 
     bool is_template_name(const std::string& n) const { return fn_templates_.count(n) || member_templates_.count(n); }
 
@@ -246,10 +250,10 @@ private:
     /// Macht einen Namen für die Dauer eines Blocks zum Klassennamen
     /// (eingespeister Klassenname `K` im Rumpf von `template<...> class K`).
     struct Inject {
-        std::set<std::string>& set;
+        NameSet& set;
         std::string name;
         bool added;
-        Inject(std::set<std::string>& s, std::string n) : set(s), name(std::move(n)), added(s.insert(name).second) {}
+        Inject(NameSet& s, std::string n) : set(s), name(std::move(n)), added(s.insert(name).second) {}
         ~Inject() {
             if (added) set.erase(name);
         }

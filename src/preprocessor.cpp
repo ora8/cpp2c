@@ -104,6 +104,9 @@ public:
         canon_.push_back(canonical(opts_.file_name));
         try {
             push_file(main_file, dir);
+            // Die meisten Tokens kommen unverändert durch. Reservieren belegt nur Adressraum,
+            // erspart aber das wiederholte Umkopieren beim Wachsen.
+            out_.reserve(in_.size());
             loop();
         } catch (const Diagnostics::LimitReached&) {
         } catch (const Diagnostics::Fatal&) {
