@@ -116,20 +116,21 @@ public:
                 diag_->add(e);
             }
             Span span = here();
-            Token t;
+            // Das Token direkt im Vektor anlegen und füllen: kein Temporärobjekt, das
+            // zugewiesen und dann noch einmal verschoben werden muss.
+            Token& t = tokens.emplace_back();
             size_t start = pos_;
             if (at_end()) {
                 t.span = span;
                 t.bol = true;
-                tokens.push_back(t);
                 return tokens;
             }
             char c = peek();
             try {
                 if (is_digit(c) || (c == '.' && is_digit(peek(1)))) {
-                    t = number();
+                    number(t);
                 } else if (is_alpha(c) || c == '_') {
-                    t = word();
+                    word(t);
                 } else if (c == '"') {
                     t.kind = TokKind::Str;
                     size_t open = pos_;
@@ -143,11 +144,12 @@ public:
                     t.kind = TokKind::Char;
                     t.ival = static_cast<unsigned char>(bytes[0]);
                 } else {
-                    t = punct();
+                    punct(t);
                 }
             } catch (const CompileError& e) {
                 if (!diag_) throw;
                 diag_->add(e);
+                tokens.pop_back();  // halb gefülltes Token verwerfen
                 // Weiter hinter der Fehlerstelle; ein kaputtes Literal reicht bis zum Zeilenende
                 if (pos_ == start) bump();
                 if (c == '"' || c == '\'') {
@@ -165,7 +167,6 @@ public:
             t.space = had_space_ || line_start_;
             line_start_ = false;
             had_space_ = false;
-            tokens.push_back(std::move(t));
         }
     }
 
@@ -242,14 +243,14 @@ private:
         }
     }
 
-    Token word() {
+    /// Füllt `t` (schon im Token-Vektor angelegt) statt ein neues Token zurückzugeben.
+    void word(Token& t) {
         // Ein Wort enthält nur ASCII-Buchstaben, Ziffern und `_`, also keinen
         // Zeilenumbruch: Position und Spalte direkt weiterzählen statt bump().
         size_t start = pos_;
         while (is_alnum(peek()) || peek() == '_') ++pos_;
         col_ += static_cast<int>(pos_ - start);
         std::string_view s(src_.data() + start, pos_ - start);
-        Token t;
         t.kind = TokKind::Ident;
         auto c0 = static_cast<unsigned char>(s[0]);  // ein Wort ist nie leer
         for (size_t i = 0; i < KEYWORD_INDEX.count[c0]; ++i) {
@@ -261,10 +262,10 @@ private:
             }
         }
         t.text = s;  // View in den Quelltext
-        return t;
     }
 
-    Token number() {
+    /// Füllt `t` (schon im Token-Vektor angelegt) statt ein neues Token zurückzugeben.
+    void number(Token& t) {
         Span span = here();
         int radix = 10;
         if (peek() == '0' && (peek(1) == 'x' || peek(1) == 'X')) radix = 16;
@@ -293,7 +294,6 @@ private:
                 break;
             }
         }
-        Token t;
         if (is_float) {
             t.kind = TokKind::Float;
             if (peek() == 'f' || peek() == 'F') {
@@ -304,7 +304,7 @@ private:
             t.fval = std::strtod(text.c_str(), &end);
             if (end != text.c_str() + text.size()) fail("ungültige Gleitkommazahl", span);
             if (!std::isfinite(t.fval)) fail("Gleitkommazahl ist zu gross", span);
-            return t;
+            return;
         }
         // Oktalzahlen wie in C: führende 0
         std::string digits = text;
@@ -338,7 +338,6 @@ private:
             }
             bump();
         }
-        return t;
     }
 
     /// Zeichen- oder Zeichenkettenliteral mit C-Escapes; liefert die Bytes.
@@ -391,28 +390,28 @@ private:
         }
     }
 
-    Token punct() {
+    /// Füllt `t` (schon im Token-Vektor angelegt) statt ein neues Token zurückzugeben.
+    void punct(Token& t) {
         Span span = here();
         const auto c = static_cast<unsigned char>(peek());
         for (size_t i = 0; i < PUNCT_INDEX.count[c]; ++i) {
             const auto& [s, p] = PUNCT[PUNCT_INDEX.at[c][i]];
             // compare() kürzt am Dateiende ab, ein zu kurzer Rest passt also nicht.
             if (src_.compare(pos_, s.size(), s) == 0) {
-                for (size_t i = 0; i < s.size(); ++i) bump();
-                Token t;
+                // Satzzeichen sind ASCII ohne Zeilenumbruch: direkt weiterzählen statt bump().
+                pos_ += s.size();
+                col_ += static_cast<int>(s.size());
                 t.kind = TokKind::P;
                 t.p = p;
-                return t;
+                return;
             }
         }
         (void)span;
-        Token t;
         t.kind = TokKind::Other;
         size_t start = pos_;
         bump();
         while (!at_end() && (static_cast<unsigned char>(peek()) & 0xC0) == 0x80) bump();  // UTF-8
         t.text = src_.substr(start, pos_ - start);
-        return t;
     }
 };
 
