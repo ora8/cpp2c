@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <string_view>
 #include <utility>
 
 namespace cpp2c {
@@ -9,7 +10,7 @@ namespace cpp2c {
 namespace {
 
 struct KwEntry {
-    const char* name;
+    std::string_view name;  // Länge zur Compile-Zeit bekannt: Vergleich prüft zuerst die Länge, kein strlen
     Kw kw;
 };
 
@@ -212,7 +213,7 @@ private:
             if (s == k.name) {
                 t.kind = TokKind::Kw;
                 t.kw = k.kw;
-                t.text = s;
+                t.text = std::move(s);
                 return t;
             }
         }
@@ -380,7 +381,7 @@ private:
 
 const char* kw_name(Kw k) {
     for (const auto& e : KEYWORDS)
-        if (e.kw == k) return e.name;
+        if (e.kw == k) return e.name.data();  // Literale sind nullterminiert
     return "?";
 }
 
