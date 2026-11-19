@@ -57,10 +57,15 @@ struct Type {
         t.cls = c;
         return t;
     }
+    /// Knoten für `inner`. Einfache Typen (ohne eigenes `inner`, z. B. `int` oder
+    /// eine Klasse) werden geteilt statt jedes Mal neu angelegt: Zeiger- und
+    /// Referenztypen entstehen in Sema sehr oft (etwa für jedes `this`).
+    static TypeP node(Type inner);
+
     static Type ptr(Type inner, bool konst) {
         Type t;
         t.kind = TypeKind::Ptr;
-        t.inner = make_ref_count_ptr<const Type>(std::move(inner));
+        t.inner = node(std::move(inner));
         t.konst = konst;
         return t;
     }
@@ -72,7 +77,7 @@ struct Type {
     static Type array(Type inner, uint64_t len) {
         Type t;
         t.kind = TypeKind::Array;
-        t.inner = make_ref_count_ptr<const Type>(std::move(inner));
+        t.inner = node(std::move(inner));
         t.len = len;
         return t;
     }

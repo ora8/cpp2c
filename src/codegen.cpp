@@ -129,19 +129,43 @@ private:
     const std::string& class_name(ClassId c) const { return p_.classes[c].name; }
 
     /// C-Deklaration `typ name`.
+    /// C-Deklaration von `name` mit Typ `t`, z. B. `struct K *p[3]`. Zeiger und
+    /// Arrays bilden den Deklarator: je ein `*` davor bzw. `[n]` dahinter. Der
+    /// String wird in einem Stück aufgebaut statt über Zwischenergebnisse.
     std::string decl(const Type& t, const std::string& name) const {
-        std::string sep = name.empty() ? "" : " " + name;
-        switch (t.kind) {
-            case TypeKind::Void: return "void" + sep;
-            case TypeKind::Prim: return prim_name(t.prim) + sep;
-            case TypeKind::Class: return "struct " + class_name(t.cls) + sep;
-            case TypeKind::Ptr:
-            case TypeKind::Ref: return decl(*t.inner, "*" + name);
-            case TypeKind::Array: return decl(*t.inner, name + "[" + std::to_string(t.len) + "]");
-            case TypeKind::Ostream: return "FILE *" + name;
-            case TypeKind::NullPtr: return "void *" + name;
+        const Type* b = &t;
+        size_t stars = 0;
+        std::string suffix;
+        while (b->kind == TypeKind::Ptr || b->kind == TypeKind::Ref || b->kind == TypeKind::Array) {
+            if (b->kind == TypeKind::Array) {
+                suffix += '[';
+                suffix += std::to_string(b->len);
+                suffix += ']';
+            } else {
+                ++stars;
+            }
+            b = b->inner.get();
         }
-        return "?";
+        std::string out;
+        bool space = true;  // Leerzeichen zwischen Grundtyp und Deklarator
+        switch (b->kind) {
+            case TypeKind::Void: out = "void"; break;
+            case TypeKind::Prim: out = prim_name(b->prim); break;
+            case TypeKind::Class:
+                out = "struct ";
+                out += class_name(b->cls);
+                break;
+            case TypeKind::Ostream: out = "FILE *"; space = false; break;
+            case TypeKind::NullPtr: out = "void *"; space = false; break;
+            default: return "?";
+        }
+        bool empty = stars == 0 && name.empty() && suffix.empty();
+        out.reserve(out.size() + 1 + stars + name.size() + suffix.size());
+        if (space && !empty) out += ' ';
+        out.append(stars, '*');
+        out += name;
+        out += suffix;
+        return out;
     }
 
     std::string cty(const Type& t) const { return decl(t, ""); }

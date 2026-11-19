@@ -1,6 +1,21 @@
 #include "types.hpp"
 
+#include <unordered_map>
+
 namespace cpp2c {
+
+TypeP Type::node(Type inner) {
+    // Nur Blätter teilen: Typen mit eigenem `inner` (Zeiger auf Zeiger …) sind selten.
+    if (inner.inner || inner.konst || inner.len != 0) return make_ref_count_ptr<const Type>(std::move(inner));
+    // Schlüssel aus Art, Grundtyp und Klasse; eine ClassId passt in die oberen Bits.
+    uint64_t key = static_cast<uint64_t>(inner.kind) | (static_cast<uint64_t>(inner.prim) << 8) |
+                   (static_cast<uint64_t>(inner.cls) << 16);
+    if (inner.cls >= (uint64_t(1) << 48)) return make_ref_count_ptr<const Type>(std::move(inner));
+    thread_local std::unordered_map<uint64_t, TypeP> leaves;
+    TypeP& p = leaves[key];
+    if (!p) p = make_ref_count_ptr<const Type>(std::move(inner));
+    return p;
+}
 
 const char* prim_name(Prim p) {
     switch (p) {
