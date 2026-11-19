@@ -10,10 +10,6 @@ namespace cpp2c {
 
 /// Position im Quelltext (1-basiert, Spalte in Zeichen). `file` ist der Index
 /// der Datei im `SourceManager` (0 = Hauptdatei).
-// Feld	Bedeutung
-// line	Zeile, ab 1 gezählt (wie im Editor)
-// col	Spalte, ab 1 gezählt, in Zeichen, nicht in Bytes
-// file	Nummer der Datei im SourceManager: 0 ist die Hauptdatei, 1, 2 … sind Dateien aus #include
 struct Span {
     int line = 0;
     int col = 0;
