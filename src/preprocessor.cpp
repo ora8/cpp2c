@@ -1,8 +1,9 @@
 #include "preprocessor.hpp"
 
-#include <deque>
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <set>
 #include <sstream>
@@ -89,6 +90,36 @@ std::string read_file(const fs::path& p, bool& ok) {
     return s.str();
 }
 
+/// Eingabe des Präprozessors als Stapel: Das nächste Token liegt *hinten* im
+/// Vektor. Makroexpansionen und `#include` legen ihre Tokens vorne in die
+/// Eingabe – hier ist das ein Anhängen in umgekehrter Reihenfolge, ohne die
+/// Blockverwaltung einer deque.
+class TokenStack {
+public:
+    bool empty() const { return v_.empty(); }
+    size_t size() const { return v_.size(); }
+    const Token& front() const { return v_.back(); }
+    Token pop_front() {
+        Token t = std::move(v_.back());
+        v_.pop_back();
+        return t;
+    }
+    void push_front(Token t) { v_.push_back(std::move(t)); }
+    /// Legt `toks` vor die bisherige Eingabe (toks[0] kommt als Nächstes).
+    void prepend(std::vector<Token>&& toks) {
+        if (v_.empty()) {
+            std::reverse(toks.begin(), toks.end());
+            v_ = std::move(toks);  // ganze Datei: kein Umkopieren
+            return;
+        }
+        v_.insert(v_.end(), std::make_move_iterator(toks.rbegin()), std::make_move_iterator(toks.rend()));
+    }
+    void prepend(const std::vector<Token>& toks) { v_.insert(v_.end(), toks.rbegin(), toks.rend()); }
+
+private:
+    std::vector<Token> v_;  // umgekehrte Reihenfolge
+};
+
 class Preprocessor {
 public:
     Preprocessor(const PreprocessOptions& opts, SourceManager& sm) : opts_(opts), sm_(sm) {}
@@ -123,7 +154,7 @@ private:
     std::vector<Frame> frames_;
     std::vector<std::string> canon_;  // pro Datei-Index: kanonischer Pfad
     std::set<std::string> once_;
-    std::deque<Token> in_;
+    TokenStack in_;
     std::vector<Token> out_;
     std::vector<std::string> warnings_;
     /// Fehler werden gesammelt; nach einem Fehler geht es mit der nächsten Zeile
@@ -162,13 +193,11 @@ private:
     void push_file(int file, const fs::path& dir) {
         std::vector<Token> toks = lex(sm_.text(file), file, &diag_);
         frames_.push_back(Frame{file, conds_.size(), dir});
-        in_.insert(in_.begin(), std::make_move_iterator(toks.begin()), std::make_move_iterator(toks.end()));
+        in_.prepend(std::move(toks));
     }
 
     Token pop() {
-        Token t = std::move(in_.front());
-        in_.pop_front();
-        return t;
+        return in_.pop_front();
     }
 
     void loop() {
@@ -427,7 +456,7 @@ private:
             }
             r.span = t.span;
             r.space = t.space;
-            in_.push_front(r);
+            in_.push_front(std::move(r));
             return true;
         }
         auto it = macros_.find(name);
@@ -449,7 +478,7 @@ private:
             r.bol = false;
         }
         if (!result.empty()) result.front().space = t.space;
-        in_.insert(in_.begin(), result.begin(), result.end());
+        in_.prepend(std::move(result));
         return true;
     }
 
@@ -575,8 +604,9 @@ private:
 
     /// Expandiert eine Tokenfolge vollständig (für Makroargumente und `#if`).
     std::vector<Token> expand_all(const std::vector<Token>& toks) {
-        std::deque<Token> saved = std::move(in_);
-        in_.assign(toks.begin(), toks.end());
+        TokenStack saved = std::move(in_);
+        in_ = TokenStack();
+        in_.prepend(toks);
         std::vector<Token> out;
         try {
             while (!in_.empty()) {
