@@ -42,8 +42,9 @@ std::string compile(const std::string& src, const CompileOptions& opts) {
     return with_origin(sm, [&] {
         PreprocessResult pp = preprocess(src, pp_options(opts), sm);
         if (opts.warnings) *opts.warnings = pp.warnings;
-        ast::Program program = parse(pp.tokens);
-        TProgram tir = analyze(program);
+        // Der Syntaxbaum ist ein Temporärobjekt: Er wird nach analyze freigegeben, noch
+        // vor generate (die TIR verweist nicht auf ihn). Das senkt den Speicherbedarf.
+        TProgram tir = analyze(parse(std::move(pp.tokens)));
         return generate(tir);
     });
 }

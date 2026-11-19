@@ -159,7 +159,7 @@ private:
     void push_file(int file, const fs::path& dir) {
         std::vector<Token> toks = lex(sm_.text(file), file, &diag_);
         frames_.push_back(Frame{file, conds_.size(), dir});
-        in_.insert(in_.begin(), toks.begin(), toks.end());
+        in_.insert(in_.begin(), std::make_move_iterator(toks.begin()), std::make_move_iterator(toks.end()));
     }
 
     Token pop() {

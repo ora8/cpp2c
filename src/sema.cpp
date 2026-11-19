@@ -16,7 +16,7 @@ namespace {
 
 /// Namen, die im erzeugten C-Code schon vergeben sind (Schlüsselwörter von C,
 /// Funktionen und Makros aus stdio.h, stdlib.h, string.h, math.h).
-const char* const C_RESERVED[] = {
+constexpr std::string_view C_RESERVED[] = {  // string_view: Vergleich ohne strlen
     "restrict", "_Bool", "_Noreturn", "NULL", "EOF", "stdin", "stdout", "stderr", "errno",
     "assert", "printf", "fprintf", "sprintf", "snprintf", "puts", "fputs", "putchar", "fputc",
     "getchar", "fflush", "fopen", "fclose", "remove", "rename", "malloc", "calloc", "realloc",
@@ -32,7 +32,7 @@ bool starts_with(const std::string& s, const std::string& p) { return s.rfind(p,
 
 std::string c_safe(const std::string& name) {
     bool reserved = std::any_of(std::begin(C_RESERVED), std::end(C_RESERVED),
-                                [&](const char* r) { return name == r; });
+                                [&](std::string_view r) { return name == r; });
     if (reserved || (!name.empty() && name[0] == '_')) return name + "_";
     return name;
 }

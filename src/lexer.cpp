@@ -76,6 +76,10 @@ public:
 
     std::vector<Token> run() {
         std::vector<Token> tokens;
+        // Obergrenze grob geschätzt (ein Token mit Leerraum braucht meist mindestens zwei Zeichen).
+        // Reservieren belegt nur Adressraum; Speicher wird erst beim Füllen gebraucht. So
+        // muss der Vektor nicht wachsen und dabei kurzzeitig doppelt Platz belegen.
+        tokens.reserve(src_.size() / 2 + 16);
         for (;;) {
             try {
                 skip_trivia();
@@ -206,19 +210,22 @@ private:
     }
 
     Token word() {
-        std::string s;
-        while (is_alnum(peek()) || peek() == '_') s += bump();
+        // Ein Wort enthält nur ASCII-Buchstaben, Ziffern und `_`, also keinen
+        // Zeilenumbruch: Position und Spalte direkt weiterzählen statt bump().
+        size_t start = pos_;
+        while (is_alnum(peek()) || peek() == '_') ++pos_;
+        col_ += static_cast<int>(pos_ - start);
+        std::string_view s(src_.data() + start, pos_ - start);
         Token t;
+        t.kind = TokKind::Ident;
         for (const auto& k : KEYWORDS) {
             if (s == k.name) {
                 t.kind = TokKind::Kw;
                 t.kw = k.kw;
-                t.text = std::move(s);
-                return t;
+                break;
             }
         }
-        t.kind = TokKind::Ident;
-        t.text = std::move(s);
+        t.text = s;  // einmal am Stück kopieren
         return t;
     }
 
@@ -351,15 +358,12 @@ private:
 
     Token punct() {
         Span span = here();
+        const char c = peek();
         for (const auto& [s, p] : PUNCT) {
-            bool match = true;
-            for (size_t i = 0; i < s.size(); ++i) {
-                if (peek(i) != s[i]) {
-                    match = false;
-                    break;
-                }
-            }
-            if (match) {
+            // Erst das erste Zeichen: Daran scheitern fast alle Einträge.
+            if (s[0] != c) continue;
+            // compare() kürzt am Dateiende ab, ein zu kurzer Rest passt also nicht.
+            if (src_.compare(pos_, s.size(), s) == 0) {
                 for (size_t i = 0; i < s.size(); ++i) bump();
                 Token t;
                 t.kind = TokKind::P;

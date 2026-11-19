@@ -437,8 +437,10 @@ private:
         return i < toks_.size() ? toks_[i] : toks_.back();
     }
     Span span() const { return peek().span; }
-    Token bump() {
-        Token t = toks_[pos_];
+    /// Liefert das aktuelle Token und rückt weiter. Eine Referenz statt einer
+    /// Kopie: `toks_` ändert sich während des Parsens nicht.
+    const Token& bump() {
+        const Token& t = toks_[pos_];
         if (pos_ + 1 < toks_.size()) ++pos_;
         return t;
     }
@@ -647,7 +649,7 @@ private:
         FnName n;
         if (eat_kw(Kw::Operator)) {
             n.is_operator = true;
-            Token t = bump();
+            const Token& t = bump();
             if (t.is_p(P::LBracket)) {
                 expect(P::RBracket);
                 n.name = "[]";
@@ -865,7 +867,7 @@ private:
         f.is_const = eat_kw(Kw::Const);
         f.is_override = eat_kw(Kw::Override);
         if (eat(P::Assign)) {
-            Token t = bump();
+            const Token& t = bump();
             if (t.kind != TokKind::Int || t.ival != 0) error("nur `= 0` ist hier erlaubt");
             f.is_pure = true;
         }
@@ -1760,9 +1762,10 @@ private:
 
 }  // namespace
 
-Program parse(const std::vector<Token>& raw) {
-    std::vector<Token> tokens;
-    tokens.reserve(raw.size());
+Program parse(std::vector<Token> raw) {
+    // Gefiltert wird an Ort und Stelle (`out` <= `i`): Eine zweite Token-Liste
+    // kostete bei grossen Dateien so viel Speicher wie die erste.
+    size_t out = 0;
     // Tokens, die in der Teilmenge nicht vorkommen dürfen: alle melden, dann aufhören –
     // ohne sie liefe der Parser nur in Folgefehler.
     Diagnostics bad;
@@ -1786,12 +1789,15 @@ Program parse(const std::vector<Token>& raw) {
         } else if (t.kind == TokKind::Other) {
             reject("unerwartetes " + t.describe(), t.span);
         }
-        tokens.push_back(t);
-        if (t.kind == TokKind::Eof) break;
+        bool eof = t.kind == TokKind::Eof;
+        if (out != i) raw[out] = std::move(raw[i]);  // `t` ist danach leer
+        ++out;
+        if (eof) break;
     }
+    raw.erase(raw.begin() + static_cast<std::ptrdiff_t>(out), raw.end());
     bad.raise_if_any();
-    if (tokens.empty() || tokens.back().kind != TokKind::Eof) tokens.emplace_back();
-    Parser parser(std::move(tokens));
+    if (raw.empty() || raw.back().kind != TokKind::Eof) raw.emplace_back();
+    Parser parser(std::move(raw));
     Program prog = parser.program();
     parser.diagnostics().raise_if_any();
     return prog;
