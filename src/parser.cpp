@@ -239,6 +239,13 @@ private:
     };
     using NameSet = std::unordered_set<std::string, NameHash, std::equal_to<>>;
     NameSet classes_;                         // qualifizierte Namen, z. B. `Aussen::Innen`
+    /// Letzter Teil aller je eingetragenen Klassennamen (`Innen` für `Aussen::Innen`).
+    /// Nur ein Vorfilter für lookup_class: wird nie verkleinert, enthält also höchstens zu viel.
+    NameSet simple_class_names_;
+    static std::string_view last_part(std::string_view q) {
+        size_t p = q.rfind("::");
+        return p == std::string_view::npos ? q : q.substr(p + 2);
+    }
     std::vector<std::string> class_scope_;    // umschliessende Klassen beim Parsen
     NameSet class_templates_, fn_templates_, member_templates_;
 
@@ -259,7 +266,10 @@ private:
         NameSet& set;
         std::string name;
         bool added;
-        Inject(NameSet& s, std::string n) : set(s), name(std::move(n)), added(s.insert(name).second) {}
+        Inject(NameSet& s, std::string n, NameSet* simple = nullptr)
+            : set(s), name(std::move(n)), added(s.insert(name).second) {
+            if (simple) simple->emplace(last_part(name));
+        }
         ~Inject() {
             if (added) set.erase(name);
         }
@@ -477,6 +487,9 @@ private:
     }
     /// Einfacher Name → qualifizierter Klassenname (innerste umschliessende Klasse zuerst).
     std::optional<std::string> lookup_class(std::string_view n) const {
+        // Vorfilter: Heisst keine Klasse (auch keine verschachtelte) so, ist `n` kein
+        // Klassenname – ohne `Klasse::n` für jede umschliessende Klasse zusammenzusetzen.
+        if (!simple_class_names_.count(n)) return std::nullopt;
         for (auto it = class_scope_.rbegin(); it != class_scope_.rend(); ++it) {
             std::string q = *it + "::";
             q += n;
@@ -548,7 +561,7 @@ private:
                 it.class_name = bump().text;
                 it.class_targs = template_args();
                 expect(P::ColonColon);
-                Inject inject(classes_, it.class_name);
+                Inject inject(classes_, it.class_name, &simple_class_names_);
                 if (eat(P::Tilde)) {
                     if (ident() != it.class_name) error("Destruktor muss `~" + it.class_name + "` heissen");
                     it.oo = OOK::Dtor;
@@ -609,7 +622,7 @@ private:
             if (tmpl_qual && peek().is_ident() && classes_.count(it.class_name + "::" + std::string(peek().text))) {
                 error("Methoden verschachtelter Klassen eines Klassentemplates bitte im Klassenrumpf definieren");
             }
-            Inject inject(classes_, it.class_name);
+            Inject inject(classes_, it.class_name, &simple_class_names_);
             ScopeGuard scope(class_scope_, it.class_name);
             FnName name = fn_name();
             if (at(P::LParen)) {
@@ -971,9 +984,12 @@ private:
             c.has_spec_args = true;
         }
         if (is_template) class_templates_.insert(c.name);
-        else classes_.insert(c.name);
+        else {
+            classes_.insert(c.name);
+            simple_class_names_.emplace(last_part(c.name));
+        }
         std::optional<Inject> inject;
-        if (is_template) inject.emplace(classes_, c.name);
+        if (is_template) inject.emplace(classes_, c.name, &simple_class_names_);
         if (c.has_spec_args && at(P::Semi)) error("Vorwärtsdeklarationen von Spezialisierungen werden nicht unterstützt");
         if (eat(P::Semi)) {
             c.forward = true;
