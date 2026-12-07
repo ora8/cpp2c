@@ -99,12 +99,12 @@ struct LoopInfo {
 
 /// The C generator. It is the visitor of the three TIR node families; the handlers are
 /// private, so the visitor bases are befriended.
-class Gen : private TStmtVisitor<Gen>,
-            private VarInitVisitor<Gen, void, const std::string&, const Type&>,
-            private TExprVisitor<Gen, std::string> {
-    friend class TStmtVisitor<Gen>;
-    friend class VarInitVisitor<Gen, void, const std::string&, const Type&>;
-    friend class TExprVisitor<Gen, std::string>;
+class Gen : private TStmtVisitor<>,
+            private VarInitVisitor<void, const std::string&, const Type&>,
+            private TExprVisitor<std::string> {
+    friend class TStmtVisitor<>;
+    friend class VarInitVisitor<void, const std::string&, const Type&>;
+    friend class TExprVisitor<std::string>;
 
 public:
     explicit Gen(const TProgram& p) : p_(p) {}

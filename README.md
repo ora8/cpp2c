@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/ora8/cpp2c/actions/workflows/ci.yml/badge.svg)](https://github.com/ora8/cpp2c/actions/workflows/ci.yml)
 
-A compiler **written in C++20** that translates a **subset of C++ to C11**.
+A compiler **written in C++23** that translates a **subset of C++ to C11**.
 The focus is on **classes** and **templates**, plus a complete
 **preprocessor**. It shows concretely what a C++ compiler does behind the scenes:
 - classes become `struct`s and methods become functions with a `this` pointer,
@@ -10,7 +10,13 @@ The focus is on **classes** and **templates**, plus a complete
 - constructors and destructors are called at exactly the right moments,
 - every template instance becomes a class or function of its own (`Stack<int>` → `struct Stack_i`).
 
-No external dependencies, only a C++20 compiler and CMake.
+No external dependencies, only a C++23 compiler (GCC 14 or Clang 18 or newer, with
+libstdc++ 14 or newer for `<print>`) and CMake.
+
+cpp2c itself uses C++23 where it makes the code simpler: "deducing this" for the
+visitors and for const/non-const accessors, `std::expected` for the command line,
+`std::print`/`std::format` for output and error messages, `std::ranges::contains`
+and the other range algorithms, and `std::to_underlying`.
 
 There is an older version of the same project in Rust: [`../rust-cpp2c`](../rust-cpp2c)
 (same architecture, but without preprocessor and templates).
@@ -506,8 +512,10 @@ program. The nodes of both trees (AST and TIR) live in an arena (`src/arena.hpp`
 freed as a whole; TIR nodes are immutable and may be shared.
 
 The passes walk these trees with visitors (`src/visitor.hpp`). Nodes are not a class
-hierarchy but one struct per family with a kind field, so the visitors use static CRTP
-dispatch instead of a virtual `accept()`: `visit_expr()`, `visit_stmt()`, `visit_texpr()`,
+hierarchy but one struct per family with a kind field, so the visitors use static
+dispatch instead of a virtual `accept()`. The derived visitor is found with C++23
+"deducing this" (`this auto&& self`) instead of CRTP, so a visitor is simply
+`struct Printer : ast::ExprVisitor<std::string>`. `visit_expr()`, `visit_stmt()`, `visit_texpr()`,
 `visit_tstmt()` and `visit_var_init()` call the derived class's handler for the kind
 (`expr_call()`, `tstmt_if()`, …); kinds without a handler go to `<family>_default()`.
 

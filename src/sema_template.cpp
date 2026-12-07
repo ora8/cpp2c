@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <functional>
 #include <memory>
+#include <utility>
 
 #include "sema.hpp"
 
@@ -263,7 +264,7 @@ struct Subst {
 
     /// Copies one expression. A visitor whose default is a plain structural copy; only
     /// the kinds that can mention template parameters or packs have handlers.
-    struct ExprCopy : ExprVisitor<ExprCopy, ExprP> {
+    struct ExprCopy : ExprVisitor<ExprP> {
         const Subst& s;
         explicit ExprCopy(const Subst& subst) : s(subst) {}
 
@@ -516,8 +517,8 @@ bool mentions_tparam(const AType& t) {
         case AType::Nested:
         case AType::Array: return mentions_tparam(*t.inner);
         case AType::TemplateId:
-            return std::any_of(t.targs.begin(), t.targs.end(),
-                               [](const TemplateArg& a) { return a.is_type ? mentions_tparam(a.type) : true; });
+            return std::ranges::any_of(
+                t.targs, [](const TemplateArg& a) { return a.is_type ? mentions_tparam(a.type) : true; });
         default: return false;
     }
 }
@@ -534,7 +535,7 @@ CompileError with_context(const CompileError& e, const std::string& ctx) {
 /// Evaluates integer constant expressions (template arguments, array lengths,
 /// `static const` initializers). A visitor over the AST: every kind without a
 /// handler is not a constant expression.
-class Sema::ConstEval : public ast::ExprVisitor<ConstEval, int64_t> {
+class Sema::ConstEval : public ast::ExprVisitor<int64_t> {
 public:
     explicit ConstEval(Sema& s) : s_(s) {}
 
@@ -1223,12 +1224,12 @@ namespace {
 
 /// Textual representation of a type pattern (for partial ordering).
 std::string atype_key(const AType& t) {
-    std::string k = std::to_string(static_cast<int>(t.kind)) + ":" + t.name + ":" +
-                    std::to_string(static_cast<int>(t.prim)) + (t.konst ? "c" : "");
+    std::string k = std::to_string(std::to_underlying(t.kind)) + ":" + t.name + ":" +
+                    std::to_string(std::to_underlying(t.prim)) + (t.konst ? "c" : "");
     if (t.inner) k += "(" + atype_key(*t.inner) + ")";
     if (t.len) k += "[" + std::to_string(*t.len) + "]";
     if (!t.len_param.empty()) k += "[" + t.len_param + "]";
-    if (t.resolved) k += "{" + std::to_string(static_cast<int>(t.resolved->kind)) + "}";
+    if (t.resolved) k += "{" + std::to_string(std::to_underlying(t.resolved->kind)) + "}";
     for (const auto& a : t.targs) k += a.is_type ? "<" + atype_key(a.type) + ">" : "<v>";
     return k;
 }
@@ -1455,8 +1456,8 @@ void Sema::declare_template_item(const Item& item) {
                      item.span);
             }
             for (const auto& p : item.tparams) {
-                bool used = std::any_of(item.cls.spec_args.begin(), item.cls.spec_args.end(),
-                                        [&](const TemplateArg& a) { return mentions_name(a, p.name); });
+                bool used = std::ranges::any_of(
+                    item.cls.spec_args, [&](const TemplateArg& a) { return mentions_name(a, p.name); });
                 if (!used) fail("template parameter `" + p.name + "` does not occur in the partial specialization", p.span);
             }
             ct.partials.push_back(PartialSpec{&item.cls, &item.tparams});

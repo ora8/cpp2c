@@ -244,9 +244,9 @@ struct Scored {
 
 /// Semantic analysis. Lowering of expressions and statements is a visitor over the
 /// AST (visitor.hpp): `expr()` and `stmt()` dispatch to one handler per node kind.
-class Sema : private ast::ExprVisitor<Sema, TExprP>, private ast::StmtVisitor<Sema, void, std::vector<TStmt>&> {
-    friend class ast::ExprVisitor<Sema, TExprP>;
-    friend class ast::StmtVisitor<Sema, void, std::vector<TStmt>&>;
+class Sema : private ast::ExprVisitor<TExprP>, private ast::StmtVisitor<void, std::vector<TStmt>&> {
+    friend class ast::ExprVisitor<TExprP>;
+    friend class ast::StmtVisitor<void, std::vector<TStmt>&>;
 
 public:
     TProgram run(const ast::Program& program);

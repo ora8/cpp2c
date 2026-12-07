@@ -163,12 +163,11 @@ std::optional<std::vector<FnId>> Sema::find_methods(ClassId cls, const std::stri
 
 bool Sema::is_friend(ClassId owner) const {
     const Class& c = classes_[owner];
-    if (!cx_.cls && std::count(c.friends.begin(), c.friends.end(), cx_.fn_name)) return true;
+    if (!cx_.cls && std::ranges::contains(c.friends, cx_.fn_name)) return true;
     if (!cx_.cls) return false;
     const std::string& me = classes_[*cx_.cls].name;
     const std::string simple = me.substr(me.rfind("::") == std::string::npos ? 0 : me.rfind("::") + 2);
-    return std::count(c.friend_classes.begin(), c.friend_classes.end(), me) ||
-           std::count(c.friend_classes.begin(), c.friend_classes.end(), simple);
+    return std::ranges::contains(c.friend_classes, me) || std::ranges::contains(c.friend_classes, simple);
 }
 
 void Sema::check_access(ClassId owner, Access access, const std::string& what, Span span) const {
@@ -367,20 +366,21 @@ FnId Sema::pick(const std::vector<Scored>& cands, const std::string& what, const
     };
     std::vector<const Scored*> best;
     for (const auto& c : cands) {
-        bool ok = std::all_of(cands.begin(), cands.end(),
-                              [&](const Scored& o) { return o.f == c.f || not_worse(c.ranks, o.ranks); });
+        bool ok = std::ranges::all_of(
+            cands, [&](const Scored& o) { return o.f == c.f || not_worse(c.ranks, o.ranks); });
         if (ok) best.push_back(&c);
     }
     if (best.size() == 1) {
         const Scored* b = best[0];
-        bool unique = std::all_of(cands.begin(), cands.end(),
-                                  [&](const Scored& o) { return o.f == b->f || o.ranks != b->ranks; });
+        bool unique =
+            std::ranges::all_of(cands, [&](const Scored& o) { return o.f == b->f || o.ranks != b->ranks; });
         if (unique) return b->f;
     }
     // Equally good: an ordinary function wins over a template instance,
     // a template with fixed parameters over a variadic one (it is more specialized).
     if (!best.empty()) {
-        bool all_equal = std::all_of(best.begin(), best.end(), [&](const Scored* x) { return x->ranks == best[0]->ranks; });
+        bool all_equal =
+            std::ranges::all_of(best, [&](const Scored* x) { return x->ranks == best[0]->ranks; });
         if (all_equal) {
             for (int level = 0; level < 2; ++level) {
                 std::vector<FnId> pick_set;
@@ -406,7 +406,7 @@ FnId Sema::resolve(const std::vector<FnId>& cands, const TExprP* obj, const std:
         auto mutable_obj = make_arena_ptr<TExpr>(**obj);
         mutable_obj->konst = false;
         TExprP m = mutable_obj;
-        if (std::any_of(cands.begin(), cands.end(), [&](FnId f) { return score(f, &m, args).has_value(); })) {
+        if (std::ranges::any_of(cands, [&](FnId f) { return score(f, &m, args).has_value(); })) {
             fail("`" + what + "` is not a `const` method and cannot be called on a const object",
                  span);
         }

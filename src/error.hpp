@@ -57,8 +57,8 @@ class CompileErrors : public CompileError {
 public:
     explicit CompileErrors(std::vector<CompileError> list) : CompileError(list.at(0)), list_(std::move(list)) {}
 
-    const std::vector<CompileError>& all() const { return list_; }
-    std::vector<CompileError>& all() { return list_; }
+    /// const and non-const in one: deducing `this` passes on the constness of the object.
+    auto& all(this auto& self) { return self.list_; }
 
     /// All errors one after another, with a summary at the end if there are several.
     std::string render(const std::string& src, const std::string& file) const override;

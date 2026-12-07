@@ -456,7 +456,8 @@ std::vector<TStmt> Sema::ctor_prologue(ClassId c, const std::vector<ast::MemInit
         if (mi.name == short_name(c) && mi.name != base_name) {
             fail("delegating constructors are not supported", mi.span);
         }
-        bool is_field = std::any_of(cls.fields.begin(), cls.fields.end(), [&](const FieldInfo& f) { return f.name == mi.name; });
+        bool is_field =
+            std::ranges::any_of(cls.fields, [&](const FieldInfo& f) { return f.name == mi.name; });
         if (mi.name != base_name && !is_field) {
             fail("`" + mi.name + "` is neither a base class nor a field of `" + cls.name + "`", mi.span);
         }

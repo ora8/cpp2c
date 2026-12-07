@@ -322,7 +322,7 @@ FnId Sema::declare_free(const ast::FuncDecl& f) {
                   : (op == "=" || op == "[]") ? false
                                               : params.size() == 2;
         if (!ok) fail("`operator" + op + "` has the wrong number of parameters as a free function", f.span);
-        bool has_class = std::any_of(params.begin(), params.end(), [](const Param& p) {
+        bool has_class = std::ranges::any_of(params, [](const Param& p) {
             return p.ty.unref().is_class() || p.ty.unref().is(TypeKind::Ostream);
         });
         if (!has_class) fail("an overloaded operator needs a class parameter", f.span);
@@ -348,9 +348,9 @@ FnId Sema::declare_free(const ast::FuncDecl& f) {
             if (e.body) fail("`" + name + "` is defined more than once", f.span);
             e.body = Body{nullptr, f.body.get()};
         }
-        bool new_defaults = std::any_of(params.begin(), params.end(), [](const Param& p) { return p.def; });
+        bool new_defaults = std::ranges::any_of(params, [](const Param& p) { return p.def; });
         if (new_defaults) {
-            bool old_defaults = std::any_of(e.params.begin(), e.params.end(), [](const Param& p) { return p.def; });
+            bool old_defaults = std::ranges::any_of(e.params, [](const Param& p) { return p.def; });
             if (old_defaults) fail("default arguments may only be given once", f.span);
             e.params = params;
         }
@@ -569,7 +569,7 @@ void Sema::declare_ctor(ClassId id, const ast::CtorDecl& c, Access access) {
     if (types.size() == 1 && types[0] == Type::class_(id)) {
         fail("copy constructor must take a reference: `T(const T&)`", c.span);
     }
-    bool is_default = std::all_of(params.begin(), params.end(), [](const Param& p) { return p.def; });
+    bool is_default = std::ranges::all_of(params, [](const Param& p) { return p.def; });
     Func f;
     f.name = classes_[id].name;
     f.kind = FnKind::Ctor;
@@ -657,7 +657,7 @@ std::string slot_field_name(const std::vector<Slot>& vt, const std::string& base
     std::string name = base;
     int i = 2;
     auto taken = [&](const std::string& n) {
-        return std::any_of(vt.begin(), vt.end(), [&](const Slot& s) { return s.field == n; });
+        return std::ranges::any_of(vt, [&](const Slot& s) { return s.field == n; });
     };
     while (taken(name)) name = base + "_" + std::to_string(i++);
     return name;
@@ -707,7 +707,7 @@ void Sema::build_vtable(ClassId id) {
         }
     }
     FnId dtor = *classes_[id].dtor;
-    auto dslot = std::find_if(vt.begin(), vt.end(), [](const Slot& s) { return s.is_dtor; });
+    auto dslot = std::ranges::find_if(vt, [](const Slot& s) { return s.is_dtor; });
     if (dslot != vt.end()) {
         dslot->imp = dtor;
         Func& d = funcs_[dtor];
@@ -728,7 +728,7 @@ void Sema::build_vtable(ClassId id) {
     bool polymorphic = !vt.empty();
     bool base_poly = classes_[id].base && classes_[*classes_[id].base].polymorphic;
     Class& c = classes_[id];
-    c.is_abstract = std::any_of(vt.begin(), vt.end(), [](const Slot& s) { return !s.imp; });
+    c.is_abstract = std::ranges::any_of(vt, [](const Slot& s) { return !s.imp; });
     c.polymorphic = polymorphic;
     c.owns_vptr = polymorphic && !base_poly;
     c.vtable = std::move(vt);
@@ -742,14 +742,14 @@ void Sema::compute_traits(ClassId id) {
         if (f.ty.is_class()) parts.push_back(f.ty.cls);
         if (f.ty.is(TypeKind::Array) && f.ty.elem().is_class()) parts.push_back(f.ty.elem().cls);
     }
-    auto all = [&](bool Class::*flag) {
-        return std::all_of(parts.begin(), parts.end(), [&](ClassId p) { return classes_[p].*flag; });
+    auto all = [&](bool Class::* flag) {
+        return std::ranges::all_of(parts, [&](ClassId p) { return classes_[p].*flag; });
     };
     auto implicit = [&](std::optional<FnId> f, Implicit k) { return f && funcs_[*f].implicit == k; };
     bool dtor_virtual = c.dtor && funcs_[*c.dtor].is_virtual;
-    bool no_field_inits = std::all_of(c.fields.begin(), c.fields.end(), [](const FieldInfo& f) { return !f.init; });
-    bool all_public = std::all_of(c.fields.begin(), c.fields.end(),
-                                  [](const FieldInfo& f) { return f.access == Access::Public; });
+    bool no_field_inits = std::ranges::all_of(c.fields, [](const FieldInfo& f) { return !f.init; });
+    bool all_public =
+        std::ranges::all_of(c.fields, [](const FieldInfo& f) { return f.access == Access::Public; });
     bool trivial_dtor = implicit(c.dtor, Implicit::Dtor) && !dtor_virtual && all(&Class::trivial_dtor);
     bool trivial_copy = implicit(c.copy_ctor, Implicit::CopyCtor) && !c.polymorphic && all(&Class::trivial_copy);
     bool trivial_default = implicit(c.default_ctor, Implicit::DefaultCtor) && !c.polymorphic && no_field_inits &&
@@ -892,7 +892,7 @@ void Sema::finish_declarations() {
     });
     auto it = free_fns_.find("main");
     bool has_main = it != free_fns_.end() &&
-                    std::any_of(it->second.begin(), it->second.end(), [&](FnId f) { return funcs_[f].body.has_value(); });
+                    std::ranges::any_of(it->second, [&](FnId f) { return funcs_[f].body.has_value(); });
     if (!has_main) report(CompileError("no function `main` found", Span{1, 1}));
     declarations_done_ = true;
 }
@@ -996,7 +996,7 @@ TExprP Sema::constant_init(const Type& ty, const ast::Init* init, bool konst, Sp
     }
     TExprP te = convert(expr(*e), ty, e->span);
     /// Is the (converted) initializer made of literals and arithmetic only?
-    struct IsConst : TExprVisitor<IsConst, bool> {
+    struct IsConst : TExprVisitor<bool> {
         bool texpr_lit(const TExprP&) { return true; }
         bool texpr_unary(const TExprP& x) { return visit_texpr(x->a); }
         bool texpr_cast(const TExprP& x) { return visit_texpr(x->a); }
