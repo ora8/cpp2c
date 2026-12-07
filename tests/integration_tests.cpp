@@ -92,8 +92,8 @@ std::string gpp_stdout(const std::string& name, const std::string& src, const st
     fs::path d = work_dir("gpp-" + name);
     write_file(d / "prog.cpp", src);
     std::string inc = include_dir.empty() ? "" : " -I " + quote(include_dir);
-    RunResult build = run("g++ -std=c++17 -fno-elide-constructors -w" + inc + " -o " + quote((d / "prog").string()) +
-                          " " + quote((d / "prog.cpp").string()) + " 2>&1");
+    RunResult build = run("g++ -std=c++23 -fno-elide-constructors -w" + inc + " -o " +
+                          quote((d / "prog").string()) + " " + quote((d / "prog.cpp").string()) + " 2>&1");
     if (build.code != 0) throw test::Failure{"  g++ rejects " + name + ":\n" + build.out};
     return run(quote((d / "prog").string())).out;
 }
@@ -717,6 +717,59 @@ int main() {
     return 0;
 }
 )");
+}
+
+TEST(deleted_copies_and_operator_bool) {
+    like_gpp("deleted_bool", R"(#include <iostream>
+        class Handle {
+        public:
+            explicit Handle(int id) : id_(id) {}
+            Handle(const Handle&) = delete;
+            Handle& operator=(const Handle&) = delete;
+            explicit operator bool() const { return id_ > 0; }
+            int id() const { return id_; }
+        private:
+            int id_;
+        };
+        class Owner : public Handle {
+        public:
+            Owner() : Handle(3) {}
+        };
+        void use(const Handle& h) { std::cout << (h ? "valid " : "invalid ") << h.id() << "\n"; }
+        int main() {
+            Handle a(5), b(0);
+            Owner o;
+            use(a);
+            use(b);
+            use(o);
+            if (a && !b) std::cout << "a only\n";
+            int n = 0;
+            while (Handle(n - 2)) ++n;
+            std::cout << n << "\n";
+        })");
+}
+
+TEST(format_and_print) {
+    like_gpp("format_print", R"(#include <format>
+        #include <print>
+        #include <string>
+        int main() {
+            std::string s = std::format("{1}{0}|{2:>6.1f}|{3:<4}|{4:^7}|{2}", "b", "a", 2.25, 'c', true);
+            std::println("{} {}", s, s.size());
+            std::print("{:#06x} {:o} {:e} {:G}\n", 255, 64, 1234.5, 1e-7);
+            std::println("{:.0f} {:.1f} {} {} {}", 2.5, 0.05, 1e16, 123456789.0, -0.0);
+            std::println("{:5}|{:<5}|{:+.2f}|{:x>4}", 42, -1, 3.14159, 7u);
+        })");
+}
+
+TEST(format_user_types_through_ostream) {
+    // cpp2c formats other types with their `operator<<` (std::format would need a `std::formatter`)
+    std::string out = stdout_of("format_user_type", R"(#include <iostream>
+        #include <format>
+        struct P { int x, y; };
+        std::ostream& operator<<(std::ostream& os, const P& p) { return os << p.x << ":" << p.y; }
+        int main() { std::cout << std::format("[{}] [{:>6}]", P{1, 2}, P{3, 4}) << "\n"; })");
+    CHECK_EQ(out, std::string("[1:2] [   3:4]\n"));
 }
 
 TEST_MAIN

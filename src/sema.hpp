@@ -179,6 +179,7 @@ struct Func {
     std::vector<Param> params;
     Type ret;
     bool is_explicit = false;  // constructor: not used for implicit conversions
+    bool is_deleted = false;   // `= delete`, also implicit members whose base/field member is deleted
     bool is_static = false, is_const = false, is_virtual = false, is_pure = false,
          is_override = false;
     Access access = Access::Public;
@@ -200,7 +201,7 @@ struct Func {
         for (const auto& p : params) v.push_back(p.ty);
         return v;
     }
-    bool is_defined() const { return body || implicit || builtin; }
+    bool is_defined() const { return body || implicit || builtin || is_deleted; }
 };
 
 struct GlobalVar {
@@ -439,6 +440,11 @@ private:
     TExprP call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& args, Span span);
     TExprP unary(ast::UnOp op, const ast::Expr& x, Span span);
     TExprP binary(ast::BinOp op, const ast::Expr& l, const ast::Expr& r, Span span);
+    std::optional<FnId> stream_method(ClassId cls) const;
+    bool copy_deleted(ClassId c, bool assign) const;
+    void require_copyable(ClassId c, Span span) const;
+    TExprP as_stream(const TExprP& e, Span span);
+    TExprP truth(const TExprP& v, Span span);
     std::optional<FnId> converting_ctor(const TExprP& e, ClassId cls) const;
     TExprP convert_to_class(const TExprP& e, ClassId cls, Span span);
     TExprP builtin_binary(ast::BinOp op, const TExprP& l, const TExprP& r, Span span);

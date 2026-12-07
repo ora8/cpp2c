@@ -174,6 +174,7 @@ struct TFunction {
     std::string c_name;
     Type ret;
     std::vector<std::pair<std::string, Type>> params;
+    std::vector<std::string> unused_params;  // unnamed in C++: `(void)` casts silence -Wunused-parameter
     std::optional<ClassId> downcast_this;
     std::vector<TStmt> body;
     std::vector<TStmt> epilogue;  // runs after the body, also on `return`

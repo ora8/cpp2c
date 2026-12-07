@@ -195,6 +195,20 @@ TEST(nested_classes) {
              " int main() { A a; A::B b; return b.f(a) - 1; }"));
 }
 
+TEST(deleted_functions) {
+    expect("struct A { A() {} A(const A&) = delete; }; int main() { A a; A b = a; }",
+           "`A` cannot be copied (its copy constructor is deleted)");
+    expect("struct A { A& operator=(const A&) = delete; }; int main() { A a; A b; b = a; }",
+           "`A` cannot be assigned (its `operator=` is deleted)");
+    expect("struct A { A() {} A(const A&) = delete; }; void f(A) {} int main() { A a; f(a); }",
+           "cannot be copied");
+    expect("struct A { A() {} A(const A&) = delete; }; struct B : A {}; int main() { B a; B b = a; }",
+           "`B` cannot be copied");
+    expect("struct A { void f() = delete; }; int main() { A a; a.f(); }", "`f` is deleted");
+    expect("#include <sstream>\nint main() { std::ostringstream a; std::ostringstream b = a; }",
+           "cannot be copied");
+}
+
 TEST(preprocessor) {
     expect("#define F(a, b) a + b\nint main() { return F(1); }", "macro `F` expects 2 argument(s), got 1");
     expect("#error This is a test\n", "#error This is a test");

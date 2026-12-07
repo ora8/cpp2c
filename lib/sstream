@@ -1,0 +1,96 @@
+// <sstream> of cpp2c: `std::stringstream`, `std::ostringstream`, `std::istringstream`,
+// written in the C++ subset that cpp2c itself translates.
+//
+// Writing: the object wraps a C stream into memory (POSIX `open_memstream`, see the
+// `cpp_ss_*` functions in the C prelude). Its method `ostream& __stream()` makes it usable
+// wherever a `std::ostream&` is expected – as the derived class is in C++ – so `<<`
+// with numbers, `std::endl` and your own `operator<<(ostream&, const T&)` all work.
+// Reading with `>>` and `getline` parses the text written so far from a read position.
+#pragma once
+
+#include <string>
+
+class stringstream {
+public:
+    stringstream() : state_(cpp_ss_new("")) {}
+    explicit stringstream(const string& text) : state_(cpp_ss_new(text.c_str())) {}
+    ~stringstream() { cpp_ss_free(state_); }
+
+    /// everything written so far
+    string str() const { return string(cpp_ss_str(state_)); }
+    /// replaces the content; reading starts at the beginning again
+    void str(const string& text) { cpp_ss_set(state_, text.c_str()); }
+
+    bool fail() const { return cpp_ss_fail(state_); }
+    bool good() const { return !cpp_ss_fail(state_) && !cpp_ss_eof(state_); }
+    bool eof() const { return cpp_ss_eof(state_); }
+    void clear() { cpp_ss_clear(state_); }
+    explicit operator bool() const { return !cpp_ss_fail(state_); }
+
+    /// the C stream that `<<` writes to (used by the compiler)
+    ostream& __stream() { return cpp_ss_stream(state_); }
+
+    friend stringstream& operator>>(stringstream& in, long& x) {
+        cpp_ss_read_long(in.state_, &x);
+        return in;
+    }
+    friend stringstream& operator>>(stringstream& in, int& x) {
+        long v = 0;
+        cpp_ss_read_long(in.state_, &v);
+        x = (int)v;
+        return in;
+    }
+    friend stringstream& operator>>(stringstream& in, unsigned long& x) {
+        cpp_ss_read_ulong(in.state_, &x);
+        return in;
+    }
+    friend stringstream& operator>>(stringstream& in, unsigned& x) {
+        unsigned long v = 0;
+        cpp_ss_read_ulong(in.state_, &v);
+        x = (unsigned)v;
+        return in;
+    }
+    friend stringstream& operator>>(stringstream& in, double& x) {
+        cpp_ss_read_double(in.state_, &x);
+        return in;
+    }
+    friend stringstream& operator>>(stringstream& in, char& c) {
+        cpp_ss_read_char(in.state_, &c);
+        return in;
+    }
+    /// a word up to the next white space
+    friend stringstream& operator>>(stringstream& in, string& s) {
+        size_t start = 0;
+        size_t n = 0;
+        if (cpp_ss_read_word(in.state_, &start, &n)) s = string(cpp_ss_str(in.state_) + start, n);
+        return in;
+    }
+    /// a line without its '\n'
+    friend stringstream& getline(stringstream& in, string& line) {
+        size_t start = 0;
+        size_t n = 0;
+        if (cpp_ss_read_line(in.state_, &start, &n)) line = string(cpp_ss_str(in.state_) + start, n);
+        return in;
+    }
+
+    // streams cannot be copied (as in C++)
+    stringstream(const stringstream&) = delete;
+    stringstream& operator=(const stringstream&) = delete;
+
+private:
+    void* state_;  // struct cpp_sstream (C prelude)
+};
+
+/// only for writing (in cpp2c `>>` works as well)
+class ostringstream : public stringstream {
+public:
+    ostringstream() {}
+    explicit ostringstream(const string& text) : stringstream(text) {}
+};
+
+/// only for reading
+class istringstream : public stringstream {
+public:
+    istringstream() {}
+    explicit istringstream(const string& text) : stringstream(text) {}
+};

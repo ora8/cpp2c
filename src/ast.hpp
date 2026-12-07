@@ -242,6 +242,7 @@ struct FuncDecl {
     std::unique_ptr<Block> body;
     bool is_const = false, is_virtual = false, is_override = false, is_pure = false,
          is_static = false;
+    bool is_deleted = false;  // `= delete`
     Span span;
 };
 
@@ -257,6 +258,7 @@ struct CtorDecl {
     std::unique_ptr<Block> body;
     bool is_default = false;
     bool is_explicit = false;  // `explicit`: no implicit conversion through this constructor
+    bool is_deleted = false;   // `= delete`
     Span span;
 };
 

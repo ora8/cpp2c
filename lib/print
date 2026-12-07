@@ -1,0 +1,32 @@
+// <print> of cpp2c: `std::print` and `std::println` (C++23), written in the C++ subset
+// that cpp2c itself translates. They use the format strings of <format>:
+//
+//   std::println("{} has {} items, total {:.2f}", name, n, total);
+//   std::print(std::cerr, "warning: {}\n", what);
+#pragma once
+
+#include <format>
+
+template <typename... Args>
+void print(const char* fmt, const Args&... args) {
+    format_to(cout, fmt, args...);
+}
+
+template <typename... Args>
+void println(const char* fmt, const Args&... args) {
+    format_to(cout, fmt, args...);
+    cout << '\n';
+}
+
+inline void println() { cout << '\n'; }
+
+template <typename... Args>
+void print(ostream& os, const char* fmt, const Args&... args) {
+    format_to(os, fmt, args...);
+}
+
+template <typename... Args>
+void println(ostream& os, const char* fmt, const Args&... args) {
+    format_to(os, fmt, args...);
+    os << '\n';
+}

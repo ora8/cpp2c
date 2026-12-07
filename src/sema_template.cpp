@@ -431,6 +431,7 @@ struct Subst {
         r.is_virtual = f.is_virtual;
         r.is_override = f.is_override;
         r.is_pure = f.is_pure;
+        r.is_deleted = f.is_deleted;
         r.is_static = f.is_static;
         r.span = f.span;
         return r;
@@ -451,6 +452,7 @@ struct Subst {
         fn_packs = saved;
         r.is_default = c.is_default;
         r.is_explicit = c.is_explicit;
+        r.is_deleted = c.is_deleted;
         r.span = c.span;
         return r;
     }

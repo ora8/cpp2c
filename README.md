@@ -143,8 +143,9 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
 
 - `#include "file"` searches relative to the including file, then in the `-I` paths;
   `#include <file>` searches in the `-I` paths. Known standard headers (`<iostream>`,
-  `<cmath>`, …) are skipped, the library is built in. `<string>`, `<vector>` and
-  `<initializer_list>` come from cpp2c's own library (see below). Other standard headers
+  `<cmath>`, …) are skipped, the library is built in. `<string>`, `<vector>`,
+  `<initializer_list>`, `<sstream>`, `<format>` and `<print>` come from cpp2c's own library
+  (see below). Other standard headers
   (`<map>`, `<memory>`, …) are reported as not supported.
 - `#pragma once` and classic include guards
 - `#define` / `#undef` for object-like and function-like macros, with `#` (stringizing), `##`
@@ -313,7 +314,7 @@ p.write(42);  p.write<int>('A');  Log::twice<double>(1.25);  z.template advance<
   `virtual`. Every instance is only translated when it is used
   (`Box_d_convert_t0_i` for `Box<double>::convert<int>`).
 
-## Standard library: `std::string` and `std::vector`
+## Standard library: strings, vectors, string streams, `std::format` and `std::print`
 
 ```cpp
 #include <string>
@@ -323,10 +324,15 @@ std::vector<std::string> names = {"Ada", "Grace"};
 names.push_back("Linus");
 for (const auto& n : names) std::cout << n << " has " << n.size() << " letters\n";
 std::string s = "Hello, " + names[0] + "!";
+
+std::istringstream in("12 3.5 word");
+int n; double d; std::string w;
+in >> n >> d >> w;
+std::println("{:>5}|{:.2f}|{:#x}|{}", w, d, n, std::format("{1}{0}", "b", "a"));
 ```
 
-`std::string` and `std::vector<T>` are not built into the compiler. They are ordinary C++
-in the files `lib/string`, `lib/vector` and `lib/initializer_list`, written in the subset
+None of this is built into the compiler. It is ordinary C++ in the files `lib/string`,
+`lib/vector`, `lib/initializer_list`, `lib/sstream`, `lib/format` and `lib/print`, written in the subset
 that cpp2c understands. CMake embeds them into the program, and `#include <vector>`
 hands that text to the preprocessor like any header. So the library is translated
 like user code: `vector<int>` becomes `struct vector_i` with functions such as
@@ -335,12 +341,26 @@ like user code: `vector<int>` becomes `struct vector_i` with functions such as
 - `string`: construction from `const char*`, copy, `+`, `+=`, `==`/`!=`/`<`/…, also with
   `const char*`, `size`/`length`/`empty`, `[]`, `c_str`, `push_back`/`pop_back`, `substr`,
   `find` (character or string, `string::npos`), `compare`, `reserve`/`resize`/`clear`,
-  `begin`/`end`, `<<` on `std::cout`, `to_string(long)`
+  `begin`/`end`, `<<` on `std::cout`, `to_string(long)`. Short strings (up to 15 characters)
+  live in the object itself, without `malloc` ("small string optimization", as in libstdc++);
+  longer ones grow geometrically on the heap.
 - `vector<T>`: `vector()`, `vector(n)`, `vector(n, value)`, brace lists (`{1, 2, 3}`), copy,
   `push_back`/`pop_back`, `[]`, `front`/`back`, `size`/`empty`/`capacity`,
   `reserve`/`resize`/`clear`, `begin`/`end` (pointers), `insert`/`erase` at a position, `==`/`!=`
 - `initializer_list<T>`: for a brace list the compiler puts the elements into a hidden array
   that lives until the end of the full expression, as in C++
+- `ostringstream`, `istringstream`, `stringstream`: `<<` (everything that works on `std::cout`,
+  including own `operator<<`), `>>` for integers, `double`, `char` and `string`,
+  `getline(stream, line)`, `str()`/`str(s)`, `good`/`fail`/`eof`/`clear`, `if (in >> x)` and
+  `while (getline(in, line))`; a string stream can be passed where `std::ostream&` is expected.
+  In C a stream is a POSIX `open_memstream`/`FILE *`. String streams cannot be copied (`= delete`).
+- `std::format(fmt, args...)`, `std::print`/`std::println` (also with `std::cout`/`std::cerr` as first
+  argument, and `println()`): `{}`, `{0}`, `{{`/`}}` and the format specification
+  `[[fill]align][sign][#][0][width][.precision][type]` with the types `d x X o b B c s e E f F g G`.
+  Without a type, `double` is written as by `std::format`: the shortest form that reads back
+  exactly. Other types are formatted with their `operator<<` (real C++ needs a
+  `std::formatter` specialization for that). The format string is checked at run time,
+  not at compile time: an error ends the program with a message.
 
 Differences to the real library: the elements of a vector live in an array from `new T[n]`,
 so all `capacity()` slots hold constructed objects. `T` therefore needs a default constructor
@@ -359,6 +379,10 @@ The library needed a few language features, which user code can use as well:
 - implicit conversion through a constructor (`f("text")` for `f(const string&)`), unless
   the constructor is `explicit`
 - overloading on `const`: `T& operator[](size_t)` next to `const T& operator[](size_t) const`
+- `= delete` for constructors and methods; implicit copy constructors and assignment operators
+  are deleted when those of a base class or field are
+- `explicit operator bool()`, used in conditions, with `!`, `&&` and `||`
+- operators `>>`, unnamed parameters
 
 ## Nested classes
 
@@ -437,7 +461,7 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
   exact, promotion, conversion, conversion through a constructor; ambiguities are detected),
   and of methods on `const`
 - operator overloading as a method or free function: `+ - * / % == != < <= > >= ! = += -=
-  *= /= [] <<`, also `ostream& operator<<(ostream&, const T&)`
+  *= /= [] << >>`, also `ostream& operator<<(ostream&, const T&)`, and `operator bool`
 
 **Other**
 - references `T&`/`const T&` as parameters, local variables and return values
@@ -524,15 +548,15 @@ behaving like the first error to the outside); `all()` returns all of them.
 
 ## Limitations
 
-Not supported: the standard library apart from `std::string`, `std::vector` and
-`std::initializer_list` (no `<map>`, `<memory>`, `<functional>`, `<sstream>`, …),
+Not supported: the standard library apart from `<string>`, `<vector>`, `<initializer_list>`,
+`<sstream>`, `<format>` and `<print>` (no `<map>`, `<memory>`, `<functional>`, …),
 methods of partial specializations outside the class, forward declarations of
 specializations, several packs in one function template, the general comma operator
 (only in fold expressions), member class templates, specializations of member templates,
 methods of nested classes of a class template outside the class,
 dependent names of template parameters (`typename T::x`), multiple and virtual inheritance, `namespace` (except
 `std`), `enum`, `switch`, exceptions, lambdas, move semantics (`T&&`), `operator()`,
-`++`/`--` as overloaded operators, conversion operators, nested brace lists, global objects
+`++`/`--` as overloaded operators, conversion operators other than `operator bool`, nested brace lists, global objects
 of class type, static local variables, `sizeof`.
 
 The order in which function arguments are evaluated is unspecified in C++.
@@ -559,7 +583,7 @@ side effects the output may therefore differ.
 | `src/arena.hpp`           | arena allocator for AST and TIR nodes                                |
 | `src/compiler.*`          | interface `cpp2c::compile()`                                         |
 | `src/std_headers.hpp`     | `builtin_header()`: the embedded headers from `lib/` (`std_headers.cpp` is generated by CMake) |
-| `lib/`                    | the standard library of cpp2c in C++: `string`, `vector`, `initializer_list` |
+| `lib/`                    | the standard library of cpp2c in C++: `string`, `vector`, `initializer_list`, `sstream`, `format`, `print` |
 | `src/main.cpp`            | command-line program                                                 |
 
 Errors are thrown as `cpp2c::CompileError` (with position) and printed by the main
@@ -597,6 +621,7 @@ dispatch instead of a virtual `accept()`. The derived visitor is found with C++2
 | `variadic.cpp`     | parameter packs, recursive `print`, fold expressions, `Tuple<Ts...>`, value packs |
 | `member_templates.cpp` | method and constructor templates, definition with two headers, `obj.template f<N>()` |
 | `containers.cpp`   | `std::string` and `std::vector` from cpp2c's own library, brace lists, range-based `for` |
+| `text.cpp`         | `std::ostringstream`/`std::istringstream`, `std::format`, `std::print`/`std::println` |
 | `nested.cpp`       | `Bank::Account` with access to `Bank`, `List<T>::Node`/`Iterator`, three levels |
 | `semantic_errors.cpp` | intentionally faulty: six semantic errors in one pass, follow-up errors suppressed (output in `semantic_errors.errors`) |
 | `syntax_errors.cpp` | intentionally faulty: six syntax errors, the parser continues after each (output in `syntax_errors.errors`) |
@@ -614,7 +639,7 @@ A small test framework of its own (`tests/test.hpp`), no external dependencies:
   declaration vs. expression, templates), types, code generation
 - `error_tests`: error messages and their positions
 - `integration_tests`: all examples against `*.expected` **and against g++**
-  (`-std=c++17 -fno-elide-constructors`) as well as targeted semantic tests, e.g. order
+  (`-std=c++23 -fno-elide-constructors`) as well as targeted semantic tests, e.g. order
   of construction and destruction, virtual calls in constructors, slicing, temporary
   objects, assignment, `continue` with objects in the loop body, templates (inheritance,
   deduction, object arrays), specializations with objects, compile-time constants,

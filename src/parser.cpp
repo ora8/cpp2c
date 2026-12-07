@@ -690,9 +690,10 @@ private:
                     case P::Plus: case P::Minus: case P::Star: case P::Slash: case P::Percent:
                     case P::EqEq: case P::Ne: case P::Lt: case P::Le: case P::Gt: case P::Ge:
                     case P::Bang: case P::Assign: case P::PlusEq: case P::MinusEq:
-                    case P::StarEq: case P::SlashEq: case P::Shl:
-                        n.name = p_symbol(t.p);
-                        return n;
+                    case P::StarEq:
+                    case P::SlashEq:
+                    case P::Shl:
+                    case P::Shr: n.name = p_symbol(t.p); return n;
                     default: break;
                 }
             }
@@ -908,8 +909,13 @@ private:
         f.is_const = eat_kw(Kw::Const);
         f.is_override = eat_kw(Kw::Override);
         if (eat(P::Assign)) {
+            if (eat_kw(Kw::Delete)) {
+                f.is_deleted = true;
+                expect(P::Semi);
+                return f;
+            }
             const Token& t = bump();
-            if (t.kind != TokKind::Int || t.ival != 0) error("only `= 0` is allowed here");
+            if (t.kind != TokKind::Int || t.ival != 0) error("only `= 0` and `= delete` are allowed here");
             f.is_pure = true;
         }
         if (eat(P::Semi)) return f;
@@ -923,9 +929,13 @@ private:
         c.span = sp;
         c.params = params();
         if (eat(P::Assign)) {
-            if (!eat_kw(Kw::Default)) error("only `= default` is allowed here");
+            if (eat_kw(Kw::Delete))
+                c.is_deleted = true;
+            else if (eat_kw(Kw::Default))
+                c.is_default = true;
+            else
+                error("only `= default` and `= delete` are allowed here");
             expect(P::Semi);
-            c.is_default = true;
             return c;
         }
         if (eat(P::Colon)) {
@@ -1144,6 +1154,24 @@ private:
             m.span = sp;
             m.ctor = ctor_rest(sp);
             m.ctor.is_explicit = spec.is_explicit;
+            out.push_back(std::move(m));
+            return;
+        }
+        if (peek().is_kw(Kw::Operator) && peek(1).is_kw(Kw::Bool)) {
+            // conversion operator `operator bool()`: no return type in front, it returns `bool`
+            bump();
+            bump();
+            FnName name;
+            name.is_operator = true;
+            name.name = " bool";  // displayed as `operator bool`
+            AType b = AType::simple(AType::PrimT);
+            b.prim = Prim::Bool;
+            Member m;
+            m.kind = MK::Method;
+            m.access = access;
+            m.span = sp;
+            m.func = func_rest(name, b, sp);
+            if (!m.func.params.empty()) fail("`operator bool` takes no parameters", sp);
             out.push_back(std::move(m));
             return;
         }

@@ -190,6 +190,39 @@ void Sema::require_defined(ClassId owner, const StaticInfo& st, Span span) const
 
 // ----- Conversions -------------------------------------------------------------
 
+/// Library stream classes (`std::ostringstream`, … in lib/sstream) have a method
+/// `ostream& __stream()`. Like the derived class in C++, such an object can be used
+/// wherever a `std::ostream&` is expected: with `<<`, as an argument, for a reference.
+std::optional<FnId> Sema::stream_method(ClassId cls) const {
+    auto ms = find_methods(cls, "__stream");
+    if (!ms) return std::nullopt;
+    for (FnId f : *ms)
+        if (funcs_[f].params.empty() && funcs_[f].ret.is(TypeKind::Ref) &&
+            funcs_[f].ret.elem().is(TypeKind::Ostream))
+            return f;
+    return std::nullopt;
+}
+
+/// `e` as a stream: a stream itself or the stream of a library stream object, else null.
+TExprP Sema::as_stream(const TExprP& e, Span span) {
+    if (e->ty.is(TypeKind::Ostream)) return e;
+    if (!e->ty.is_class()) return nullptr;
+    auto f = stream_method(e->ty.cls);
+    if (!f) return nullptr;
+    if (e->konst) fail("cannot write to a `const` stream", span);
+    return make_call(*f, e, {}, false, span);
+}
+
+/// An object with `operator bool()` in a condition, with `!`, `&&` or `||`
+/// (C++ "contextual conversion to bool", also for `explicit operator bool`).
+TExprP Sema::truth(const TExprP& v, Span span) {
+    if (!v->ty.is_class()) return v;
+    auto ms = find_methods(v->ty.cls, "operator bool");
+    if (!ms) return v;
+    FnId f = resolve(*ms, &v, {}, "operator bool", span);
+    return make_call(f, v, {}, false, span);
+}
+
 /// Converting constructor of `cls` for the value `e` (a "user-defined conversion" in C++):
 /// a constructor that is not `explicit` and can be called with `e` as its only argument
 /// through a standard conversion. Only one conversion is applied, so arguments of class
@@ -235,7 +268,12 @@ std::optional<int> Sema::rank(const TExprP& e, const Type& to) const {
         case TypeKind::Ref: {
             const Type& t = to.elem();
             bool c = to.konst;
-            if (t.is(TypeKind::Ostream)) return et.is(TypeKind::Ostream) ? std::optional<int>(0) : std::nullopt;
+            if (t.is(TypeKind::Ostream)) {
+                if (et.is(TypeKind::Ostream)) return 0;
+                // derived → base, as `std::ostringstream` → `std::ostream&`
+                if (et.is_class() && !e->konst && stream_method(et.cls)) return 2;
+                return std::nullopt;
+            }
             bool const_ok = c || !e->konst;
             if (t.is_class() && et.is_class()) {
                 if (!(const_ok && (e->lvalue || c))) return std::nullopt;
@@ -332,8 +370,9 @@ TArg Sema::convert_arg(const TExprP& e, const Type& to, Span span) {
         const Type& t = to.elem();
         bool c = to.konst;
         if (t.is(TypeKind::Ostream)) {
-            if (!e->ty.is(TypeKind::Ostream)) fail("a stream (`std::ostream&`) is expected here", span);
-            a.e = e;
+            TExprP s = as_stream(e, span);
+            if (!s) fail("a stream (`std::ostream&`) is expected here", span);
+            a.e = s;
             return a;
         }
         bool const_ok = c || !e->konst;
@@ -358,6 +397,7 @@ TArg Sema::convert_arg(const TExprP& e, const Type& to, Span span) {
         fail("`" + type_name(e->ty) + "` cannot be bound to `" + type_name(to) + "`", span);
     }
     if (to.is_class()) {
+        if (e->lvalue) require_copyable(to.cls, span);
         a.kind = ArgK::ClassVal;
         a.e = class_value(e, to.cls, span);
         a.cls = to.cls;
@@ -485,6 +525,7 @@ TExprP Sema::make_call(FnId f, TExprP obj, const std::vector<TExprP>& args, bool
     funcs_[f].used = true;
     ensure_return_type(f, span);
     const Func func = funcs_[f];
+    if (func.is_deleted) fail("`" + func.name + "` is deleted (`= delete`)", span);
     bool dispatch = func.is_virtual && !qualified && !func.is_static;
     if (!func.is_defined() && !dispatch) fail("`" + func.name + "` is declared but not defined", span);
     if (func.cls) check_access(*func.cls, func.access, func.name, span);
@@ -580,6 +621,9 @@ TExprP Sema::assign_class(const TExprP& dst, const TExprP& src, Span span) {
     if (!f) {
         fail("no matching `operator=` for `" + type_name(dst->ty) + "` and `" + type_name(src->ty) + "`", span);
     }
+    if (funcs_[*f].is_deleted) {
+        fail("`" + classes_[c].name + "` cannot be assigned (its `operator=` is deleted)", span);
+    }
     if (funcs_[*f].implicit == Implicit::Assign) {
         auto e = mk_lv(TKind::ClassAssign, Type::class_(c), false);
         e->a = dst;
@@ -598,9 +642,16 @@ void Sema::require_concrete(ClassId c, Span span) const {
     }
 }
 
+/// Copying an object of class `c` (by-value argument, `auto x = obj;`, `return obj;`).
+void Sema::require_copyable(ClassId c, Span span) const {
+    if (copy_deleted(c, false))
+        fail("`" + classes_[c].name + "` cannot be copied (its copy constructor is deleted)", span);
+}
+
 VarInitP Sema::ctor_call(FnId f, const std::vector<TExprP>& args, Span span) {
     funcs_[f].used = true;
     const Func func = funcs_[f];
+    if (func.is_deleted) fail("`" + func.name + "` is deleted (`= delete`)", span);
     if (func.cls) check_access(*func.cls, func.access, func.name, span);
     if (!func.is_defined()) fail("constructor `" + func.name + "` is declared but not defined", span);
     auto v = vi(VIK::Ctor);
@@ -617,6 +668,7 @@ VarInitP Sema::default_init(ClassId c, Span span) {
 
 VarInitP Sema::ctor_init(ClassId c, std::vector<TExprP> args, bool brace, Span span) {
     if (args.size() == 1 && args[0]->ty.is_class() && is_derived(args[0]->ty.cls, c)) {
+        if (args[0]->lvalue) require_copyable(c, span);
         return vi_expr(class_value(args[0], c, span));
     }
     if (brace && !args.empty()) {
@@ -865,9 +917,15 @@ TExprP Sema::expr_cond(const ast::Expr& e) {
     TExprP cv = cond(*e.a);
     TExprP av = expr(*e.b);
     TExprP bv = expr(*e.c);
-    const Type &x = av->ty, &y = bv->ty;
+    // an array operand becomes a pointer to its first element, as in C++
+    auto decay = [](const TExprP& v) {
+        return v->ty.is(TypeKind::Array) ? Type::ptr(v->ty.elem(), v->konst) : v->ty;
+    };
+    const Type x = decay(av), y = decay(bv);
     Type ty;
     if (x.is_arith() && y.is_arith()) ty = Type::of(common(x.prim, y.prim));
+    else if (x.is(TypeKind::Ptr) && y.is(TypeKind::Ptr) && x.elem() == y.elem() && x.konst != y.konst)
+        ty = Type::ptr(x.elem(), true);  // `char*` and `const char*` → `const char*`
     else if (x.is(TypeKind::Ptr) && y.is(TypeKind::NullPtr)) ty = x;
     else if (x.is(TypeKind::NullPtr) && y.is(TypeKind::Ptr)) ty = y;
     else if (x == y && (x.is(TypeKind::Ptr) || x.is_void())) ty = x;
@@ -975,7 +1033,7 @@ TExprP Sema::expr_delete(const ast::Expr& e) {
 }
 
 TExprP Sema::cond(const ast::Expr& e) {
-    TExprP v = expr(e);
+    TExprP v = truth(expr(e), e.span);
     if (!(v->ty.is_scalar() || v->ty.is(TypeKind::Array))) {
         fail("condition of type `" + type_name(v->ty) + "` is not allowed", e.span);
     }
@@ -1133,8 +1191,12 @@ TExprP Sema::unary(UnOp op, const ast::Expr& x, Span span) {
         const char* sym = nullptr;
         if (op == UnOp::Neg) sym = "-";
         else if (op == UnOp::Plus) sym = "+";
-        else if (op == UnOp::Not) sym = "!";
-        else if (op == UnOp::Addr) {
+        else if (op == UnOp::Not) {
+            sym = "!";
+            if (!find_methods(v->ty.cls, "operator!") && find_methods(v->ty.cls, "operator bool")) {
+                return unary_node(TKind::Unary, "!", truth(v, span), Type::of(Prim::Bool));
+            }
+        } else if (op == UnOp::Addr) {
             if (!v->lvalue) fail("address of a temporary object", span);
             return unary_node(TKind::AddrOf, "", v, Type::ptr(v->ty, v->konst));
         } else {
@@ -1182,6 +1244,10 @@ TExprP Sema::unary(UnOp op, const ast::Expr& x, Span span) {
 
 TExprP Sema::binary(BinOp op, const ast::Expr& l, const ast::Expr& r, Span span) {
     TExprP lv = expr(l);
+    if (op == BinOp::Shl && lv->ty.is_class()) {
+        if (TExprP s = as_stream(lv, span)) lv = s;  // `oss << x` writes to the stream of `oss`
+    }
+    if (op == BinOp::And || op == BinOp::Or) lv = truth(lv, l.span);
     if (op == BinOp::Shl && lv->ty.is(TypeKind::Ostream)) {
         auto print = mk(TKind::Print, Type::ostream());
         print->a = lv;
@@ -1209,6 +1275,7 @@ TExprP Sema::binary(BinOp op, const ast::Expr& l, const ast::Expr& r, Span span)
         return overloaded("<<", lv, &rv, span);
     }
     TExprP rv = expr(r);
+    if (op == BinOp::And || op == BinOp::Or) rv = truth(rv, r.span);
     if (lv->ty.is_class() || rv->ty.is_class()) return overloaded(ast::binop_symbol(op), lv, &rv, span);
     return builtin_binary(op, lv, rv, span);
 }

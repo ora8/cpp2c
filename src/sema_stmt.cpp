@@ -297,7 +297,8 @@ void Sema::stmt_return(const ast::Stmt& s, std::vector<TStmt>& out) {
     if (ret.is(TypeKind::Ref)) {
         const Type& t = ret.elem();
         if (t.is(TypeKind::Ostream)) {
-            if (!v->ty.is(TypeKind::Ostream)) fail("a stream is returned here", e.span);
+            v = as_stream(v, e.span);
+            if (!v) fail("a stream is returned here", e.span);
             r.e = v;
             out.push_back(r);
             return;
@@ -315,6 +316,7 @@ void Sema::stmt_return(const ast::Stmt& s, std::vector<TStmt>& out) {
         ClassId c = ret.cls;
         TExprP value;
         if (v->ty.is_class() && is_derived(v->ty.cls, c)) {
+            if (v->lvalue) require_copyable(c, e.span);
             value = class_value(v, c, e.span);
         } else {
             value = mk(TKind::Construct, ret);
@@ -353,6 +355,7 @@ void Sema::var_decl(const ast::VarDecl& d, std::vector<TStmt>& out) {
         }
         if (ty.is(TypeKind::Array)) ty = Type::ptr(ty.elem(), v->konst);
         if (ty.is_class()) require_concrete(ty.cls, span);
+        if (ty.is_class() && v->lvalue) require_copyable(ty.cls, span);
         VarInitP init = ty.is_class() ? vi_expr(class_value(v, ty.cls, span)) : vi_expr(v);
         auto destroy = destroy_of(ty);
         std::string name = declare_local(d.name, ty, d.konst, LocalMode::Direct, span);
@@ -404,7 +407,8 @@ void Sema::ref_decl(const ast::VarDecl& d, const Type& t, bool c, std::vector<TS
     else fail("a reference needs exactly one initializer", span);
     TExprP v = expr(*e);
     if (t.is(TypeKind::Ostream)) {
-        if (!v->ty.is(TypeKind::Ostream)) fail("a stream is expected here", e->span);
+        v = as_stream(v, e->span);
+        if (!v) fail("a stream is expected here", e->span);
         std::string name = declare_local(d.name, Type::ostream(), false, LocalMode::Direct, span);
         out.push_back(decl_stmt(name, Type::ostream(), vi_expr(v), std::nullopt));
         return;
@@ -490,7 +494,10 @@ TFunction Sema::check_function(FnId fid) {
         std::string cname;
         if (f.implicit) cname = "other";  // implicit copy functions refer to it this way
         else if (p.name) cname = declare_local(*p.name, lty, konst, mode, p.span);
-        else cname = "_p" + std::to_string(i);
+        else {
+            cname = "_p" + std::to_string(i);
+            tf.unused_params.push_back(cname);
+        }
         tf.params.emplace_back(cname, cty);
     }
     tf.ret = (f.kind == FnKind::Ctor || f.kind == FnKind::Dtor) ? Type::void_() : lower_ret(f.ret);

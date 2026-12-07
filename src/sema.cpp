@@ -16,15 +16,22 @@ namespace sema {
 namespace {
 
 /// Names that are already taken in the generated C code (keywords of C,
-/// functions and macros from stdio.h, stdlib.h, string.h, math.h).
-constexpr std::string_view C_RESERVED[] = {  // string_view: comparison without strlen
-    "restrict", "_Bool", "_Noreturn", "NULL", "EOF", "stdin", "stdout", "stderr", "errno",
-    "assert", "printf", "fprintf", "sprintf", "snprintf", "puts", "fputs", "putchar", "fputc",
-    "getchar", "fflush", "fopen", "fclose", "remove", "rename", "malloc", "calloc", "realloc",
-    "free", "exit", "abort", "atoi", "atol", "atof", "abs", "labs", "div", "rand", "srand",
-    "qsort", "system", "getenv", "memset", "memcpy", "memcmp", "strlen", "strcpy", "strcmp",
-    "sqrt", "pow", "sin", "cos", "tan", "exp", "log", "log10", "floor", "ceil", "fabs", "fmod",
-    "round", "trunc", "fmin", "fmax", "main", "this", "signed", "unsigned", "inline",
+/// functions and macros from stdio.h, stdlib.h, string.h, math.h, ctype.h, errno.h, and the
+/// POSIX functions that `_POSIX_C_SOURCE` makes visible).
+constexpr std::string_view C_RESERVED[] = {
+    // string_view: comparison without strlen
+    "restrict", "_Bool",   "_Noreturn", "NULL",    "EOF",     "stdin",    "stdout",         "stderr",
+    "errno",    "assert",  "printf",    "fprintf", "sprintf", "snprintf", "puts",           "fputs",
+    "putchar",  "fputc",   "getchar",   "fflush",  "fopen",   "fclose",   "remove",         "rename",
+    "malloc",   "calloc",  "realloc",   "free",    "exit",    "abort",    "atoi",           "atol",
+    "atof",     "abs",     "labs",      "div",     "rand",    "srand",    "qsort",          "system",
+    "getenv",   "memset",  "memcpy",    "memcmp",  "strlen",  "strcpy",   "strcmp",         "sqrt",
+    "pow",      "sin",     "cos",       "tan",     "exp",     "log",      "log10",          "floor",
+    "ceil",     "fabs",    "fmod",      "round",   "trunc",   "fmin",     "fmax",           "main",
+    "this",     "signed",  "unsigned",  "inline",  "getline", "getdelim", "open_memstream", "fmemopen",
+    "fileno",   "popen",   "pclose",    "dprintf", "strdup",  "strndup",  "stpcpy",         "strtol",
+    "strtoul",  "strtod",  "ERANGE",    "EDOM",    "isspace", "isdigit",  "isalpha",        "isalnum",
+    "isupper",  "islower", "isprint",   "ispunct", "toupper", "tolower",
 };
 
 bool starts_with(const std::string& s, const std::string& p) { return s.rfind(p, 0) == 0; }
@@ -43,10 +50,12 @@ std::string op_word(const std::string& sym, bool unary) {
     if (unary && sym == "-") return "neg";
     if (unary && sym == "+") return "pos";
     static const std::pair<const char*, const char*> words[] = {
-        {"+", "add"}, {"-", "sub"}, {"*", "mul"}, {"/", "div"}, {"%", "mod"}, {"==", "eq"},
-        {"!=", "ne"}, {"<", "lt"}, {"<=", "le"}, {">", "gt"}, {">=", "ge"}, {"!", "not"},
-        {"=", "assign"}, {"+=", "add_assign"}, {"-=", "sub_assign"}, {"*=", "mul_assign"},
-        {"/=", "div_assign"}, {"[]", "index"}, {"<<", "shl"},
+        {"+", "add"},         {"-", "sub"},         {"*", "mul"},         {"/", "div"},
+        {"%", "mod"},         {"==", "eq"},         {"!=", "ne"},         {"<", "lt"},
+        {"<=", "le"},         {">", "gt"},          {">=", "ge"},         {"!", "not"},
+        {"=", "assign"},      {"+=", "add_assign"}, {"-=", "sub_assign"}, {"*=", "mul_assign"},
+        {"/=", "div_assign"}, {"[]", "index"},      {"<<", "shl"},        {">>", "shr"},
+        {" bool", "bool"},
     };
     for (const auto& [s, w] : words)
         if (sym == s) return w;
@@ -131,6 +140,40 @@ void Sema::add_builtins() {
         {"exit", {i}, Type::void_(), false},
         {"strlen", {cstr}, Type::of(Prim::ULong), false},
     };
+    // runtime of the string streams (lib/sstream), see the C prelude in codegen.cpp
+    Type vp = Type::ptr(Type::void_(), false);
+    Type b = Type::of(Prim::Bool);
+    Type sizep = Type::ptr(Type::of(Prim::ULong), false);
+    std::vector<B> streams = {
+        {"cpp_ss_new", {cstr}, vp, false},
+        {"cpp_ss_free", {vp}, Type::void_(), false},
+        {"cpp_ss_stream", {vp}, Type::ostream(), false},
+        {"cpp_ss_str", {vp}, cstr, false},
+        {"cpp_ss_set", {vp, cstr}, Type::void_(), false},
+        {"cpp_ss_fail", {vp}, b, false},
+        {"cpp_ss_eof", {vp}, b, false},
+        {"cpp_ss_clear", {vp}, Type::void_(), false},
+        {"cpp_ss_read_long", {vp, Type::ptr(Type::of(Prim::Long), false)}, b, false},
+        {"cpp_ss_read_ulong", {vp, sizep}, b, false},
+        {"cpp_ss_read_double", {vp, Type::ptr(d, false)}, b, false},
+        {"cpp_ss_read_char", {vp, Type::ptr(Type::of(Prim::Char), false)}, b, false},
+        {"cpp_ss_read_word", {vp, sizep, sizep}, b, false},
+        {"cpp_ss_read_line", {vp, sizep, sizep}, b, false},
+    };
+    list.insert(list.end(), streams.begin(), streams.end());
+    // formatting of one value for <format>/<print> (lib/format)
+    Type os = Type::ref(Type::ostream(), false);
+    Type ul = Type::of(Prim::ULong);
+    std::vector<B> fmt = {
+        {"cpp_fmt_str", {os, cstr, ul, cstr}, Type::void_(), false},
+        {"cpp_fmt_long", {os, cstr, ul, Type::of(Prim::Long)}, Type::void_(), false},
+        {"cpp_fmt_ulong", {os, cstr, ul, ul}, Type::void_(), false},
+        {"cpp_fmt_char", {os, cstr, ul, Type::of(Prim::Char)}, Type::void_(), false},
+        {"cpp_fmt_bool", {os, cstr, ul, b}, Type::void_(), false},
+        {"cpp_fmt_double", {os, cstr, ul, d}, Type::void_(), false},
+        {"cpp_fmt_fail", {cstr}, Type::void_(), false},
+    };
+    list.insert(list.end(), fmt.begin(), fmt.end());
     for (auto& b : list) {
         Func f;
         f.name = b.name;
@@ -526,7 +569,9 @@ FnId Sema::declare_method(ClassId id, const ast::FuncDecl& f, Access access) {
     }
     if (f.name.is_operator) {
         const std::string& op = f.name.name;
-        bool ok = op == "!" ? params.empty() : (op == "-" || op == "+") ? params.size() <= 1 : params.size() == 1;
+        bool ok = (op == "!" || op == " bool") ? params.empty()
+                  : (op == "-" || op == "+")   ? params.size() <= 1
+                                               : params.size() == 1;
         if (!ok || f.is_static) fail("`operator" + op + "` has the wrong number of parameters as a method", f.span);
     }
     std::vector<Type> types;
@@ -552,6 +597,7 @@ FnId Sema::declare_method(ClassId id, const ast::FuncDecl& f, Access access) {
     func.is_const = f.is_const;
     func.is_virtual = f.is_virtual;
     func.is_pure = f.is_pure;
+    func.is_deleted = f.is_deleted;
     func.is_override = f.is_override;
     func.access = access;
     if (f.body) func.body = Body{nullptr, f.body.get()};
@@ -577,6 +623,7 @@ void Sema::declare_ctor(ClassId id, const ast::CtorDecl& c, Access access) {
     f.self_class = id;
     f.span = c.span;
     f.is_explicit = c.is_explicit;
+    f.is_deleted = c.is_deleted;
     f.params = std::move(params);
     f.access = access;
     if (c.is_default) {
@@ -594,7 +641,31 @@ void Sema::declare_ctor(ClassId id, const ast::CtorDecl& c, Access access) {
     if (is_default) cls.default_ctor = fid;
 }
 
+/// The copy constructor (`assign` = false) or copy assignment of class `c` is deleted.
+bool Sema::copy_deleted(ClassId c, bool assign) const {
+    const Class& k = classes_[c];
+    if (!assign) return k.copy_ctor && funcs_[*k.copy_ctor].is_deleted;
+    for (FnId m : k.methods) {
+        const Func& f = funcs_[m];
+        if (f.name == "operator=" && f.params.size() == 1 && f.params[0].ty.unref() == Type::class_(c))
+            return f.is_deleted;
+    }
+    return false;
+}
+
 void Sema::add_implicit_members(ClassId id) {
+    // As in C++, an implicit copy member is deleted if the one of a base class or of a
+    // field is deleted (e.g. `ostringstream` cannot be copied because `stringstream` cannot).
+    auto parts_deleted = [&](bool assign) {
+        const Class& c = classes_[id];
+        if (c.base && copy_deleted(*c.base, assign)) return true;
+        for (const FieldInfo& f : c.fields) {
+            Type t = f.ty;
+            while (t.is(TypeKind::Array)) t = t.elem();
+            if (t.is_class() && copy_deleted(t.cls, assign)) return true;
+        }
+        return false;
+    };
     const std::string name = classes_[id].name;
     const Span span = classes_[id].span;
     Type self_ref = Type::ref(Type::class_(id), true);
@@ -626,6 +697,7 @@ void Sema::add_implicit_members(ClassId id) {
         Func f = base_func(name, FnKind::Ctor);
         f.implicit = Implicit::CopyCtor;
         f.params = {other(self_ref)};
+        f.is_deleted = parts_deleted(false);
         FnId fid = add_func(std::move(f));
         classes_[id].ctors.push_back(fid);
         classes_[id].copy_ctor = fid;
@@ -646,6 +718,7 @@ void Sema::add_implicit_members(ClassId id) {
         Func f = base_func("operator=", FnKind::Method);
         f.implicit = Implicit::Assign;
         f.params = {other(self_ref)};
+        f.is_deleted = parts_deleted(true);
         f.ret = Type::ref(Type::class_(id), false);
         FnId fid = add_func(std::move(f));
         classes_[id].methods.push_back(fid);
@@ -915,7 +988,7 @@ TProgram Sema::check_all() {
             done.resize(funcs_.size(), false);
             if (done[fid]) continue;
             const Func& f = funcs_[fid];
-            if (f.builtin || (f.is_pure && !f.body) || (f.lazy && !f.used)) continue;
+            if (f.builtin || f.is_deleted || (f.is_pure && !f.body) || (f.lazy && !f.used)) continue;
             bool needed;
             if (!f.implicit) {
                 needed = f.body.has_value();

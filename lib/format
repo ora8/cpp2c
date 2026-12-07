@@ -1,0 +1,107 @@
+// <format> of cpp2c: `std::format`, written in the C++ subset that cpp2c itself translates.
+//
+//   std::string s = std::format("{} + {} = {:>5.2f}, hex {:#x}", 1, 2, 3.0, 255);
+//
+// Replacement fields: `{}` (next argument), `{1}` (argument by index), `{{` and `}}` for
+// braces, and after `:` the standard spec [[fill]align][sign][#][0][width][.precision][type].
+// The format string is read at run time; mistakes end the program with a message
+// (in C++ they are found by the compiler). Values with their own `operator<<` are
+// formatted through an `ostringstream`; for them only fill, alignment and width apply.
+//
+// Every argument type gets its own instance: `format_to(os, fmt, int, double)` becomes
+// a C function of its own, just as in C++.
+#pragma once
+
+#include <sstream>
+#include <string>
+
+// ----- one value -------------------------------------------------------------------
+
+inline void format_value(ostream& os, const char* spec, size_t n, long v) { cpp_fmt_long(os, spec, n, v); }
+inline void format_value(ostream& os, const char* spec, size_t n, int v) { cpp_fmt_long(os, spec, n, v); }
+inline void format_value(ostream& os, const char* spec, size_t n, short v) { cpp_fmt_long(os, spec, n, v); }
+inline void format_value(ostream& os, const char* spec, size_t n, unsigned long v) { cpp_fmt_ulong(os, spec, n, v); }
+inline void format_value(ostream& os, const char* spec, size_t n, unsigned v) { cpp_fmt_ulong(os, spec, n, v); }
+inline void format_value(ostream& os, const char* spec, size_t n, char c) { cpp_fmt_char(os, spec, n, c); }
+inline void format_value(ostream& os, const char* spec, size_t n, bool b) { cpp_fmt_bool(os, spec, n, b); }
+inline void format_value(ostream& os, const char* spec, size_t n, double v) { cpp_fmt_double(os, spec, n, v); }
+inline void format_value(ostream& os, const char* spec, size_t n, float v) { cpp_fmt_double(os, spec, n, v); }
+inline void format_value(ostream& os, const char* spec, size_t n, const char* s) { cpp_fmt_str(os, spec, n, s); }
+inline void format_value(ostream& os, const char* spec, size_t n, const string& s) { cpp_fmt_str(os, spec, n, s.c_str()); }
+
+/// any other type: through its `operator<<`
+template <typename T>
+void format_value(ostream& os, const char* spec, size_t n, const T& v) {
+    ostringstream text;
+    text << v;
+    string s = text.str();
+    cpp_fmt_str(os, spec, n, s.c_str());
+}
+
+// ----- argument by index -----------------------------------------------------------
+
+inline void format_arg(ostream&, const char*, size_t, size_t) {
+    cpp_fmt_fail("argument index out of range");
+}
+
+/// formats argument number `index` – the pack is walked at run time
+template <typename T, typename... Rest>
+void format_arg(ostream& os, const char* spec, size_t n, size_t index, const T& first, const Rest&... rest) {
+    if (index == 0) format_value(os, spec, n, first);
+    else format_arg(os, spec, n, index - 1, rest...);
+}
+
+// ----- the format string -----------------------------------------------------------
+
+template <typename... Args>
+void format_to(ostream& os, const char* fmt, const Args&... args) {
+    size_t next = 0;      // automatic numbering `{}`
+    bool numbered = false;  // manual numbering `{0}` – both together are not allowed
+    size_t i = 0;
+    while (fmt[i] != '\0') {
+        char c = fmt[i];
+        if (c == '}') {
+            if (fmt[i + 1] != '}') cpp_fmt_fail("unmatched `}` in the format string");
+            os << '}';
+            i += 2;
+            continue;
+        }
+        if (c != '{') {
+            os << c;
+            ++i;
+            continue;
+        }
+        if (fmt[i + 1] == '{') {
+            os << '{';
+            i += 2;
+            continue;
+        }
+        ++i;
+        size_t index = 0;
+        if (fmt[i] >= '0' && fmt[i] <= '9') {
+            if (next > 0) cpp_fmt_fail("cannot mix `{}` and `{0}`");
+            numbered = true;
+            while (fmt[i] >= '0' && fmt[i] <= '9') {
+                index = index * 10 + (fmt[i] - '0');
+                ++i;
+            }
+        } else {
+            if (numbered) cpp_fmt_fail("cannot mix `{0}` and `{}`");
+            index = next;
+            ++next;
+        }
+        if (fmt[i] == ':') ++i;
+        size_t start = i;
+        while (fmt[i] != '\0' && fmt[i] != '}') ++i;
+        if (fmt[i] != '}') cpp_fmt_fail("missing `}` in the format string");
+        format_arg(os, fmt + start, i - start, index, args...);
+        ++i;
+    }
+}
+
+template <typename... Args>
+string format(const char* fmt, const Args&... args) {
+    ostringstream out;
+    format_to(out, fmt, args...);
+    return out.str();
+}
