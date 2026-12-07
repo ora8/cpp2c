@@ -209,6 +209,88 @@ TEST(overriding_over_several_levels_and_base_call) {
              std::string("10 20 1020\n"));
 }
 
+TEST(array_new_and_delete) {
+    like_gpp("array_new", R"(#include <iostream>
+        struct P {
+            int id;
+            P() { id = counter++; std::cout << "P" << id << " "; }
+            ~P() { std::cout << "~P" << id << " "; }
+            static int counter;
+        };
+        int P::counter = 0;
+        int main() {
+            int n = 3;
+            int* a = new int[n]();
+            for (int i = 0; i < n; ++i) a[i] += i * 10;
+            std::cout << a[0] + a[1] + a[2] << "\n";
+            delete[] a;
+            P* ps = new P[3];
+            std::cout << ps[2].id << "\n";
+            delete[] ps;
+            P* none = nullptr;
+            delete[] none;
+            std::cout << "\n";
+        })");
+}
+
+TEST(range_based_for) {
+    like_gpp("range_for", R"(#include <iostream>
+        struct Noisy {
+            int v[3];
+            Noisy() { v[0] = 1; v[1] = 2; v[2] = 3; std::cout << "make "; }
+            ~Noisy() { std::cout << "gone "; }
+            const int* begin() const { return v; }
+            const int* end() const { return v + 3; }
+        };
+        Noisy make() { return Noisy(); }
+        int main() {
+            int a[] = {4, 5, 6};
+            for (int& x : a) x = x * 2;
+            for (auto x : a) std::cout << x << " ";
+            for (const auto& x : make()) {      // the temporary lives as long as the loop
+                if (x == 2) continue;
+                std::cout << x << " ";
+            }
+            std::cout << "\n";
+        })");
+}
+
+TEST(converting_constructors_and_explicit) {
+    like_gpp("converting", R"(#include <iostream>
+        struct Meters {
+            double v;
+            Meters(double x) : v(x) {}
+        };
+        struct Count {
+            int n;
+            explicit Count(int x) : n(x) {}
+        };
+        double twice(const Meters& m) { return 2 * m.v; }
+        double add(Meters a, Meters b) { return a.v + b.v; }
+        int count(Count c) { return c.n; }
+        int count(long x) { return (int)x + 100; }   // `explicit`: not via Count(int)
+        int main() {
+            std::cout << twice(1.5) << " " << add(1, 2.5) << " " << count(3) << " " << count(Count(3)) << "\n";
+        })");
+}
+
+TEST(overloading_on_const) {
+    like_gpp("const_overload", R"(#include <iostream>
+        class Box {
+        public:
+            int& get() { std::cout << "mutable "; return v_; }
+            const int& get() const { std::cout << "const "; return v_; }
+        private:
+            int v_ = 1;
+        };
+        int main() {
+            Box b;
+            const Box& c = b;
+            b.get() = 5;
+            std::cout << c.get() << "\n";
+        })");
+}
+
 TEST(raw_string_literals) {
     like_gpp("raw_strings", R"xx(#include <iostream>
         int main() {

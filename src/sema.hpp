@@ -178,6 +178,7 @@ struct Func {
     std::optional<ClassId> self_class;  // class of the C `this` (for virtual ones: the introducing class)
     std::vector<Param> params;
     Type ret;
+    bool is_explicit = false;  // constructor: not used for implicit conversions
     bool is_static = false, is_const = false, is_virtual = false, is_pure = false,
          is_override = false;
     Access access = Access::Public;
@@ -438,6 +439,8 @@ private:
     TExprP call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& args, Span span);
     TExprP unary(ast::UnOp op, const ast::Expr& x, Span span);
     TExprP binary(ast::BinOp op, const ast::Expr& l, const ast::Expr& r, Span span);
+    std::optional<FnId> converting_ctor(const TExprP& e, ClassId cls) const;
+    TExprP convert_to_class(const TExprP& e, ClassId cls, Span span);
     TExprP builtin_binary(ast::BinOp op, const TExprP& l, const TExprP& r, Span span);
     TExprP assign(const ast::Expr& e);
 
@@ -455,6 +458,7 @@ private:
     void stmt_while(const ast::Stmt& s, std::vector<TStmt>& out);
     void stmt_do_while(const ast::Stmt& s, std::vector<TStmt>& out);
     void stmt_for(const ast::Stmt& s, std::vector<TStmt>& out);
+    void stmt_for_range(const ast::Stmt& s, std::vector<TStmt>& out);
     void stmt_block(const ast::Stmt& s, std::vector<TStmt>& out);
     void stmt_break(const ast::Stmt& s, std::vector<TStmt>& out);
     void stmt_continue(const ast::Stmt& s, std::vector<TStmt>& out);
@@ -463,6 +467,8 @@ private:
     std::optional<ClassId> destroy_of(const Type& ty) const;
     void var_decl(const ast::VarDecl& d, std::vector<TStmt>& out);
     void ref_decl(const ast::VarDecl& d, const Type& t, bool c, std::vector<TStmt>& out);
+    void bind_ref(const std::string& name, const Type& t, bool c, const TExprP& v, Span span, Span espan,
+                  std::vector<TStmt>& out);
     TFunction check_function(FnId fid);
     std::map<FnId, TFunction> prechecked_;  // functions checked in advance for `auto` return
     void ensure_return_type(FnId f, Span span);

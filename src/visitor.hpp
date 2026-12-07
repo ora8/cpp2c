@@ -125,6 +125,7 @@ public:
             case SK::While: return self.stmt_while(s, args...);
             case SK::DoWhile: return self.stmt_do_while(s, args...);
             case SK::For: return self.stmt_for(s, args...);
+            case SK::ForRange: return self.stmt_for_range(s, args...);
             case SK::Block: return self.stmt_block(s, args...);
             case SK::Break: return self.stmt_break(s, args...);
             case SK::Continue: return self.stmt_continue(s, args...);
@@ -140,6 +141,7 @@ public:
     R stmt_while(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
     R stmt_do_while(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
     R stmt_for(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
+    R stmt_for_range(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
     R stmt_block(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
     R stmt_break(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
     R stmt_continue(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
@@ -177,6 +179,7 @@ public:
             case TKind::Print: return self.texpr_print(e, args...);
             case TKind::ClassAssign: return self.texpr_class_assign(e, args...);
             case TKind::Comma: return self.texpr_comma(e, args...);
+            case TKind::InitList: return self.texpr_init_list(e, args...);
         }
         detail::bad_kind();
     }
@@ -202,6 +205,7 @@ public:
     R texpr_print(this auto& self, const TExprP& e, Args... a) { return self.texpr_default(e, a...); }
     R texpr_class_assign(this auto& self, const TExprP& e, Args... a) { return self.texpr_default(e, a...); }
     R texpr_comma(this auto& self, const TExprP& e, Args... a) { return self.texpr_default(e, a...); }
+    R texpr_init_list(this auto& self, const TExprP& e, Args... a) { return self.texpr_default(e, a...); }
 };
 
 /// Visitor over TIR statements (`TSK`). Handlers: `tstmt_<kind>(const TStmt&, Args...)`.

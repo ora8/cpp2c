@@ -190,6 +190,45 @@ void Sema::require_defined(ClassId owner, const StaticInfo& st, Span span) const
 
 // ----- Conversions -------------------------------------------------------------
 
+/// Converting constructor of `cls` for the value `e` (a "user-defined conversion" in C++):
+/// a constructor that is not `explicit` and can be called with `e` as its only argument
+/// through a standard conversion. Only one conversion is applied, so arguments of class
+/// type are not converted further.
+std::optional<FnId> Sema::converting_ctor(const TExprP& e, ClassId cls) const {
+    if (e->ty.is_class()) return std::nullopt;
+    std::optional<FnId> best;
+    int best_rank = 0;
+    bool ambiguous = false;
+    for (FnId f : classes_[cls].ctors) {
+        const Func& fn = funcs_[f];
+        if (fn.is_explicit || fn.params.empty()) continue;
+        if (!std::all_of(fn.params.begin() + 1, fn.params.end(),
+                         [](const Param& p) { return p.def != nullptr; }))
+            continue;
+        const Type& pt = fn.params[0].ty;
+        if ((pt.is(TypeKind::Ref) ? pt.elem() : pt).is_class()) continue;
+        auto r = rank(e, pt);
+        if (!r) continue;
+        if (!best || *r < best_rank) {
+            best = f;
+            best_rank = *r;
+            ambiguous = false;
+        } else if (*r == best_rank) {
+            ambiguous = true;
+        }
+    }
+    if (ambiguous) return std::nullopt;
+    return best;
+}
+
+/// Temporary object `cls(e)` through a converting constructor.
+TExprP Sema::convert_to_class(const TExprP& e, ClassId cls, Span span) {
+    auto c = mk(TKind::Construct, Type::class_(cls));
+    c->cls = cls;
+    c->init = ctor_init(cls, {e}, false, span);
+    return c;
+}
+
 std::optional<int> Sema::rank(const TExprP& e, const Type& to) const {
     const Type& et = e->ty;
     switch (to.kind) {
@@ -203,12 +242,13 @@ std::optional<int> Sema::rank(const TExprP& e, const Type& to) const {
                 if (t.cls == et.cls) return 0;
                 return is_derived(et.cls, t.cls) ? std::optional<int>(2) : std::nullopt;
             }
+            if (t.is_class() && c && converting_ctor(e, t.cls)) return 3;  // user-defined conversion
             if (t == et && e->lvalue && const_ok) return 0;
             if (c && t.is_scalar() && (et.is_scalar() || et.is(TypeKind::Array))) return rank(e, t);  // temporary value
             return std::nullopt;
         }
         case TypeKind::Class:
-            if (!et.is_class()) return std::nullopt;
+            if (!et.is_class()) return converting_ctor(e, to.cls) ? std::optional<int>(3) : std::nullopt;
             if (et.cls == to.cls) return 0;
             return is_derived(et.cls, to.cls) ? std::optional<int>(2) : std::nullopt;
         case TypeKind::Prim:
@@ -283,6 +323,10 @@ TExprP Sema::class_value(const TExprP& e, ClassId to, Span span) const {
 }
 
 TArg Sema::convert_arg(const TExprP& e, const Type& to, Span span) {
+    if (const Type& target = to.is(TypeKind::Ref) ? to.elem() : to;
+        target.is_class() && !e->ty.is_class() && converting_ctor(e, target.cls)) {
+        return convert_arg(convert_to_class(e, target.cls, span), to, span);
+    }
     TArg a;
     if (to.is(TypeKind::Ref)) {
         const Type& t = to.elem();
@@ -331,7 +375,11 @@ std::optional<std::vector<int>> Sema::score(FnId f, const TExprP* obj, const std
     if (func.kind == FnKind::Method && !func.is_static) {
         if (!obj || !*obj) return std::nullopt;
         if ((*obj)->konst && !func.is_const) return std::nullopt;
-        ranks.push_back((*obj)->ty == Type::class_(*func.cls) ? 0 : 2);
+        // As in C++: for a non-const object the non-const method is the better match
+        // (`T& operator[](size_t)` beats `const T& operator[](size_t) const`).
+        int r = (*obj)->ty == Type::class_(*func.cls) ? 0 : 2;
+        if (!(*obj)->konst && func.is_const) ++r;
+        ranks.push_back(r);
     }
     size_t n = func.params.size();
     if (args.size() > n && !func.variadic) return std::nullopt;
@@ -570,6 +618,31 @@ VarInitP Sema::default_init(ClassId c, Span span) {
 VarInitP Sema::ctor_init(ClassId c, std::vector<TExprP> args, bool brace, Span span) {
     if (args.size() == 1 && args[0]->ty.is_class() && is_derived(args[0]->ty.cls, c)) {
         return vi_expr(class_value(args[0], c, span));
+    }
+    if (brace && !args.empty()) {
+        // `K k = {a, b, c};` with a constructor `K(initializer_list<X>)`: as in C++, that
+        // constructor gets the whole list, as `initializer_list<X>` over a hidden array.
+        for (FnId f : classes_[c].ctors) {
+            const Func& fn = funcs_[f];
+            if (fn.params.empty()) continue;
+            if (!std::all_of(fn.params.begin() + 1, fn.params.end(),
+                             [](const Param& p) { return p.def != nullptr; }))
+                continue;
+            const Type& pt = fn.params[0].ty.is(TypeKind::Ref) ? fn.params[0].ty.elem() : fn.params[0].ty;
+            if (!pt.is_class() || classes_[pt.cls].tmpl != "initializer_list") continue;
+            auto data = std::ranges::find_if(classes_[pt.cls].fields,
+                                             [](const FieldInfo& fi) { return fi.name == "data_"; });
+            if (data == classes_[pt.cls].fields.end()) fail("`initializer_list` without field `data_`", span);
+            Type elem = data->ty.elem();
+            auto il = mk_lv(TKind::InitList, pt, false);
+            il->cls = pt.cls;
+            for (const TExprP& a : args) {
+                TArg arg = convert_arg(a, elem, span);
+                arg.ty = elem;
+                il->args.push_back(std::move(arg));
+            }
+            return ctor_init(c, {il}, false, span);
+        }
     }
     if (brace && classes_[c].aggregate) return aggregate_init(c, args, span);
     if (args.empty()) {
@@ -830,6 +903,25 @@ TExprP Sema::expr_new(const ast::Expr& e) {
     Span span = e.span;
     Type ty = resolve_type(e.type(), span);
     VarInitP init;
+    if (e.b) {  // `new T[n]`: every element default- or (with `()`) value-initialized
+        TExprP count = expr(*e.b);
+        if (!count->ty.is_integer())
+            fail("array size in `new` must be an integer, not `" + type_name(count->ty) + "`", e.b->span);
+        if (ty.is_class()) {
+            require_complete(ty, span);
+            require_concrete(ty.cls, span);
+            init = default_init(ty.cls, span);
+        } else if (ty.is_scalar()) {
+            init = vi(e.flag ? VIK::Zero : VIK::None);
+        } else {
+            fail("`new " + type_name(ty) + "[n]` is not supported", span);
+        }
+        auto n = mk(TKind::New, Type::ptr(ty, false));
+        n->init = init;
+        n->b = convert(count, Type::of(Prim::ULong), e.b->span);
+        n->flag = true;
+        return n;
+    }
     if (ty.is_class()) {
         require_complete(ty, span);
         require_concrete(ty.cls, span);
@@ -853,6 +945,7 @@ TExprP Sema::expr_delete(const ast::Expr& e) {
     if (!p->ty.is(TypeKind::Ptr)) fail("`delete` needs a pointer, not `" + type_name(p->ty) + "`", span);
     auto d = mk(TKind::Delete, Type::void_());
     d->a = p;
+    d->flag = e.flag;  // `delete[]`
     const Type& t = p->ty.elem();
     if (t.is_void()) fail("`delete` on `void*`", span);
     if (t.is_class()) {
@@ -861,6 +954,12 @@ TExprP Sema::expr_delete(const ast::Expr& e) {
         check_access(t.cls, df.access, df.name, span);
         if (cls.trivial_dtor) {
             d->del = DeleteK::Plain;
+        } else if (e.flag) {
+            // `delete[]` destroys the elements of the static type (through a base pointer it is
+            // undefined in C++ anyway), so even a virtual destructor is called directly.
+            d->del = DeleteK::Dtor;
+            d->s = df.c_name;
+            d->cls2 = df.self_class.value_or(t.cls);
         } else if (df.is_virtual) {
             d->del = DeleteK::Virtual;
             d->cls = t.cls;

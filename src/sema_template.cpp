@@ -450,6 +450,7 @@ struct Subst {
         r.body = block(c.body);
         fn_packs = saved;
         r.is_default = c.is_default;
+        r.is_explicit = c.is_explicit;
         r.span = c.span;
         return r;
     }

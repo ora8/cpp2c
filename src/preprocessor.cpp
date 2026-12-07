@@ -1,4 +1,5 @@
 #include "preprocessor.hpp"
+#include "std_headers.hpp"
 
 #include <algorithm>
 #include <array>
@@ -25,15 +26,32 @@ const char* const SYSTEM_HEADERS[] = {
 /// Standard headers that exist in C++ but whose library cpp2c does not provide.
 /// Including one is an error with a clear message instead of "not found".
 const char* const UNSUPPORTED_HEADERS[] = {
-    "string",    "string_view", "vector",        "array",         "list",    "deque",
-    "map",       "set",         "unordered_map", "unordered_set", "queue",   "stack",
-    "span",      "functional",  "memory",        "optional",      "variant", "any",
-    "tuple",     "sstream",     "fstream",       "iosfwd",        "ios",     "streambuf",
-    "format",    "print",       "expected",      "ranges",        "numeric", "iterator",
-    "stdexcept", "exception",   "type_traits",   "concepts",      "compare", "initializer_list",
-    "limits",    "new",         "typeinfo",      "charconv",      "chrono",  "thread",
-    "mutex",     "atomic",      "filesystem",    "regex",         "random",  "bitset",
-    "cctype",    "cerrno",      "cfloat",        "ctime",         "cstdarg", "source_location",
+    "string_view",   "array",
+    "list",          "deque",
+    "map",           "set",
+    "unordered_map", "unordered_set",
+    "queue",         "stack",
+    "span",          "functional",
+    "memory",        "optional",
+    "variant",       "any",
+    "tuple",         "sstream",
+    "fstream",       "iosfwd",
+    "ios",           "streambuf",
+    "format",        "print",
+    "expected",      "ranges",
+    "numeric",       "iterator",
+    "stdexcept",     "exception",
+    "type_traits",   "concepts",
+    "compare",       "initializer_list",
+    "limits",        "new",
+    "typeinfo",      "charconv",
+    "chrono",        "thread",
+    "mutex",         "atomic",
+    "filesystem",    "regex",
+    "random",        "bitset",
+    "cctype",        "cerrno",
+    "cfloat",        "ctime",
+    "cstdarg",       "source_location",
 };
 
 bool is_unsupported_header(const std::string& name) {
@@ -391,6 +409,16 @@ private:
         }
         if (found.empty()) {
             if (is_system_header(name)) return;  // built-in library
+            if (!quoted) {
+                if (auto text = builtin_header(name)) {  // <string>, <vector>: embedded from lib/
+                    std::string canon = "<" + name + ">";
+                    if (once_.count(canon)) return;
+                    int file = sm_.add(canon, std::string(*text));
+                    canon_.push_back(canon);
+                    push_file(file, fs::path());
+                    return;
+                }
+            }
             if (!quoted && is_unsupported_header(name)) {
                 fail("standard header <" + name +
                          "> is not supported: cpp2c has no standard library apart from `std::cout`, "

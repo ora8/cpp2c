@@ -93,6 +93,7 @@ bool assign_op_of(const Token& t, bool& has_op, BinOp& op) {
 }
 
 bool is_type_keyword(const Token& t) {
+    if (t.is_ident("size_t")) return true;  // `size_t` = `unsigned long` (LP64), as in <cstddef>
     if (t.kind != TokKind::Kw) return false;
     switch (t.kw) {
         case Kw::Void:
@@ -119,6 +120,7 @@ ExprP mk(EK kind, Span span) {
 struct Specifiers {
     bool is_static = false;
     bool is_virtual = false;
+    bool is_explicit = false;
 };
 
 class Parser {
@@ -544,7 +546,10 @@ private:
         for (;;) {
             if (eat_kw(Kw::Static)) s.is_static = true;
             else if (eat_kw(Kw::Virtual)) s.is_virtual = true;
-            else if (!(eat_kw(Kw::Inline) || eat_kw(Kw::Explicit))) return s;
+            else if (eat_kw(Kw::Explicit))
+                s.is_explicit = true;
+            else if (!eat_kw(Kw::Inline))
+                return s;
         }
     }
 
@@ -770,6 +775,14 @@ private:
         int longs = 0;
         std::optional<Kw> single;
         while (is_type_keyword(peek())) {
+            if (peek().is_ident("size_t")) {
+                bump();
+                if (is_unsigned || is_signed || is_short || longs || has_int || single)
+                    fail("invalid type combination", sp);
+                is_unsigned = true;
+                longs = 1;
+                break;
+            }
             Kw k = bump().kw;
             switch (k) {
                 case Kw::Unsigned: is_unsigned = true; break;
@@ -1130,6 +1143,7 @@ private:
             m.access = access;
             m.span = sp;
             m.ctor = ctor_rest(sp);
+            m.ctor.is_explicit = spec.is_explicit;
             out.push_back(std::move(m));
             return;
         }
@@ -1291,13 +1305,26 @@ private:
         return false;
     }
 
-    StmtP decl_stmt() {
+    /// `for_init`: in the parentheses of `for`, where `T x : range` starts a range-based loop.
+    StmtP decl_stmt(bool for_init = false) {
         if (peek().is_kw(Kw::Static)) error("static local variables are not supported");
         Span sp = span();
         auto [base, k0] = base_type(false);
         auto [ty, k] = declarator_type(base, k0);
         std::string name = ident();
-        if (at(P::Colon)) error("range-based for loops are not supported");
+        if (at(P::Colon)) {
+            if (!for_init) error("`:` is only allowed in a range-based `for`");
+            auto s = make_arena_unique<Stmt>();
+            s->kind = SK::ForRange;
+            s->span = sp;
+            VarDecl d;
+            d.name = name;
+            d.ty = ty;
+            d.konst = k;
+            d.span = sp;
+            s->decls.push_back(std::move(d));
+            return s;
+        }
         auto s = make_arena_unique<Stmt>();
         s->kind = SK::Decl;
         s->span = sp;
@@ -1349,7 +1376,15 @@ private:
             expect(P::LParen);
             if (!eat(P::Semi)) {
                 if (is_decl_start()) {
-                    s->s1 = decl_stmt();
+                    s->s1 = decl_stmt(true);
+                    if (s->s1->kind == SK::ForRange) {  // `for (T x : range) body`
+                        StmtP r = std::move(s->s1);
+                        expect(P::Colon);
+                        r->e = expr();
+                        expect(P::RParen);
+                        r->s2 = stmt();
+                        return r;
+                    }
                 } else {
                     auto init = make_arena_unique<Stmt>();
                     init->kind = SK::Expr;
@@ -1558,8 +1593,19 @@ private:
                 t = AType::wrap(AType::Ptr, t, cur);
                 cur = false;
             }
-            if (at(P::LBracket)) error("`new T[n]` is not supported");
             e->set_type(t);
+            if (eat(P::LBracket)) {  // `new T[n]`, optionally `new T[n]()` (value-initialized)
+                e->b = expr();
+                expect(P::RBracket);
+                if (eat(P::LParen)) {
+                    if (!at(P::RParen)) error("`new T[n](...)` only allows empty parentheses");
+                    expect(P::RParen);
+                    e->flag = true;
+                } else if (at(P::LBrace)) {
+                    error("`new T[n]{...}` is not supported");
+                }
+                return e;
+            }
             if (eat(P::LParen)) {
                 e->flag = true;
                 e->args = call_args();
@@ -1570,8 +1616,11 @@ private:
             return e;
         }
         if (eat_kw(Kw::Delete)) {
-            if (at(P::LBracket)) error("`delete[]` is not supported");
             ExprP e = mk(EK::Delete, sp);
+            if (eat(P::LBracket)) {  // `delete[] p`
+                expect(P::RBracket);
+                e->flag = true;
+            }
             e->a = unary();
             return e;
         }

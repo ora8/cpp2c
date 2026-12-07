@@ -201,10 +201,11 @@ enum class SK {
     While,     // while (e) s1
     DoWhile,   // do s1 while (e)
     For,       // for (s1; e; step) s2
+    ForRange,  // for (decls[0] : e) s2
     Block,     // block
     Break,
     Continue,
-    Return,    // e (may be missing)
+    Return,  // e (may be missing)
     Empty,
 };
 
@@ -255,6 +256,7 @@ struct CtorDecl {
     std::vector<MemInit> inits;
     std::unique_ptr<Block> body;
     bool is_default = false;
+    bool is_explicit = false;  // `explicit`: no implicit conversion through this constructor
     Span span;
 };
 

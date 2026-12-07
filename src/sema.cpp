@@ -576,6 +576,7 @@ void Sema::declare_ctor(ClassId id, const ast::CtorDecl& c, Access access) {
     f.cls = id;
     f.self_class = id;
     f.span = c.span;
+    f.is_explicit = c.is_explicit;
     f.params = std::move(params);
     f.access = access;
     if (c.is_default) {

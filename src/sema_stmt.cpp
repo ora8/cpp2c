@@ -142,6 +142,112 @@ void Sema::stmt_for(const ast::Stmt& s, std::vector<TStmt>& out) {
     out.push_back(std::move(t));
 }
 
+namespace {
+
+ast::ExprP ast_node(ast::EK kind, Span span) {
+    auto e = make_arena_unique<ast::Expr>();
+    e->kind = kind;
+    e->span = span;
+    return e;
+}
+
+ast::ExprP ast_name(const std::string& name, Span span) {
+    auto e = ast_node(ast::EK::Name, span);
+    e->s1 = name;
+    return e;
+}
+
+}  // namespace
+
+/// `for (T x : range) body` is lowered as in the standard:
+///
+///     auto&& __range = range;              // array: no reference, see below
+///     for (auto __begin = __range.begin(), __end = __range.end(); __begin != __end; ++__begin) {
+///         T x = *__begin;
+///         body
+///     }
+///
+/// An lvalue range is referenced, a temporary one lives as long as the loop. For an array,
+/// `__begin`/`__end` are pointers to the first element and past the last one.
+void Sema::stmt_for_range(const ast::Stmt& s, std::vector<TStmt>& out) {
+    Span span = s.span;
+    ScopeGuard g(cx_);
+    TStmt t = stmt_of(TSK::For);
+    const std::string n = std::to_string(++tmp_counter_);
+    const std::string range = "__range" + n, begin = "__begin" + n, end = "__end" + n;
+    TExprP v = expr(*s.e);
+    auto auto_decl = [&](const std::string& name, ast::ExprP init) {
+        ast::VarDecl d;
+        d.name = name;
+        d.ty = ast::AType::simple(ast::AType::Auto);
+        d.init.kind = ast::Init::Assign;
+        d.init.expr = std::move(init);
+        d.span = span;
+        var_decl(d, t.init_stmts);
+    };
+    if (v->ty.is(TypeKind::Array)) {
+        Type pty = Type::ptr(v->ty.elem(), v->konst);
+        std::string b = declare_local(begin, pty, false, LocalMode::Direct, span);
+        t.init_stmts.push_back(decl_stmt(b, pty, vi_expr(convert(v, pty, s.e->span)), std::nullopt));
+        auto e = ast_node(ast::EK::Binary, span);
+        e->bop = ast::BinOp::Add;
+        e->a = ast_name(begin, span);
+        e->b = ast_node(ast::EK::Int, span);
+        e->b->ival = v->ty.len;
+        auto_decl(end, std::move(e));
+    } else if (v->ty.is_class()) {
+        bind_ref(range, v->ty, !v->lvalue || v->konst, v, span, s.e->span, t.init_stmts);
+        for (const auto& [name, method] : {std::pair{begin, "begin"}, std::pair{end, "end"}}) {
+            auto m = ast_node(ast::EK::Member, span);
+            m->a = ast_name(range, span);
+            m->s1 = method;
+            auto call = ast_node(ast::EK::Call, span);
+            call->a = std::move(m);
+            auto_decl(name, std::move(call));
+        }
+    } else {
+        fail("range-based `for` needs an array or a class with `begin()` and `end()`, not `" +
+                 type_name(v->ty) + "`",
+             s.e->span);
+    }
+    auto ne = ast_node(ast::EK::Binary, span);
+    ne->bop = ast::BinOp::Ne;
+    ne->a = ast_name(begin, span);
+    ne->b = ast_name(end, span);
+    t.e = cond(*ne);
+    auto inc = ast_node(ast::EK::Unary, span);
+    inc->uop = ast::UnOp::PreInc;
+    inc->a = ast_name(begin, span);
+    t.step = expr(*inc);
+
+    // body: first the loop variable `T x = *__begin;`, then the statements
+    ++cx_.loops;
+    struct Dec {
+        int& n;
+        ~Dec() { --n; }
+    } dec{cx_.loops};
+    ScopeGuard body_scope(cx_);
+    const ast::VarDecl& decl = s.decls[0];
+    ast::VarDecl var;
+    var.name = decl.name;
+    var.ty = decl.ty;
+    var.konst = decl.konst;
+    var.span = decl.span;
+    var.init.kind = ast::Init::Assign;
+    var.init.expr = ast_node(ast::EK::Unary, var.span);
+    var.init.expr->uop = ast::UnOp::Deref;
+    var.init.expr->a = ast_name(begin, var.span);
+    var_decl(var, t.body);
+    if (s.s2->kind == SK::Block) {
+        TStmt b = stmt_of(TSK::Block);
+        b.body = block(s.s2->block.stmts);
+        t.body.push_back(std::move(b));
+    } else {
+        stmt(*s.s2, t.body);
+    }
+    out.push_back(std::move(t));
+}
+
 void Sema::stmt_block(const ast::Stmt& s, std::vector<TStmt>& out) {
     TStmt t = stmt_of(TSK::Block);
     t.body = block(s.block.stmts);
@@ -253,6 +359,13 @@ void Sema::var_decl(const ast::VarDecl& d, std::vector<TStmt>& out) {
         out.push_back(decl_stmt(name, ty, init, destroy));
         return;
     }
+    if (d.ty.kind == ast::AType::Ref && d.ty.inner && d.ty.inner->kind == ast::AType::Auto) {
+        // `auto& r = x;` / `const auto& r = f();`: the type comes from the initializer
+        TExprP v = expr(single("a reference"));
+        if (!v->ty.is_scalar() && !v->ty.is_class()) fail("type cannot be deduced here", span);
+        bind_ref(d.name, v->ty, d.ty.konst || v->konst, v, span, span, out);
+        return;
+    }
     Type ty = resolve_type(d.ty, span);
     if (ty.is(TypeKind::Ref)) {
         ref_decl(d, ty.elem(), ty.konst, out);
@@ -296,27 +409,35 @@ void Sema::ref_decl(const ast::VarDecl& d, const Type& t, bool c, std::vector<TS
         out.push_back(decl_stmt(name, Type::ostream(), vi_expr(v), std::nullopt));
         return;
     }
+    bind_ref(d.name, t, c, v, span, e->span, out);
+}
+
+/// Binds the reference `name` of type `t&` (`const t&` if `c`) to the checked value `v`.
+void Sema::bind_ref(const std::string& local, const Type& t, bool c, const TExprP& v, Span span, Span espan,
+                    std::vector<TStmt>& out) {
     bool bindable = v->lvalue && (c || !v->konst);
     TExprP target;
     if (t.is_class() && v->ty.is_class() && is_derived(v->ty.cls, t.cls) && bindable) {
-        target = class_value(v, t.cls, e->span);
+        target = class_value(v, t.cls, espan);
     } else if (t == v->ty && bindable) {
         target = v;
     } else if (c) {
         // lifetime extension of a temporary value
         std::string tmp = fresh_temp();
         VarInitP init;
-        if (t.is_class()) init = vi_expr(class_value(v, t.cls, e->span));
-        else if (t.is_scalar()) init = vi_expr(convert(v, t, e->span));
+        if (t.is_class())
+            init = vi_expr(class_value(v, t.cls, espan));
+        else if (t.is_scalar())
+            init = vi_expr(convert(v, t, espan));
         else fail("invalid reference", span);
         out.push_back(decl_stmt(tmp, t, init, destroy_of(t)));
         target = mk_lv(TKind::Var, t, true);
         target->s = tmp;
     } else {
-        fail("`" + type_name(v->ty) + "` cannot be bound to `" + type_name(t) + "&`", e->span);
+        fail("`" + type_name(v->ty) + "` cannot be bound to `" + type_name(t) + "&`", espan);
     }
     Type pty = Type::ptr(t, false);
-    std::string name = declare_local(d.name, t, c, LocalMode::Deref, span);
+    std::string name = declare_local(local, t, c, LocalMode::Deref, span);
     out.push_back(decl_stmt(name, pty, vi_expr(addr_of(target, pty)), std::nullopt));
 }
 
