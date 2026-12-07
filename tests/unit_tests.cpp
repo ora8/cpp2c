@@ -90,6 +90,17 @@ TEST(lexer_literals_and_line_start) {
     CHECK(throws([] { lex("/* open"); }));
 }
 
+TEST(lexer_raw_strings) {
+    auto t = lex("R\"(a \\n \"b\")\" R\"xy(1)\"\n2)xy\" x\nR\"()\"");
+    CHECK(t[0].kind == TokKind::Str && t[0].text == "a \\n \"b\"");
+    CHECK(t[1].kind == TokKind::Str && t[1].text == "1)\"\n2" && t[1].raw == "R\"xy(1)\"\n2)xy\"");
+    CHECK(t[2].is_ident("x") && !t[2].bol && t[2].span.line == 2);  // same line as the end of the literal
+    CHECK(t[3].kind == TokKind::Str && t[3].text.empty() && t[3].bol && t[3].span.line == 3);
+    CHECK(throws([] { lex("R\"ab(x)a\""); }));
+    CHECK(throws([] { lex("R\"a b(x)a b\""); }));
+    CHECK_EQ(tokens_to_text(lex("f(R\"(1\n2)\");\ng();")), "f(R\"(1\n2)\");\ng();\n");
+}
+
 TEST(lexer_line_continuation) {
     auto t = lex("#define A 1 + \\\n 2\nx");
     CHECK(t[4].raw == "+");

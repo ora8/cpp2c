@@ -129,6 +129,8 @@ public:
             try {
                 if (is_digit(c) || (c == '.' && is_digit(peek(1)))) {
                     number(t);
+                } else if (c == 'R' && peek(1) == '"') {
+                    raw_string(t);
                 } else if (is_alpha(c) || c == '_') {
                     word(t);
                 } else if (c == '"') {
@@ -152,7 +154,7 @@ public:
                 tokens.pop_back();  // discard the half-filled token
                 // Continue after the error position; a broken literal extends to the end of the line
                 if (pos_ == start) bump();
-                if (c == '"' || c == '\'') {
+                if (c == '"' || c == '\'' || (c == 'R' && src_.substr(start, 2) == "R\"")) {
                     while (!at_end() && peek() != '\n') bump();
                 } else {
                     while (!at_end() && (is_alpha(peek()) || is_digit(peek()) || peek() == '_' || peek() == '.')) bump();
@@ -388,6 +390,38 @@ private:
                 default: fail(std::string("unknown escape sequence `\\") + e + "`", esc);
             }
         }
+    }
+
+    /// Raw string literal `R"delim(...)delim"` (C++11): no escapes and no line splices,
+    /// may span several lines. The bytes stand verbatim in the source, so `text` is a view.
+    void raw_string(Token& t) {
+        Span start = here();
+        const bool bol = line_start_;  // newlines inside do not start a new line for the token
+        bump();                        // R
+        bump();                        // "
+        size_t delim_start = pos_;
+        while (!at_end() && peek() != '(') {
+            char c = peek();
+            if (c == ' ' || c == ')' || c == '\\' || c == '\t' || c == '\v' || c == '\f' || c == '\n' ||
+                pos_ - delim_start >= 16) {
+                fail("invalid delimiter in raw string literal", start);
+            }
+            bump();
+        }
+        if (at_end()) fail("unterminated raw string literal", start);
+        const std::string close = ")" + std::string(src_.substr(delim_start, pos_ - delim_start)) + "\"";
+        bump();  // (
+        size_t body = pos_;
+        size_t end = src_.find(close, pos_);
+        if (end == std::string_view::npos) {
+            while (!at_end()) bump();  // the rest of the file belongs to the broken literal
+            line_start_ = bol;
+            fail("unterminated raw string literal", start);
+        }
+        while (pos_ < end + close.size()) bump();
+        line_start_ = bol;
+        t.kind = TokKind::Str;
+        t.text = src_.substr(body, end - body);
     }
 
     /// Fills `t` (already created in the token vector) instead of returning a new token.

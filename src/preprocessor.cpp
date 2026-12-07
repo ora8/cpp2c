@@ -22,6 +22,26 @@ const char* const SYSTEM_HEADERS[] = {
     "istream",  "iomanip", "utility", "algorithm", "cassert", "assert.h",
 };
 
+/// Standard headers that exist in C++ but whose library cpp2c does not provide.
+/// Including one is an error with a clear message instead of "not found".
+const char* const UNSUPPORTED_HEADERS[] = {
+    "string",    "string_view", "vector",        "array",         "list",    "deque",
+    "map",       "set",         "unordered_map", "unordered_set", "queue",   "stack",
+    "span",      "functional",  "memory",        "optional",      "variant", "any",
+    "tuple",     "sstream",     "fstream",       "iosfwd",        "ios",     "streambuf",
+    "format",    "print",       "expected",      "ranges",        "numeric", "iterator",
+    "stdexcept", "exception",   "type_traits",   "concepts",      "compare", "initializer_list",
+    "limits",    "new",         "typeinfo",      "charconv",      "chrono",  "thread",
+    "mutex",     "atomic",      "filesystem",    "regex",         "random",  "bitset",
+    "cctype",    "cerrno",      "cfloat",        "ctime",         "cstdarg", "source_location",
+};
+
+bool is_unsupported_header(const std::string& name) {
+    for (const char* h : UNSUPPORTED_HEADERS)
+        if (name == h) return true;
+    return false;
+}
+
 bool is_system_header(const std::string& name) {
     for (const char* h : SYSTEM_HEADERS)
         if (name == h) return true;
@@ -371,6 +391,12 @@ private:
         }
         if (found.empty()) {
             if (is_system_header(name)) return;  // built-in library
+            if (!quoted && is_unsupported_header(name)) {
+                fail("standard header <" + name +
+                         "> is not supported: cpp2c has no standard library apart from `std::cout`, "
+                         "`std::cerr` and some C functions",
+                     span);
+            }
             fail(std::string("Header ") + (quoted ? "\"" + name + "\"" : "<" + name + ">") + " not found", span);
         }
         std::string canon = canonical(found.string());
@@ -815,7 +841,9 @@ std::string tokens_to_text(const std::vector<Token>& tokens) {
     for (const auto& t : tokens) {
         if (t.kind == TokKind::Eof) break;
         if (prev) {
-            bool new_line = t.span.line != prev->span.line || t.span.file != prev->span.file;
+            // a raw string literal may span several lines: compare with the line it ends on
+            auto prev_end = prev->span.line + static_cast<int>(std::ranges::count(prev->raw, '\n'));
+            bool new_line = t.span.line != prev_end || t.span.file != prev->span.file;
             s += new_line ? "\n" : (t.space ? " " : "");
         }
         s += t.raw;

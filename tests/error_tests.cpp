@@ -200,6 +200,8 @@ TEST(preprocessor) {
     expect("#error This is a test\n", "#error This is a test");
     expect("#include \"doesnotexist.h\"\n", "Header \"doesnotexist.h\" not found");
     expect("#include <doesnotexist>\n", "Header <doesnotexist> not found");
+    expect("#include <vector>\n", "standard header <vector> is not supported");
+    expect("int main() { const char* s = R\"x(abc)\"; }\n", "unterminated raw string literal");
     expect("#if 1\nint main() {}\n", "`#if` without `#endif`");
     expect("#endif\n", "`#endif` without matching `#if`");
     expect("#define X 1\n#define X 2\n", "already defined differently");

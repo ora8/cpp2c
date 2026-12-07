@@ -143,7 +143,8 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
 
 - `#include "file"` searches relative to the including file, then in the `-I` paths;
   `#include <file>` searches in the `-I` paths. Known standard headers (`<iostream>`,
-  `<cmath>`, …) are skipped, the library is built in.
+  `<cmath>`, …) are skipped, the library is built in. Other standard headers (`<vector>`,
+  `<string>`, …) are reported as not supported.
 - `#pragma once` and classic include guards
 - `#define` / `#undef` for object-like and function-like macros, with `#` (stringizing), `##`
   (pasting) and `__VA_ARGS__`. Recursion is prevented with "hide sets" as in the standard
@@ -153,6 +154,8 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
 - `#error`, `#warning`, `#pragma once`; other pragmas and `#line` are ignored
 - predefined: `__cplusplus` (201703L), `__FILE__`, `__LINE__`, `__cpp2c__`
 - line continuation with `\` at the end of a line
+- raw string literals `R"(...)"` and `R"delim(...)delim"` (also over several lines, without
+  escapes and line continuation)
 
 Errors in included files are reported with the file name and line of the header file.
 

@@ -209,6 +209,15 @@ TEST(overriding_over_several_levels_and_base_call) {
              std::string("10 20 1020\n"));
 }
 
+TEST(raw_string_literals) {
+    like_gpp("raw_strings", R"xx(#include <iostream>
+        int main() {
+            const char* a = R"(no \n escape, "quotes")";
+            std::cout << a << "\n" << R"d(line 1
+line 2 )" still)d" << "\n" << R"()" << "|\n";
+        })xx");
+}
+
 TEST(slicing_and_copies) {
     like_gpp("slicing", R"(#include <iostream>
         struct B { int x = 1; virtual int who() const { return x; } };
