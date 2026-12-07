@@ -26,6 +26,7 @@
 
 #include "ast.hpp"
 #include "tir.hpp"
+#include "visitor.hpp"
 
 namespace cpp2c {
 
@@ -241,7 +242,12 @@ struct Scored {
     std::vector<int> ranks;
 };
 
-class Sema {
+/// Semantic analysis. Lowering of expressions and statements is a visitor over the
+/// AST (visitor.hpp): `expr()` and `stmt()` dispatch to one handler per node kind.
+class Sema : private ast::ExprVisitor<Sema, TExprP>, private ast::StmtVisitor<Sema, void, std::vector<TStmt>&> {
+    friend class ast::ExprVisitor<Sema, TExprP>;
+    friend class ast::StmtVisitor<Sema, void, std::vector<TStmt>&>;
+
 public:
     TProgram run(const ast::Program& program);
 
@@ -290,6 +296,7 @@ private:
     /// Already computed static constants `K::wert`, key (owner, field name).
     /// Without the cache `Fib<N - 1>::wert + Fib<N - 2>::wert` is evaluated exponentially often.
     std::map<std::pair<ClassId, std::string>, int64_t> static_values_;
+    class ConstEval;  // visitor that evaluates constant expressions (sema_template.cpp)
     int64_t const_value(const ast::Expr& e);
     void declare_template_item(const ast::Item& item);
     void declare_function_spec(const ast::Item& item);
@@ -399,6 +406,31 @@ private:
     VarInitP class_init(ClassId c, const ast::Init& init, Span span);
     VarInitP init_for(const Type& ty, const ast::Init& init, Span span);
     TExprP expr(const ast::Expr& e);
+    // Handlers of the expression visitor, one per node kind (ast::EK)
+    TExprP expr_int(const ast::Expr& e);
+    TExprP expr_float(const ast::Expr& e);
+    TExprP expr_char(const ast::Expr& e);
+    TExprP expr_str(const ast::Expr& e);
+    TExprP expr_bool(const ast::Expr& e);
+    TExprP expr_null(const ast::Expr& e);
+    TExprP expr_this(const ast::Expr& e);
+    TExprP expr_name(const ast::Expr& e);
+    TExprP expr_scoped(const ast::Expr& e);
+    TExprP expr_construct(const ast::Expr& e);
+    TExprP expr_call(const ast::Expr& e);
+    TExprP expr_member(const ast::Expr& e);
+    TExprP expr_index(const ast::Expr& e);
+    TExprP expr_unary(const ast::Expr& e);
+    TExprP expr_binary(const ast::Expr& e);
+    TExprP expr_assign(const ast::Expr& e);
+    TExprP expr_cond(const ast::Expr& e);
+    TExprP expr_cast(const ast::Expr& e);
+    TExprP expr_new(const ast::Expr& e);
+    TExprP expr_delete(const ast::Expr& e);
+    TExprP expr_pack_expand(const ast::Expr& e);
+    TExprP expr_fold(const ast::Expr& e);
+    TExprP expr_sizeof_pack(const ast::Expr& e);
+    TExprP expr_comma(const ast::Expr& e);
     TExprP cond(const ast::Expr& e);
     TExprP name_expr(const std::string& name, Span span);
     TExprP object_of(const ast::Expr& o, bool arrow, Span span);
@@ -416,7 +448,18 @@ private:
     std::vector<TStmt> sub(const ast::Stmt& s);
     std::vector<TStmt> loop_body(const ast::Stmt& s);
     void stmt(const ast::Stmt& s, std::vector<TStmt>& out);
-    void return_stmt(const ast::Stmt& s, std::vector<TStmt>& out);
+    // Handlers of the statement visitor, one per node kind (ast::SK)
+    void stmt_decl(const ast::Stmt& s, std::vector<TStmt>& out);
+    void stmt_expr(const ast::Stmt& s, std::vector<TStmt>& out);
+    void stmt_if(const ast::Stmt& s, std::vector<TStmt>& out);
+    void stmt_while(const ast::Stmt& s, std::vector<TStmt>& out);
+    void stmt_do_while(const ast::Stmt& s, std::vector<TStmt>& out);
+    void stmt_for(const ast::Stmt& s, std::vector<TStmt>& out);
+    void stmt_block(const ast::Stmt& s, std::vector<TStmt>& out);
+    void stmt_break(const ast::Stmt& s, std::vector<TStmt>& out);
+    void stmt_continue(const ast::Stmt& s, std::vector<TStmt>& out);
+    void stmt_return(const ast::Stmt& s, std::vector<TStmt>& out);
+    void stmt_empty(const ast::Stmt& s, std::vector<TStmt>& out);
     std::optional<ClassId> destroy_of(const Type& ty) const;
     void var_decl(const ast::VarDecl& d, std::vector<TStmt>& out);
     void ref_decl(const ast::VarDecl& d, const Type& t, bool c, std::vector<TStmt>& out);

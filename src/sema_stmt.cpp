@@ -99,64 +99,68 @@ std::vector<TStmt> Sema::loop_body(const ast::Stmt& s) {
     return sub(s);
 }
 
-void Sema::stmt(const ast::Stmt& s, std::vector<TStmt>& out) {
-    switch (s.kind) {
-        case SK::Decl:
-            for (const auto& d : s.decls) var_decl(d, out);
-            return;
-        case SK::Expr: out.push_back(expr_stmt(expr(*s.e))); return;
-        case SK::If: {
-            TStmt t = stmt_of(TSK::If);
-            t.e = cond(*s.e);
-            t.body = sub(*s.s1);
-            if (s.s2) {
-                t.has_else = true;
-                t.els = sub(*s.s2);
-            }
-            out.push_back(std::move(t));
-            return;
-        }
-        case SK::While: {
-            TStmt t = stmt_of(TSK::While);
-            t.e = cond(*s.e);
-            t.body = loop_body(*s.s1);
-            out.push_back(std::move(t));
-            return;
-        }
-        case SK::DoWhile: {
-            TStmt t = stmt_of(TSK::DoWhile);
-            t.body = loop_body(*s.s1);
-            t.e = cond(*s.e);
-            out.push_back(std::move(t));
-            return;
-        }
-        case SK::For: {
-            ScopeGuard g(cx_);
-            TStmt t = stmt_of(TSK::For);
-            if (s.s1) stmt(*s.s1, t.init_stmts);
-            if (s.e) t.e = cond(*s.e);
-            if (s.step) t.step = expr(*s.step);
-            t.body = loop_body(*s.s2);
-            out.push_back(std::move(t));
-            return;
-        }
-        case SK::Block: {
-            TStmt t = stmt_of(TSK::Block);
-            t.body = block(s.block.stmts);
-            out.push_back(std::move(t));
-            return;
-        }
-        case SK::Break:
-        case SK::Continue:
-            if (cx_.loops == 0) fail("`break`/`continue` outside of a loop", s.span);
-            out.push_back(stmt_of(s.kind == SK::Break ? TSK::Break : TSK::Continue));
-            return;
-        case SK::Return: return_stmt(s, out);
-        case SK::Empty: return;
-    }
+void Sema::stmt(const ast::Stmt& s, std::vector<TStmt>& out) { visit_stmt(s, out); }
+
+void Sema::stmt_decl(const ast::Stmt& s, std::vector<TStmt>& out) {
+    for (const auto& d : s.decls) var_decl(d, out);
 }
 
-void Sema::return_stmt(const ast::Stmt& s, std::vector<TStmt>& out) {
+void Sema::stmt_expr(const ast::Stmt& s, std::vector<TStmt>& out) { out.push_back(expr_stmt(expr(*s.e))); }
+
+void Sema::stmt_if(const ast::Stmt& s, std::vector<TStmt>& out) {
+    TStmt t = stmt_of(TSK::If);
+    t.e = cond(*s.e);
+    t.body = sub(*s.s1);
+    if (s.s2) {
+        t.has_else = true;
+        t.els = sub(*s.s2);
+    }
+    out.push_back(std::move(t));
+}
+
+void Sema::stmt_while(const ast::Stmt& s, std::vector<TStmt>& out) {
+    TStmt t = stmt_of(TSK::While);
+    t.e = cond(*s.e);
+    t.body = loop_body(*s.s1);
+    out.push_back(std::move(t));
+}
+
+void Sema::stmt_do_while(const ast::Stmt& s, std::vector<TStmt>& out) {
+    TStmt t = stmt_of(TSK::DoWhile);
+    t.body = loop_body(*s.s1);
+    t.e = cond(*s.e);
+    out.push_back(std::move(t));
+}
+
+void Sema::stmt_for(const ast::Stmt& s, std::vector<TStmt>& out) {
+    ScopeGuard g(cx_);
+    TStmt t = stmt_of(TSK::For);
+    if (s.s1) stmt(*s.s1, t.init_stmts);
+    if (s.e) t.e = cond(*s.e);
+    if (s.step) t.step = expr(*s.step);
+    t.body = loop_body(*s.s2);
+    out.push_back(std::move(t));
+}
+
+void Sema::stmt_block(const ast::Stmt& s, std::vector<TStmt>& out) {
+    TStmt t = stmt_of(TSK::Block);
+    t.body = block(s.block.stmts);
+    out.push_back(std::move(t));
+}
+
+void Sema::stmt_break(const ast::Stmt& s, std::vector<TStmt>& out) {
+    if (cx_.loops == 0) fail("`break`/`continue` outside of a loop", s.span);
+    out.push_back(stmt_of(TSK::Break));
+}
+
+void Sema::stmt_continue(const ast::Stmt& s, std::vector<TStmt>& out) {
+    if (cx_.loops == 0) fail("`break`/`continue` outside of a loop", s.span);
+    out.push_back(stmt_of(TSK::Continue));
+}
+
+void Sema::stmt_empty(const ast::Stmt&, std::vector<TStmt>&) {}
+
+void Sema::stmt_return(const ast::Stmt& s, std::vector<TStmt>& out) {
     if (cx_.auto_ret && s.e) {
         // `auto`: the first `return` fixes the type (value without reference, array → pointer)
         TExprP probe = expr(*s.e);

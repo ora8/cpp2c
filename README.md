@@ -494,6 +494,7 @@ side effects the output may therefore differ.
 | `src/sema_stmt.cpp`       | statements, constructor prologue, destructor epilogue, references    |
 | `src/sema_template.cpp`   | instantiation (copy with substitution, pack expansion, folds), deduction, specializations and partial ordering, constants |
 | `src/tir.hpp`             | typed intermediate representation (C++ concepts already resolved)    |
+| `src/visitor.hpp`         | visitors over AST and TIR nodes (static dispatch on the node kind)   |
 | `src/codegen.*`           | C output: structs, vtables, object lifetimes                         |
 | `src/types.*`             | types and arithmetic conversions (LP64)                              |
 | `src/arena.hpp`           | arena allocator for AST and TIR nodes                                |
@@ -503,6 +504,19 @@ side effects the output may therefore differ.
 Errors are thrown as `cpp2c::CompileError` (with position) and printed by the main
 program. The nodes of both trees (AST and TIR) live in an arena (`src/arena.hpp`) that is
 freed as a whole; TIR nodes are immutable and may be shared.
+
+The passes walk these trees with visitors (`src/visitor.hpp`). Nodes are not a class
+hierarchy but one struct per family with a kind field, so the visitors use static CRTP
+dispatch instead of a virtual `accept()`: `visit_expr()`, `visit_stmt()`, `visit_texpr()`,
+`visit_tstmt()` and `visit_var_init()` call the derived class's handler for the kind
+(`expr_call()`, `tstmt_if()`, …); kinds without a handler go to `<family>_default()`.
+
+| Visitor                          | Family        | Used by                                          |
+|----------------------------------|---------------|--------------------------------------------------|
+| `ast::ExprVisitor`               | AST expression | `Sema` (type checking), `Sema::ConstEval` (template arguments), `Subst::ExprCopy` (instantiation) |
+| `ast::StmtVisitor`               | AST statement | `Sema`                                           |
+| `TExprVisitor`                   | TIR expression | `Gen` (C text), constant-initializer check     |
+| `TStmtVisitor`, `VarInitVisitor` | TIR statement, initializer | `Gen`                               |
 
 ## Examples
 

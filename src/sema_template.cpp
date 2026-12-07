@@ -261,49 +261,77 @@ struct Subst {
         return neg;
     }
 
-    ExprP expr(const Expr& e) const {
-        if (e.kind == EK::Name && !e.has_targs) {
-            if (auto r = renames.find(e.s1); r != renames.end()) {
+    /// Copies one expression. A visitor whose default is a plain structural copy; only
+    /// the kinds that can mention template parameters or packs have handlers.
+    struct ExprCopy : ExprVisitor<ExprCopy, ExprP> {
+        const Subst& s;
+        explicit ExprCopy(const Subst& subst) : s(subst) {}
+
+        ExprP expr_name(const Expr& e) {
+            if (e.has_targs) return expr_default(e);
+            if (auto r = s.renames.find(e.s1); r != s.renames.end()) {
                 auto x = make_arena_unique<Expr>();
                 x->kind = EK::Name;
                 x->span = e.span;
                 x->s1 = r->second;
                 return x;
             }
-            auto it = b.find(e.s1);
-            if (it != b.end() && !it->second.is_type) {
+            auto it = s.b.find(e.s1);
+            if (it != s.b.end() && !it->second.is_type) {
                 if (it->second.is_pack) unexpanded(e.s1, e.span);
                 return literal(it->second.value, e.span);
             }
-            if (fn_packs.count(e.s1)) unexpanded(e.s1, e.span);
+            if (s.fn_packs.count(e.s1)) unexpanded(e.s1, e.span);
+            return expr_default(e);
         }
-        if (e.kind == EK::SizeofPack && is_pack_name(e.s1)) return literal(static_cast<int64_t>(pack_size(e.s1)), e.span);
-        if (e.kind == EK::Fold) {
-            if (ExprP f = fold(e)) return f;
+
+        ExprP expr_sizeof_pack(const Expr& e) {
+            if (s.is_pack_name(e.s1)) return literal(static_cast<int64_t>(s.pack_size(e.s1)), e.span);
+            return expr_default(e);
         }
-        if (e.kind == EK::PackExpand && !packs_in(*e.a).empty()) fail("`...` is not allowed at this point", e.span);
-        auto r = make_arena_unique<Expr>();
-        r->kind = e.kind;
-        r->span = e.span;
-        r->ival = e.ival;
-        r->suf = e.suf;
-        r->fval = e.fval;
-        r->flag = e.flag;
-        r->s1 = e.s1;
-        r->s2 = e.s2;
-        if (e.type_) r->set_type(type(*e.type_));
-        r->uop = e.uop;
-        r->bop = e.bop;
-        r->has_bop = e.has_bop;
-        r->has_targs = e.has_targs;
-        r->targs = targs(e.targs);
-        if (e.kind == EK::Scoped && e.type().kind != AType::TemplateId) r->s1 = rename(e.s1);
-        if (e.a) r->a = expr(*e.a);
-        if (e.b) r->b = expr(*e.b);
-        if (e.c) r->c = expr(*e.c);
-        r->args = exprs(e.args);
-        return r;
-    }
+
+        ExprP expr_fold(const Expr& e) {
+            if (ExprP f = s.fold(e)) return f;
+            return expr_default(e);
+        }
+
+        ExprP expr_pack_expand(const Expr& e) {
+            if (!s.packs_in(*e.a).empty()) fail("`...` is not allowed at this point", e.span);
+            return expr_default(e);
+        }
+
+        ExprP expr_scoped(const Expr& e) {
+            ExprP r = expr_default(e);
+            if (e.type().kind != AType::TemplateId) r->s1 = s.rename(e.s1);
+            return r;
+        }
+
+        /// Structural copy: all fields, children copied (and substituted) recursively.
+        ExprP expr_default(const Expr& e) {
+            auto r = make_arena_unique<Expr>();
+            r->kind = e.kind;
+            r->span = e.span;
+            r->ival = e.ival;
+            r->suf = e.suf;
+            r->fval = e.fval;
+            r->flag = e.flag;
+            r->s1 = e.s1;
+            r->s2 = e.s2;
+            if (e.type_) r->set_type(s.type(*e.type_));
+            r->uop = e.uop;
+            r->bop = e.bop;
+            r->has_bop = e.has_bop;
+            r->has_targs = e.has_targs;
+            r->targs = s.targs(e.targs);
+            if (e.a) r->a = visit_expr(*e.a);
+            if (e.b) r->b = visit_expr(*e.b);
+            if (e.c) r->c = visit_expr(*e.c);
+            r->args = s.exprs(e.args);
+            return r;
+        }
+    };
+
+    ExprP expr(const Expr& e) const { return ExprCopy(*this).visit_expr(e); }
 
     Init init(const Init& i) const {
         Init r;
@@ -503,95 +531,117 @@ CompileError with_context(const CompileError& e, const std::string& ctx) {
 
 // ----- Template arguments ----------------------------------------------------------
 
-int64_t Sema::const_value(const Expr& e) {
-    switch (e.kind) {
-        case EK::Scoped: {
-            // `K<N - 1>::wert` – static constant, also of a template instance
-            if (const_depth_ > 400) fail("template instantiation is nested too deeply (endless recursion?)", e.span);
-            ++const_depth_;
-            struct Dec {
-                int& d;
-                ~Dec() { --d; }
-            } dec{const_depth_};
-            ClassId cid = scoped_class(e);
-            ClassId owner;
-            StaticInfo st;
-            if (!find_static(cid, e.s2, owner, st)) {
-                fail("`" + classes_[cid].name + "::" + e.s2 + "` is not a static field", e.span);
-            }
-            auto key = std::make_pair(owner, e.s2);
-            if (auto c = static_values_.find(key); c != static_values_.end()) return c->second;
-            const ast::Init* in = st.init;
-            if (!st.konst || !st.ty.is_integer() || !in || in->kind == ast::Init::None) {
-                fail("`" + classes_[cid].name + "::" + e.s2 + "` is not a compile-time constant", e.span);
-            }
-            const Expr& x = in->kind == ast::Init::Assign ? *in->expr : *in->list.at(0);
-            int64_t v = const_value(x);
-            static_values_.emplace(std::move(key), v);  // only after success: errors are not cached
-            return v;
+/// Evaluates integer constant expressions (template arguments, array lengths,
+/// `static const` initializers). A visitor over the AST: every kind without a
+/// handler is not a constant expression.
+class Sema::ConstEval : public ast::ExprVisitor<ConstEval, int64_t> {
+public:
+    explicit ConstEval(Sema& s) : s_(s) {}
+
+    // `K<N - 1>::wert` – static constant, also of a template instance
+    int64_t expr_scoped(const Expr& e) {
+        if (s_.const_depth_ > 400) fail("template instantiation is nested too deeply (endless recursion?)", e.span);
+        ++s_.const_depth_;
+        struct Dec {
+            int& d;
+            ~Dec() { --d; }
+        } dec{s_.const_depth_};
+        ClassId cid = s_.scoped_class(e);
+        ClassId owner;
+        StaticInfo st;
+        if (!s_.find_static(cid, e.s2, owner, st)) {
+            fail("`" + s_.classes_[cid].name + "::" + e.s2 + "` is not a static field", e.span);
         }
-        case EK::Name: {
-            auto g = globals_.find(e.s1);
-            if (g != globals_.end() && g->second.konst && g->second.ty.is_integer() && g->second.init &&
-                g->second.init->kind != ast::Init::None) {
-                const ast::Init& in = *g->second.init;
-                return const_value(in.kind == ast::Init::Assign ? *in.expr : *in.list.at(0));
-            }
-            break;
+        auto key = std::make_pair(owner, e.s2);
+        if (auto c = s_.static_values_.find(key); c != s_.static_values_.end()) return c->second;
+        const ast::Init* in = st.init;
+        if (!st.konst || !st.ty.is_integer() || !in || in->kind == ast::Init::None) {
+            fail("`" + s_.classes_[cid].name + "::" + e.s2 + "` is not a compile-time constant", e.span);
         }
-        case EK::Cast:
-        case EK::Construct:
-            if (e.type().kind == AType::PrimT && is_integer(e.type().prim)) {
-                if (e.kind == EK::Cast) return const_value(*e.a);
-                if (e.args.size() == 1) return const_value(*e.args[0]);
-                if (e.args.empty()) return 0;
-            }
-            break;
-        case EK::Int:
-        case EK::Char: return static_cast<int64_t>(e.ival);
-        case EK::Bool: return e.flag ? 1 : 0;
-        case EK::Unary: {
-            int64_t v = const_value(*e.a);
-            switch (e.uop) {
-                case UnOp::Neg: return -v;
-                case UnOp::Plus: return v;
-                case UnOp::Not: return !v;
-                case UnOp::BitNot: return ~v;
-                default: break;
-            }
-            break;
-        }
-        case EK::Binary: {
-            int64_t l = const_value(*e.a), r = const_value(*e.b);
-            switch (e.bop) {
-                case BinOp::Add: return l + r;
-                case BinOp::Sub: return l - r;
-                case BinOp::Mul: return l * r;
-                case BinOp::Div:
-                case BinOp::Rem:
-                    if (r == 0) fail("division by zero in template argument", e.span);
-                    return e.bop == BinOp::Div ? l / r : l % r;
-                case BinOp::Shl: return l << (r & 63);
-                case BinOp::Shr: return l >> (r & 63);
-                case BinOp::Lt: return l < r;
-                case BinOp::Le: return l <= r;
-                case BinOp::Gt: return l > r;
-                case BinOp::Ge: return l >= r;
-                case BinOp::Eq: return l == r;
-                case BinOp::Ne: return l != r;
-                case BinOp::BitAnd: return l & r;
-                case BinOp::BitOr: return l | r;
-                case BinOp::BitXor: return l ^ r;
-                case BinOp::And: return l && r;
-                case BinOp::Or: return l || r;
-            }
-            break;
-        }
-        case EK::Cond: return const_value(*e.a) ? const_value(*e.b) : const_value(*e.c);
-        default: break;
+        const Expr& x = in->kind == ast::Init::Assign ? *in->expr : *in->list.at(0);
+        int64_t v = visit_expr(x);
+        s_.static_values_.emplace(std::move(key), v);  // only after success: errors are not cached
+        return v;
     }
-    fail("a constant integer expression is required here (template argument)", e.span);
-}
+
+    // global `const int`
+    int64_t expr_name(const Expr& e) {
+        auto g = s_.globals_.find(e.s1);
+        if (g != s_.globals_.end() && g->second.konst && g->second.ty.is_integer() && g->second.init &&
+            g->second.init->kind != ast::Init::None) {
+            const ast::Init& in = *g->second.init;
+            return visit_expr(in.kind == ast::Init::Assign ? *in.expr : *in.list.at(0));
+        }
+        return expr_default(e);
+    }
+
+    // `(int)x`, `int(x)`, `int{}`
+    int64_t expr_cast(const Expr& e) {
+        if (integer_type(e)) return visit_expr(*e.a);
+        return expr_default(e);
+    }
+
+    int64_t expr_construct(const Expr& e) {
+        if (integer_type(e) && e.args.size() == 1) return visit_expr(*e.args[0]);
+        if (integer_type(e) && e.args.empty()) return 0;
+        return expr_default(e);
+    }
+
+    int64_t expr_int(const Expr& e) { return static_cast<int64_t>(e.ival); }
+    int64_t expr_char(const Expr& e) { return static_cast<int64_t>(e.ival); }
+    int64_t expr_bool(const Expr& e) { return e.flag ? 1 : 0; }
+
+    int64_t expr_unary(const Expr& e) {
+        int64_t v = visit_expr(*e.a);
+        switch (e.uop) {
+            case UnOp::Neg: return -v;
+            case UnOp::Plus: return v;
+            case UnOp::Not: return !v;
+            case UnOp::BitNot: return ~v;
+            default: return expr_default(e);
+        }
+    }
+
+    int64_t expr_binary(const Expr& e) {
+        int64_t l = visit_expr(*e.a), r = visit_expr(*e.b);
+        switch (e.bop) {
+            case BinOp::Add: return l + r;
+            case BinOp::Sub: return l - r;
+            case BinOp::Mul: return l * r;
+            case BinOp::Div:
+            case BinOp::Rem:
+                if (r == 0) fail("division by zero in template argument", e.span);
+                return e.bop == BinOp::Div ? l / r : l % r;
+            case BinOp::Shl: return l << (r & 63);
+            case BinOp::Shr: return l >> (r & 63);
+            case BinOp::Lt: return l < r;
+            case BinOp::Le: return l <= r;
+            case BinOp::Gt: return l > r;
+            case BinOp::Ge: return l >= r;
+            case BinOp::Eq: return l == r;
+            case BinOp::Ne: return l != r;
+            case BinOp::BitAnd: return l & r;
+            case BinOp::BitOr: return l | r;
+            case BinOp::BitXor: return l ^ r;
+            case BinOp::And: return l && r;
+            case BinOp::Or: return l || r;
+        }
+        return expr_default(e);
+    }
+
+    int64_t expr_cond(const Expr& e) { return visit_expr(*e.a) ? visit_expr(*e.b) : visit_expr(*e.c); }
+
+    [[noreturn]] int64_t expr_default(const Expr& e) {
+        fail("a constant integer expression is required here (template argument)", e.span);
+    }
+
+private:
+    static bool integer_type(const Expr& e) { return e.type().kind == AType::PrimT && is_integer(e.type().prim); }
+
+    Sema& s_;
+};
+
+int64_t Sema::const_value(const Expr& e) { return ConstEval(*this).visit_expr(e); }
 
 std::vector<TemplateValue> Sema::template_values(const std::vector<TemplateParam>& params,
                                                  const std::vector<TemplateArg>& args, Span span,

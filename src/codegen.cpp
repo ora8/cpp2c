@@ -11,6 +11,7 @@
 //    at the end of the full expression.
 
 #include "codegen.hpp"
+#include "visitor.hpp"
 
 #include <cstdio>
 #include <functional>
@@ -96,7 +97,15 @@ struct LoopInfo {
     bool cont_used = false;
 };
 
-class Gen {
+/// The C generator. It is the visitor of the three TIR node families; the handlers are
+/// private, so the visitor bases are befriended.
+class Gen : private TStmtVisitor<Gen>,
+            private VarInitVisitor<Gen, void, const std::string&, const Type&>,
+            private TExprVisitor<Gen, std::string> {
+    friend class TStmtVisitor<Gen>;
+    friend class VarInitVisitor<Gen, void, const std::string&, const Type&>;
+    friend class TExprVisitor<Gen, std::string>;
+
 public:
     explicit Gen(const TProgram& p) : p_(p) {}
 
@@ -398,143 +407,150 @@ private:
         return e->kind == TKind::Assign ? c : strip_parens(c);
     }
 
-    void stmt(const TStmt& s) {
-        switch (s.kind) {
-            case TSK::Expr:
-                expr_stmt(s.e);
-                end_full_expr();
-                return;
-            case TSK::Decl:
-                decl_stmt(s.name, s.ty, *s.init);
-                end_full_expr();
-                if (s.destroy) scopes_.back().emplace_back(s.name, s.ty);
-                return;
-            case TSK::Init: {
-                std::string d = expr(s.e);
-                apply_init(d, s.ty, *s.init);
-                end_full_expr();
-                return;
-            }
-            case TSK::SetVptr: {
-                std::string o = expr(s.e);
-                auto [path, owner] = vptr_path(s.cls);
-                const std::string& name = class_name(s.cls);
-                std::string target = owner == s.cls ? "&" + name + "_vtable"
-                                                    : "(struct " + class_name(owner) + "_vt *)&" + name + "_vtable";
-                std::string lv;
-                if (o.size() > 3 && o.compare(0, 2, "(*") == 0 && o.back() == ')' && is_ident(o.substr(2, o.size() - 3))) {
-                    lv = o.substr(2, o.size() - 3) + "->" + path;
-                } else {
-                    lv = o + "." + path;
-                }
-                line(lv + " = " + target + ";");
-                return;
-            }
-            case TSK::Destroy: destroy_typed(expr(s.e), s.e->ty); return;
-            case TSK::If: {
-                std::string cv = cond_value(s.e);
-                line("if (" + cond_text(cv, s.e) + ") {");
-                ++indent_;
-                scoped(s.body);
-                --indent_;
-                if (s.has_else) {
-                    line("} else {");
-                    ++indent_;
-                    scoped(s.els);
-                    --indent_;
-                }
-                line("}");
-                return;
-            }
-            case TSK::While: {
-                auto [pre, cv] = capture(1, [&] { return cond_value(s.e); });
-                if (pre.empty()) {
-                    line("while (" + cond_text(cv, s.e) + ") {");
-                } else {
-                    line("for (;;) {");
-                    out_ += pre;
-                    ++indent_;
-                    line("if (!(" + cv + ")) break;");
-                    --indent_;
-                }
-                loop_body(s.body, "");
-                line("}");
-                return;
-            }
-            case TSK::DoWhile: {
-                auto [pre, cv] = capture(1, [&] { return cond_value(s.e); });
-                if (pre.empty()) {
-                    line("do {");
-                    loop_body(s.body, "");
-                    line("} while (" + cond_text(cv, s.e) + ");");
-                    return;
-                }
-                line("for (;;) {");
-                std::string label = fresh("_cont");
-                bool used = loop_body(s.body, label);
-                ++indent_;
-                if (used) line(label + ":;");
-                --indent_;
-                out_ += pre;
-                ++indent_;
-                line("if (!(" + cv + ")) break;");
-                --indent_;
-                line("}");
-                return;
-            }
-            case TSK::For: for_stmt(s); return;
-            case TSK::Block:
-                line("{");
-                ++indent_;
-                scoped(s.body);
-                --indent_;
-                line("}");
-                return;
-            case TSK::Break:
-            case TSK::Continue: {
-                destroy_scopes_from(loops_.back().depth);
-                if (s.kind == TSK::Break) {
-                    line("break;");
-                } else if (!loops_.back().cont_label.empty()) {
-                    loops_.back().cont_used = true;
-                    line("goto " + loops_.back().cont_label + ";");
-                } else {
-                    line("continue;");
-                }
-                return;
-            }
-            case TSK::Return: {
-                bool cleanup = !temps_.empty() || has_epilogue_;
-                for (const auto& sc : scopes_) cleanup = cleanup || !sc.empty();
-                if (s.e) {
-                    std::string val = expr(s.e);
-                    if (cleanup || !temps_.empty()) {
-                        std::string t = fresh("_r");
-                        line(decl(ret_, t) + " = " + val + ";");
-                        end_full_expr();
-                        destroy_scopes_from(0);
-                        line("return " + t + ";");
-                    } else {
-                        line("return " + val + ";");
-                    }
-                    return;
-                }
-                destroy_scopes_from(0);
-                if (has_epilogue_) {
-                    epilogue_used_ = true;
-                    line("goto _epilogue;");
-                } else {
-                    line("return;");
-                }
-                return;
-            }
-            case TSK::ReturnClass:
-                class_into(s.e, "(*_ret)");
-                end_full_expr();
-                destroy_scopes_from(0);
-                line("return;");
-                return;
+    void stmt(const TStmt& s) { visit_tstmt(s); }
+
+    // ----- Statement visitor (TStmtVisitor) -------------------------------
+
+    void tstmt_expr(const TStmt& s) {
+        expr_stmt(s.e);
+        end_full_expr();
+    }
+
+    void tstmt_decl(const TStmt& s) {
+        decl_stmt(s.name, s.ty, *s.init);
+        end_full_expr();
+        if (s.destroy) scopes_.back().emplace_back(s.name, s.ty);
+    }
+
+    void tstmt_init(const TStmt& s) {
+        std::string d = expr(s.e);
+        apply_init(d, s.ty, *s.init);
+        end_full_expr();
+    }
+
+    void tstmt_set_vptr(const TStmt& s) {
+        std::string o = expr(s.e);
+        auto [path, owner] = vptr_path(s.cls);
+        const std::string& name = class_name(s.cls);
+        std::string target = owner == s.cls ? "&" + name + "_vtable"
+                                            : "(struct " + class_name(owner) + "_vt *)&" + name + "_vtable";
+        std::string lv;
+        if (o.size() > 3 && o.compare(0, 2, "(*") == 0 && o.back() == ')' && is_ident(o.substr(2, o.size() - 3))) {
+            lv = o.substr(2, o.size() - 3) + "->" + path;
+        } else {
+            lv = o + "." + path;
         }
+        line(lv + " = " + target + ";");
+    }
+
+    void tstmt_destroy(const TStmt& s) { destroy_typed(expr(s.e), s.e->ty); }
+
+    void tstmt_if(const TStmt& s) {
+        std::string cv = cond_value(s.e);
+        line("if (" + cond_text(cv, s.e) + ") {");
+        ++indent_;
+        scoped(s.body);
+        --indent_;
+        if (s.has_else) {
+            line("} else {");
+            ++indent_;
+            scoped(s.els);
+            --indent_;
+        }
+        line("}");
+    }
+
+    void tstmt_while(const TStmt& s) {
+        auto [pre, cv] = capture(1, [&] { return cond_value(s.e); });
+        if (pre.empty()) {
+            line("while (" + cond_text(cv, s.e) + ") {");
+        } else {
+            line("for (;;) {");
+            out_ += pre;
+            ++indent_;
+            line("if (!(" + cv + ")) break;");
+            --indent_;
+        }
+        loop_body(s.body, "");
+        line("}");
+    }
+
+    void tstmt_do_while(const TStmt& s) {
+        auto [pre, cv] = capture(1, [&] { return cond_value(s.e); });
+        if (pre.empty()) {
+            line("do {");
+            loop_body(s.body, "");
+            line("} while (" + cond_text(cv, s.e) + ");");
+            return;
+        }
+        line("for (;;) {");
+        std::string label = fresh("_cont");
+        bool used = loop_body(s.body, label);
+        ++indent_;
+        if (used) line(label + ":;");
+        --indent_;
+        out_ += pre;
+        ++indent_;
+        line("if (!(" + cv + ")) break;");
+        --indent_;
+        line("}");
+    }
+
+    void tstmt_for(const TStmt& s) { for_stmt(s); }
+
+    void tstmt_block(const TStmt& s) {
+        line("{");
+        ++indent_;
+        scoped(s.body);
+        --indent_;
+        line("}");
+    }
+
+    void tstmt_break(const TStmt&) {
+        destroy_scopes_from(loops_.back().depth);
+        line("break;");
+    }
+
+    void tstmt_continue(const TStmt&) {
+        destroy_scopes_from(loops_.back().depth);
+        if (!loops_.back().cont_label.empty()) {
+            loops_.back().cont_used = true;
+            line("goto " + loops_.back().cont_label + ";");
+        } else {
+            line("continue;");
+        }
+    }
+
+    void tstmt_return(const TStmt& s) {
+        bool cleanup = !temps_.empty() || has_epilogue_;
+        for (const auto& sc : scopes_) cleanup = cleanup || !sc.empty();
+        if (s.e) {
+            std::string val = expr(s.e);
+            if (cleanup || !temps_.empty()) {
+                std::string t = fresh("_r");
+                line(decl(ret_, t) + " = " + val + ";");
+                end_full_expr();
+                destroy_scopes_from(0);
+                line("return " + t + ";");
+            } else {
+                line("return " + val + ";");
+            }
+            return;
+        }
+        destroy_scopes_from(0);
+        if (has_epilogue_) {
+            epilogue_used_ = true;
+            line("goto _epilogue;");
+        } else {
+            line("return;");
+        }
+    }
+
+    void tstmt_return_class(const TStmt& s) {
+        class_into(s.e, "(*_ret)");
+        end_full_expr();
+        destroy_scopes_from(0);
+        line("return;");
     }
 
     void for_stmt(const TStmt& s) {
@@ -637,71 +653,78 @@ private:
     }
 
     /// Initializes the object `dest` (C lvalue).
-    void apply_init(const std::string& dest, const Type& ty, const VarInit& init) {
-        switch (init.kind) {
-            case VIK::None: return;
-            case VIK::Expr:
-                if (ty.is_class()) {
-                    class_into(init.e, dest);
-                } else if (ty.is(TypeKind::Array) && ty.elem().is_class() && p_.classes[ty.elem().cls].copy) {
-                    std::string src = expr(init.e);
-                    const std::string& f = *p_.classes[ty.elem().cls].copy;
-                    each_element(dest, ty, [&](const std::string& i) {
-                        line(f + "(&" + dest + "[" + i + "], &" + src + "[" + i + "]);");
-                    });
-                } else if (ty.is(TypeKind::Array)) {
-                    line("memcpy(" + dest + ", " + expr(init.e) + ", sizeof(" + dest + "));");
-                } else {
-                    line(dest + " = " + expr(init.e) + ";");
-                }
-                return;
-            case VIK::AssignFrom: {
-                std::string src = expr(init.e);
-                if (ty.is(TypeKind::Array) && ty.elem().is_class() && p_.classes[ty.elem().cls].assign_any) {
-                    const std::string& f = *p_.classes[ty.elem().cls].assign_any;
-                    each_element(dest, ty, [&](const std::string& i) {
-                        line(f + "(&" + dest + "[" + i + "], &" + src + "[" + i + "]);");
-                    });
-                } else if (ty.is(TypeKind::Array)) {
-                    line("memcpy(" + dest + ", " + src + ", sizeof(" + dest + "));");
-                } else {
-                    line(dest + " = " + src + ";");
-                }
-                return;
-            }
-            case VIK::Each:
-                each_element(dest, ty, [&](const std::string& i) { apply_init(dest + "[" + i + "]", ty.elem(), *init.seq[0]); });
-                return;
-            case VIK::Elements:
-                for (size_t k = 0; k < init.seq.size(); ++k) apply_init(dest + "[" + std::to_string(k) + "]", ty.elem(), *init.seq[k]);
-                return;
-            case VIK::Ctor: {
-                std::string a = addr(dest);
-                for (const auto& s : args(init.args)) a += ", " + s;
-                line(init.func + "(" + a + ");");
-                return;
-            }
-            case VIK::Aggregate:
-                for (const auto& f : init.fields) apply_init(dest + "." + f.path, f.ty, *f.init);
-                return;
-            case VIK::Zero:
-                if (ty.is_class()) line("memset(" + addr(dest) + ", 0, sizeof(" + dest + "));");
-                else if (ty.is(TypeKind::Array)) line("memset(" + dest + ", 0, sizeof(" + dest + "));");
-                else if (ty.is(TypeKind::Ptr)) line(dest + " = NULL;");
-                else line(dest + " = 0;");
-                return;
-            case VIK::Array:
-                if (ty.is(TypeKind::Array) && init.items.size() < ty.len) {
-                    line("memset(" + dest + ", 0, sizeof(" + dest + "));");
-                }
-                for (size_t i = 0; i < init.items.size(); ++i) {
-                    line(dest + "[" + std::to_string(i) + "] = " + expr(init.items[i]) + ";");
-                }
-                return;
-            case VIK::Seq:
-                for (const auto& i : init.seq) apply_init(dest, ty, *i);
-                return;
+    void apply_init(const std::string& dest, const Type& ty, const VarInit& init) { visit_var_init(init, dest, ty); }
+
+    // ----- Initializer visitor (VarInitVisitor): initializes `dest` of type `ty` -----
+
+    void var_init_none(const VarInit&, const std::string&, const Type&) {}
+
+    void var_init_expr(const VarInit& init, const std::string& dest, const Type& ty) {
+        if (ty.is_class()) {
+            class_into(init.e, dest);
+        } else if (ty.is(TypeKind::Array) && ty.elem().is_class() && p_.classes[ty.elem().cls].copy) {
+            std::string src = expr(init.e);
+            const std::string& f = *p_.classes[ty.elem().cls].copy;
+            each_element(dest, ty, [&](const std::string& i) {
+                line(f + "(&" + dest + "[" + i + "], &" + src + "[" + i + "]);");
+            });
+        } else if (ty.is(TypeKind::Array)) {
+            line("memcpy(" + dest + ", " + expr(init.e) + ", sizeof(" + dest + "));");
+        } else {
+            line(dest + " = " + expr(init.e) + ";");
         }
+    }
+
+    void var_init_assign_from(const VarInit& init, const std::string& dest, const Type& ty) {
+        std::string src = expr(init.e);
+        if (ty.is(TypeKind::Array) && ty.elem().is_class() && p_.classes[ty.elem().cls].assign_any) {
+            const std::string& f = *p_.classes[ty.elem().cls].assign_any;
+            each_element(dest, ty, [&](const std::string& i) {
+                line(f + "(&" + dest + "[" + i + "], &" + src + "[" + i + "]);");
+            });
+        } else if (ty.is(TypeKind::Array)) {
+            line("memcpy(" + dest + ", " + src + ", sizeof(" + dest + "));");
+        } else {
+            line(dest + " = " + src + ";");
+        }
+    }
+
+    void var_init_each(const VarInit& init, const std::string& dest, const Type& ty) {
+        each_element(dest, ty, [&](const std::string& i) { apply_init(dest + "[" + i + "]", ty.elem(), *init.seq[0]); });
+    }
+
+    void var_init_elements(const VarInit& init, const std::string& dest, const Type& ty) {
+        for (size_t k = 0; k < init.seq.size(); ++k) apply_init(dest + "[" + std::to_string(k) + "]", ty.elem(), *init.seq[k]);
+    }
+
+    void var_init_ctor(const VarInit& init, const std::string& dest, const Type&) {
+        std::string a = addr(dest);
+        for (const auto& s : args(init.args)) a += ", " + s;
+        line(init.func + "(" + a + ");");
+    }
+
+    void var_init_aggregate(const VarInit& init, const std::string& dest, const Type&) {
+        for (const auto& f : init.fields) apply_init(dest + "." + f.path, f.ty, *f.init);
+    }
+
+    void var_init_zero(const VarInit&, const std::string& dest, const Type& ty) {
+        if (ty.is_class()) line("memset(" + addr(dest) + ", 0, sizeof(" + dest + "));");
+        else if (ty.is(TypeKind::Array)) line("memset(" + dest + ", 0, sizeof(" + dest + "));");
+        else if (ty.is(TypeKind::Ptr)) line(dest + " = NULL;");
+        else line(dest + " = 0;");
+    }
+
+    void var_init_array(const VarInit& init, const std::string& dest, const Type& ty) {
+        if (ty.is(TypeKind::Array) && init.items.size() < ty.len) {
+            line("memset(" + dest + ", 0, sizeof(" + dest + "));");
+        }
+        for (size_t i = 0; i < init.items.size(); ++i) {
+            line(dest + "[" + std::to_string(i) + "] = " + expr(init.items[i]) + ";");
+        }
+    }
+
+    void var_init_seq(const VarInit& init, const std::string& dest, const Type& ty) {
+        for (const auto& i : init.seq) apply_init(dest, ty, *i);
     }
 
     /// Constructs a class object in `dest` from `e` – in place for
@@ -801,91 +824,111 @@ private:
 
     // ----- Expressions -----------------------------------------------------
 
-    std::string expr(const TExprP& e) {
-        switch (e->kind) {
-            case TKind::Lit:
-            case TKind::Var: return e->s;
-            case TKind::Deref:
-                if (e->a->kind == TKind::AddrOf) return expr(e->a->a);
-                return "(*" + expr(e->a) + ")";
-            case TKind::AddrOf:
-                if (e->a->kind == TKind::Deref) return expr(e->a->a);
-                return addr(e->a->ty.is_class() ? class_lvalue(e->a) : expr(e->a));
-            case TKind::Field: {
-                const TExprP& obj = e->a;
-                if (obj->kind == TKind::Deref && obj->a->kind != TKind::AddrOf) {
-                    std::string s = expr(obj->a);
-                    bool simple = is_ident(s) || (s.size() >= 2 && s.front() == '(' && s.back() == ')' &&
-                                                  balanced(s.substr(1, s.size() - 2)));
-                    return (simple ? s : "(" + s + ")") + "->" + e->s;
-                }
-                return class_lvalue(obj) + "." + e->s;
-            }
-            case TKind::Index: {
-                std::string a = expr(e->a);
-                std::string i = expr(e->b);
-                return a + "[" + strip_parens(i) + "]";
-            }
-            case TKind::Unary: return "(" + e->s + expr(e->a) + ")";
-            case TKind::Postfix: return "(" + expr(e->a) + e->s + ")";
-            case TKind::Binary: {
-                std::string a = expr(e->a);
-                std::string b = expr(e->b);
-                return "(" + a + " " + e->s + " " + b + ")";
-            }
-            case TKind::Logical: return logical(e);
-            case TKind::Assign: {
-                std::string l = expr(e->a);
-                std::string r = expr(e->b);
-                return "(" + l + " " + e->s + "= " + strip_parens(r) + ")";
-            }
-            case TKind::Cond: return conditional(e);
-            case TKind::Cast: {
-                std::string s = expr(e->a);
-                return "((" + cty(e->ty) + ")" + s + ")";
-            }
-            case TKind::Construct: return class_lvalue(e);
-            case TKind::Call:
-            case TKind::VCall:
-                if (e->flag) return class_lvalue(e);
-                return call(e, "");
-            case TKind::New: {
-                std::string t = fresh("_n");
-                const Type& ty = e->ty.elem();
-                line(decl(e->ty, t) + " = cpp_new(sizeof(" + cty(ty) + "));");
-                apply_init("(*" + t + ")", ty, *e->init);
-                return t;
-            }
-            case TKind::Delete: return delete_expr(e);
-            case TKind::Comma: {
-                // left part as a separate statement (C evaluates `a, b` in order as well)
-                std::string a = expr(e->a);
-                bool effect = e->a->kind == TKind::Call || e->a->kind == TKind::VCall || e->a->kind == TKind::Assign ||
-                              e->a->kind == TKind::Postfix || e->a->kind == TKind::Comma ||
-                              e->a->kind == TKind::Logical || e->a->kind == TKind::Cond ||
-                              (e->a->kind == TKind::Unary && (e->a->s == "++" || e->a->s == "--")) ||
-                              (e->a->kind == TKind::ClassAssign && p_.classes[e->a->cls].assign);
-                if (effect && !a.empty()) {
-                    if (e->a->ty.is_void() || e->a->kind == TKind::Call || e->a->kind == TKind::VCall ||
-                        e->a->kind == TKind::Assign) {
-                        line(strip_parens(a) + ";");
-                    } else {
-                        line("(void)" + a + ";");
-                    }
-                }
-                return expr(e->b);
-            }
-            case TKind::Print: return print(e);
-            case TKind::ClassAssign: {
-                std::string d = class_lvalue(e->a);
-                std::string s = class_lvalue(e->b);
-                const auto& f = p_.classes[e->cls].assign;
-                if (f) return "(*" + *f + "(" + addr(d) + ", " + addr(s) + "))";
-                line(d + " = " + s + ";");
-                return d;
+    std::string expr(const TExprP& e) { return visit_texpr(e); }
+
+    // ----- Expression visitor (TExprVisitor): returns the C text ---------
+
+    std::string texpr_lit(const TExprP& e) { return e->s; }
+    std::string texpr_var(const TExprP& e) { return e->s; }
+
+    std::string texpr_deref(const TExprP& e) {
+        if (e->a->kind == TKind::AddrOf) return expr(e->a->a);
+        return "(*" + expr(e->a) + ")";
+    }
+
+    std::string texpr_addr_of(const TExprP& e) {
+        if (e->a->kind == TKind::Deref) return expr(e->a->a);
+        return addr(e->a->ty.is_class() ? class_lvalue(e->a) : expr(e->a));
+    }
+
+    std::string texpr_field(const TExprP& e) {
+        const TExprP& obj = e->a;
+        if (obj->kind == TKind::Deref && obj->a->kind != TKind::AddrOf) {
+            std::string s = expr(obj->a);
+            bool simple = is_ident(s) || (s.size() >= 2 && s.front() == '(' && s.back() == ')' &&
+                                          balanced(s.substr(1, s.size() - 2)));
+            return (simple ? s : "(" + s + ")") + "->" + e->s;
+        }
+        return class_lvalue(obj) + "." + e->s;
+    }
+
+    std::string texpr_index(const TExprP& e) {
+        std::string a = expr(e->a);
+        std::string i = expr(e->b);
+        return a + "[" + strip_parens(i) + "]";
+    }
+
+    std::string texpr_unary(const TExprP& e) { return "(" + e->s + expr(e->a) + ")"; }
+    std::string texpr_postfix(const TExprP& e) { return "(" + expr(e->a) + e->s + ")"; }
+
+    std::string texpr_binary(const TExprP& e) {
+        std::string a = expr(e->a);
+        std::string b = expr(e->b);
+        return "(" + a + " " + e->s + " " + b + ")";
+    }
+
+    std::string texpr_logical(const TExprP& e) { return logical(e); }
+
+    std::string texpr_assign(const TExprP& e) {
+        std::string l = expr(e->a);
+        std::string r = expr(e->b);
+        return "(" + l + " " + e->s + "= " + strip_parens(r) + ")";
+    }
+
+    std::string texpr_cond(const TExprP& e) { return conditional(e); }
+
+    std::string texpr_cast(const TExprP& e) {
+        std::string s = expr(e->a);
+        return "((" + cty(e->ty) + ")" + s + ")";
+    }
+
+    std::string texpr_construct(const TExprP& e) { return class_lvalue(e); }
+
+    std::string texpr_call(const TExprP& e) {
+        if (e->flag) return class_lvalue(e);
+        return call(e, "");
+    }
+
+    std::string texpr_vcall(const TExprP& e) { return texpr_call(e); }
+
+    std::string texpr_new(const TExprP& e) {
+        std::string t = fresh("_n");
+        const Type& ty = e->ty.elem();
+        line(decl(e->ty, t) + " = cpp_new(sizeof(" + cty(ty) + "));");
+        apply_init("(*" + t + ")", ty, *e->init);
+        return t;
+    }
+
+    std::string texpr_delete(const TExprP& e) { return delete_expr(e); }
+
+    std::string texpr_comma(const TExprP& e) {
+        // left part as a separate statement (C evaluates `a, b` in order as well)
+        std::string a = expr(e->a);
+        bool effect = e->a->kind == TKind::Call || e->a->kind == TKind::VCall || e->a->kind == TKind::Assign ||
+                      e->a->kind == TKind::Postfix || e->a->kind == TKind::Comma ||
+                      e->a->kind == TKind::Logical || e->a->kind == TKind::Cond ||
+                      (e->a->kind == TKind::Unary && (e->a->s == "++" || e->a->s == "--")) ||
+                      (e->a->kind == TKind::ClassAssign && p_.classes[e->a->cls].assign);
+        if (effect && !a.empty()) {
+            if (e->a->ty.is_void() || e->a->kind == TKind::Call || e->a->kind == TKind::VCall ||
+                e->a->kind == TKind::Assign) {
+                line(strip_parens(a) + ";");
+            } else {
+                line("(void)" + a + ";");
             }
         }
-        return "?";
+        return expr(e->b);
+    }
+
+    std::string texpr_print(const TExprP& e) { return print(e); }
+
+    std::string texpr_class_assign(const TExprP& e) {
+        std::string d = class_lvalue(e->a);
+        std::string s = class_lvalue(e->b);
+        const auto& f = p_.classes[e->cls].assign;
+        if (f) return "(*" + *f + "(" + addr(d) + ", " + addr(s) + "))";
+        line(d + " = " + s + ";");
+        return d;
     }
 
     std::string logical(const TExprP& e) {

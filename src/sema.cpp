@@ -995,16 +995,15 @@ TExprP Sema::constant_init(const Type& ty, const ast::Init* init, bool konst, Sp
         }
     }
     TExprP te = convert(expr(*e), ty, e->span);
-    std::function<bool(const TExprP&)> is_const = [&](const TExprP& x) {
-        switch (x->kind) {
-            case TKind::Lit: return true;
-            case TKind::Unary:
-            case TKind::Cast: return is_const(x->a);
-            case TKind::Binary: return is_const(x->a) && is_const(x->b);
-            default: return false;
-        }
+    /// Is the (converted) initializer made of literals and arithmetic only?
+    struct IsConst : TExprVisitor<IsConst, bool> {
+        bool texpr_lit(const TExprP&) { return true; }
+        bool texpr_unary(const TExprP& x) { return visit_texpr(x->a); }
+        bool texpr_cast(const TExprP& x) { return visit_texpr(x->a); }
+        bool texpr_binary(const TExprP& x) { return visit_texpr(x->a) && visit_texpr(x->b); }
+        bool texpr_default(const TExprP&) { return false; }
     };
-    if (!is_const(te)) fail("a constant expression is required here", e->span);
+    if (!IsConst{}.visit_texpr(te)) fail("a constant expression is required here", e->span);
     return te;
 }
 

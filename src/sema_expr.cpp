@@ -668,172 +668,211 @@ VarInitP Sema::init_for(const Type& ty, const ast::Init& init, Span span) {
 
 // ----- Expressions -----------------------------------------------------------
 
-TExprP Sema::expr(const ast::Expr& e) {
+TExprP Sema::expr(const ast::Expr& e) { return visit_expr(e); }
+
+TExprP Sema::expr_int(const ast::Expr& e) { return int_literal(e.ival, e.suf, e.span); }
+
+TExprP Sema::expr_float(const ast::Expr& e) {
+    if (e.flag) return mk_text(TKind::Lit, float_text(e.fval) + "f", Type::of(Prim::Float));
+    return mk_text(TKind::Lit, float_text(e.fval), Type::of(Prim::Double));
+}
+
+TExprP Sema::expr_char(const ast::Expr& e) {
+    return mk_text(TKind::Lit, c_char(static_cast<unsigned char>(e.ival)), Type::of(Prim::Char));
+}
+
+TExprP Sema::expr_str(const ast::Expr& e) {
+    return mk_text(TKind::Lit, c_string(e.s1), Type::ptr(Type::of(Prim::Char), true));
+}
+
+TExprP Sema::expr_bool(const ast::Expr& e) {
+    return mk_text(TKind::Lit, e.flag ? "true" : "false", Type::of(Prim::Bool));
+}
+
+TExprP Sema::expr_null(const ast::Expr&) { return mk_text(TKind::Lit, "NULL", Type::nullptr_()); }
+
+TExprP Sema::expr_this(const ast::Expr& e) {
+    if (!cx_.has_this) fail("`this` only exists in non-static methods", e.span);
+    return mk_text(TKind::Var, "this", Type::ptr(Type::class_(*cx_.cls), cx_.this_const));
+}
+
+TExprP Sema::expr_name(const ast::Expr& e) { return name_expr(e.s1, e.span); }
+
+TExprP Sema::expr_scoped(const ast::Expr& e) {
     Span span = e.span;
-    switch (e.kind) {
-        case EK::Int: return int_literal(e.ival, e.suf, span);
-        case EK::Float:
-            if (e.flag) return mk_text(TKind::Lit, float_text(e.fval) + "f", Type::of(Prim::Float));
-            return mk_text(TKind::Lit, float_text(e.fval), Type::of(Prim::Double));
-        case EK::Char: return mk_text(TKind::Lit, c_char(static_cast<unsigned char>(e.ival)), Type::of(Prim::Char));
-        case EK::Str: return mk_text(TKind::Lit, c_string(e.s1), Type::ptr(Type::of(Prim::Char), true));
-        case EK::Bool: return mk_text(TKind::Lit, e.flag ? "true" : "false", Type::of(Prim::Bool));
-        case EK::Null: return mk_text(TKind::Lit, "NULL", Type::nullptr_());
-        case EK::This:
-            if (!cx_.has_this) fail("`this` only exists in non-static methods", span);
-            return mk_text(TKind::Var, "this", Type::ptr(Type::class_(*cx_.cls), cx_.this_const));
-        case EK::Name: return name_expr(e.s1, span);
-        case EK::Scoped: {
-            ClassId cid = scoped_class(e);
-            ClassId owner;
-            StaticInfo st;
-            if (!find_static(cid, e.s2, owner, st)) fail("`" + e.s1 + "::" + e.s2 + "` is not a static field", span);
-            check_access(owner, st.access, e.s2, span);
-            require_defined(owner, st, span);
-            auto v = mk_lv(TKind::Var, st.ty, st.konst);
-            v->s = st.c_name;
-            return v;
-        }
-        case EK::Construct: {
-            Type ty = resolve_type(e.type(), span);
-            if (ty.is_class()) {
-                require_complete(ty, span);
-                require_concrete(ty.cls, span);
-                auto c = mk(TKind::Construct, ty);
-                c->cls = ty.cls;
-                c->init = ctor_init(ty.cls, exprs(e.args), e.flag, span);
-                return c;
-            }
-            if (!ty.is_arith()) fail("invalid type for a construction", span);
-            if (e.args.empty()) return mk_text(TKind::Lit, "0", ty);
-            if (e.args.size() > 1) fail("too many arguments for a conversion", span);
-            TExprP v = expr(*e.args[0]);
-            if (!v->ty.is_scalar()) fail("invalid conversion", span);
-            auto c = mk(TKind::Cast, ty);
-            c->a = v;
-            return c;
-        }
-        case EK::Call: return call_expr(*e.a, e.args, span);
-        case EK::Member: return field_access(object_of(*e.a, e.flag, span), e.s1, span);
-        case EK::Index: {
-            TExprP av = expr(*e.a);
-            TExprP iv = expr(*e.b);
-            if (av->ty.is_class()) return overloaded("[]", av, &iv, span);
-            if (!iv->ty.is_integer()) fail("index must be an integer", e.b->span);
-            Type elem;
-            bool konst;
-            if (av->ty.is(TypeKind::Ptr)) {
-                elem = av->ty.elem();
-                konst = av->ty.konst;
-            } else if (av->ty.is(TypeKind::Array)) {
-                elem = av->ty.elem();
-                konst = av->konst;
-            } else {
-                fail("`" + type_name(av->ty) + "` cannot be indexed", span);
-            }
-            auto x = mk_lv(TKind::Index, elem, konst);
-            x->a = av;
-            x->b = iv;
-            return x;
-        }
-        case EK::Comma: {
-            TExprP av = expr(*e.a);
-            TExprP bv = expr(*e.b);
-            auto c = mk(TKind::Comma, bv->ty);
-            c->a = av;
-            c->b = bv;
-            c->lvalue = bv->lvalue;
-            c->konst = bv->konst;
-            return c;
-        }
-        case EK::PackExpand: fail("`...` (pack expansion) is only allowed in templates", span);
-        case EK::Fold: fail("fold expressions are only allowed in templates with parameter packs", span);
-        case EK::SizeofPack: fail("`sizeof...(" + e.s1 + ")` needs a parameter pack", span);
-        case EK::Unary: return unary(e.uop, *e.a, span);
-        case EK::Binary: return binary(e.bop, *e.a, *e.b, span);
-        case EK::Assign: return assign(e);
-        case EK::Cond: {
-            TExprP cv = cond(*e.a);
-            TExprP av = expr(*e.b);
-            TExprP bv = expr(*e.c);
-            const Type &x = av->ty, &y = bv->ty;
-            Type ty;
-            if (x.is_arith() && y.is_arith()) ty = Type::of(common(x.prim, y.prim));
-            else if (x.is(TypeKind::Ptr) && y.is(TypeKind::NullPtr)) ty = x;
-            else if (x.is(TypeKind::NullPtr) && y.is(TypeKind::Ptr)) ty = y;
-            else if (x == y && (x.is(TypeKind::Ptr) || x.is_void())) ty = x;
-            else if (x.is_class() && y.is_class() && x.cls == y.cls) ty = x;
-            else fail("`?:` with incompatible types `" + type_name(x) + "` and `" + type_name(y) + "`", span);
-            auto c = mk(TKind::Cond, ty);
-            if (ty.is_class()) {
-                // two lvalues yield an lvalue again (without a copy)
-                c->lvalue = av->lvalue && bv->lvalue;
-                c->konst = av->konst || bv->konst;
-            }
-            c->a = cv;
-            c->b = av;
-            c->c = bv;
-            return c;
-        }
-        case EK::Cast: {
-            Type ty = resolve_type(e.type(), span);
-            TExprP v = expr(*e.a);
-            const Type& vt = v->ty;
-            bool ok = ty.is_void() || (ty.is_arith() && vt.is_arith()) ||
-                      (ty.is(TypeKind::Ptr) && (vt.is_pointer() || vt.is(TypeKind::Array))) ||
-                      (ty.is(TypeKind::Ptr) && vt.is_integer()) || (ty.is_integer() && vt.is(TypeKind::Ptr));
-            if (!ok) fail("conversion from `" + type_name(vt) + "` to `" + type_name(ty) + "` is not supported", span);
-            auto c = mk(TKind::Cast, ty);
-            c->a = v;
-            return c;
-        }
-        case EK::New: {
-            Type ty = resolve_type(e.type(), span);
-            VarInitP init;
-            if (ty.is_class()) {
-                require_complete(ty, span);
-                require_concrete(ty.cls, span);
-                init = e.flag ? ctor_init(ty.cls, exprs(e.args), true, span) : default_init(ty.cls, span);
-            } else if (ty.is_scalar()) {
-                if (!e.flag) init = vi(VIK::None);
-                else if (e.args.empty()) init = vi(VIK::Zero);
-                else if (e.args.size() == 1) init = vi_expr(convert(expr(*e.args[0]), ty, e.args[0]->span));
-                else fail("too many initializers for `new`", span);
-            } else {
-                fail("`new " + type_name(ty) + "` is not supported", span);
-            }
-            auto n = mk(TKind::New, Type::ptr(ty, false));
-            n->init = init;
-            return n;
-        }
-        case EK::Delete: {
-            TExprP p = expr(*e.a);
-            if (!p->ty.is(TypeKind::Ptr)) fail("`delete` needs a pointer, not `" + type_name(p->ty) + "`", span);
-            auto d = mk(TKind::Delete, Type::void_());
-            d->a = p;
-            const Type& t = p->ty.elem();
-            if (t.is_void()) fail("`delete` on `void*`", span);
-            if (t.is_class()) {
-                const Class& cls = classes_[t.cls];
-                const Func df = funcs_[*cls.dtor];
-                check_access(t.cls, df.access, df.name, span);
-                if (cls.trivial_dtor) {
-                    d->del = DeleteK::Plain;
-                } else if (df.is_virtual) {
-                    d->del = DeleteK::Virtual;
-                    d->cls = t.cls;
-                    d->cls2 = df.self_class.value_or(t.cls);
-                    d->s = cls.vtable[*df.slot].field;
-                } else {
-                    d->del = DeleteK::Dtor;
-                    d->s = df.c_name;
-                    d->cls2 = df.self_class.value_or(t.cls);
-                }
-            }
-            return d;
+    ClassId cid = scoped_class(e);
+    ClassId owner;
+    StaticInfo st;
+    if (!find_static(cid, e.s2, owner, st)) fail("`" + e.s1 + "::" + e.s2 + "` is not a static field", span);
+    check_access(owner, st.access, e.s2, span);
+    require_defined(owner, st, span);
+    auto v = mk_lv(TKind::Var, st.ty, st.konst);
+    v->s = st.c_name;
+    return v;
+}
+
+TExprP Sema::expr_construct(const ast::Expr& e) {
+    Span span = e.span;
+    Type ty = resolve_type(e.type(), span);
+    if (ty.is_class()) {
+        require_complete(ty, span);
+        require_concrete(ty.cls, span);
+        auto c = mk(TKind::Construct, ty);
+        c->cls = ty.cls;
+        c->init = ctor_init(ty.cls, exprs(e.args), e.flag, span);
+        return c;
+    }
+    if (!ty.is_arith()) fail("invalid type for a construction", span);
+    if (e.args.empty()) return mk_text(TKind::Lit, "0", ty);
+    if (e.args.size() > 1) fail("too many arguments for a conversion", span);
+    TExprP v = expr(*e.args[0]);
+    if (!v->ty.is_scalar()) fail("invalid conversion", span);
+    auto c = mk(TKind::Cast, ty);
+    c->a = v;
+    return c;
+}
+
+TExprP Sema::expr_call(const ast::Expr& e) { return call_expr(*e.a, e.args, e.span); }
+
+TExprP Sema::expr_member(const ast::Expr& e) { return field_access(object_of(*e.a, e.flag, e.span), e.s1, e.span); }
+
+TExprP Sema::expr_index(const ast::Expr& e) {
+    Span span = e.span;
+    TExprP av = expr(*e.a);
+    TExprP iv = expr(*e.b);
+    if (av->ty.is_class()) return overloaded("[]", av, &iv, span);
+    if (!iv->ty.is_integer()) fail("index must be an integer", e.b->span);
+    Type elem;
+    bool konst;
+    if (av->ty.is(TypeKind::Ptr)) {
+        elem = av->ty.elem();
+        konst = av->ty.konst;
+    } else if (av->ty.is(TypeKind::Array)) {
+        elem = av->ty.elem();
+        konst = av->konst;
+    } else {
+        fail("`" + type_name(av->ty) + "` cannot be indexed", span);
+    }
+    auto x = mk_lv(TKind::Index, elem, konst);
+    x->a = av;
+    x->b = iv;
+    return x;
+}
+
+TExprP Sema::expr_comma(const ast::Expr& e) {
+    TExprP av = expr(*e.a);
+    TExprP bv = expr(*e.b);
+    auto c = mk(TKind::Comma, bv->ty);
+    c->a = av;
+    c->b = bv;
+    c->lvalue = bv->lvalue;
+    c->konst = bv->konst;
+    return c;
+}
+
+TExprP Sema::expr_pack_expand(const ast::Expr& e) {
+    fail("`...` (pack expansion) is only allowed in templates", e.span);
+}
+
+TExprP Sema::expr_fold(const ast::Expr& e) {
+    fail("fold expressions are only allowed in templates with parameter packs", e.span);
+}
+
+TExprP Sema::expr_sizeof_pack(const ast::Expr& e) {
+    fail("`sizeof...(" + e.s1 + ")` needs a parameter pack", e.span);
+}
+
+TExprP Sema::expr_unary(const ast::Expr& e) { return unary(e.uop, *e.a, e.span); }
+
+TExprP Sema::expr_binary(const ast::Expr& e) { return binary(e.bop, *e.a, *e.b, e.span); }
+
+TExprP Sema::expr_assign(const ast::Expr& e) { return assign(e); }
+
+TExprP Sema::expr_cond(const ast::Expr& e) {
+    TExprP cv = cond(*e.a);
+    TExprP av = expr(*e.b);
+    TExprP bv = expr(*e.c);
+    const Type &x = av->ty, &y = bv->ty;
+    Type ty;
+    if (x.is_arith() && y.is_arith()) ty = Type::of(common(x.prim, y.prim));
+    else if (x.is(TypeKind::Ptr) && y.is(TypeKind::NullPtr)) ty = x;
+    else if (x.is(TypeKind::NullPtr) && y.is(TypeKind::Ptr)) ty = y;
+    else if (x == y && (x.is(TypeKind::Ptr) || x.is_void())) ty = x;
+    else if (x.is_class() && y.is_class() && x.cls == y.cls) ty = x;
+    else fail("`?:` with incompatible types `" + type_name(x) + "` and `" + type_name(y) + "`", e.span);
+    auto c = mk(TKind::Cond, ty);
+    if (ty.is_class()) {
+        // two lvalues yield an lvalue again (without a copy)
+        c->lvalue = av->lvalue && bv->lvalue;
+        c->konst = av->konst || bv->konst;
+    }
+    c->a = cv;
+    c->b = av;
+    c->c = bv;
+    return c;
+}
+
+TExprP Sema::expr_cast(const ast::Expr& e) {
+    Span span = e.span;
+    Type ty = resolve_type(e.type(), span);
+    TExprP v = expr(*e.a);
+    const Type& vt = v->ty;
+    bool ok = ty.is_void() || (ty.is_arith() && vt.is_arith()) ||
+              (ty.is(TypeKind::Ptr) && (vt.is_pointer() || vt.is(TypeKind::Array))) ||
+              (ty.is(TypeKind::Ptr) && vt.is_integer()) || (ty.is_integer() && vt.is(TypeKind::Ptr));
+    if (!ok) fail("conversion from `" + type_name(vt) + "` to `" + type_name(ty) + "` is not supported", span);
+    auto c = mk(TKind::Cast, ty);
+    c->a = v;
+    return c;
+}
+
+TExprP Sema::expr_new(const ast::Expr& e) {
+    Span span = e.span;
+    Type ty = resolve_type(e.type(), span);
+    VarInitP init;
+    if (ty.is_class()) {
+        require_complete(ty, span);
+        require_concrete(ty.cls, span);
+        init = e.flag ? ctor_init(ty.cls, exprs(e.args), true, span) : default_init(ty.cls, span);
+    } else if (ty.is_scalar()) {
+        if (!e.flag) init = vi(VIK::None);
+        else if (e.args.empty()) init = vi(VIK::Zero);
+        else if (e.args.size() == 1) init = vi_expr(convert(expr(*e.args[0]), ty, e.args[0]->span));
+        else fail("too many initializers for `new`", span);
+    } else {
+        fail("`new " + type_name(ty) + "` is not supported", span);
+    }
+    auto n = mk(TKind::New, Type::ptr(ty, false));
+    n->init = init;
+    return n;
+}
+
+TExprP Sema::expr_delete(const ast::Expr& e) {
+    Span span = e.span;
+    TExprP p = expr(*e.a);
+    if (!p->ty.is(TypeKind::Ptr)) fail("`delete` needs a pointer, not `" + type_name(p->ty) + "`", span);
+    auto d = mk(TKind::Delete, Type::void_());
+    d->a = p;
+    const Type& t = p->ty.elem();
+    if (t.is_void()) fail("`delete` on `void*`", span);
+    if (t.is_class()) {
+        const Class& cls = classes_[t.cls];
+        const Func df = funcs_[*cls.dtor];
+        check_access(t.cls, df.access, df.name, span);
+        if (cls.trivial_dtor) {
+            d->del = DeleteK::Plain;
+        } else if (df.is_virtual) {
+            d->del = DeleteK::Virtual;
+            d->cls = t.cls;
+            d->cls2 = df.self_class.value_or(t.cls);
+            d->s = cls.vtable[*df.slot].field;
+        } else {
+            d->del = DeleteK::Dtor;
+            d->s = df.c_name;
+            d->cls2 = df.self_class.value_or(t.cls);
         }
     }
-    fail("unknown expression", span);
+    return d;
 }
 
 TExprP Sema::cond(const ast::Expr& e) {
