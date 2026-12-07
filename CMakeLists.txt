@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(cpp2c
-    VERSION 1.0.0
+    VERSION 1.1.0
     DESCRIPTION "Translates a subset of C++ to C"
     LANGUAGES CXX)
 
