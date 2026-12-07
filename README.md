@@ -1,5 +1,7 @@
 # cpp2c
 
+[![CI](https://github.com/ora8/cpp2c/actions/workflows/ci.yml/badge.svg)](https://github.com/ora8/cpp2c/actions/workflows/ci.yml)
+
 A compiler **written in C++20** that translates a **subset of C++ to C11**.
 The focus is on **classes** and **templates**, plus a complete
 **preprocessor**. It shows concretely what a C++ compiler does behind the scenes:

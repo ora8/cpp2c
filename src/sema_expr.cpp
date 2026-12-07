@@ -242,7 +242,16 @@ TExprP Sema::convert(const TExprP& e, const Type& to, Span span) {
     auto bad = [&]() -> TExprP {
         fail("`" + type_name(et) + "` cannot be converted to `" + type_name(to) + "`", span);
     };
-    if (to.is_arith() && et.is_arith()) return e;
+    if (to.is_arith() && et.is_arith()) {
+        // Floating → integer is implicit in C as well, but compilers warn about it
+        // (clang: -Wliteral-conversion). An explicit cast has the same semantics.
+        if (to.is_integer() && !et.is_integer()) {
+            auto c = mk(TKind::Cast, to);
+            c->a = e;
+            return c;
+        }
+        return e;
+    }
     if (to.is_prim(Prim::Bool) && (et.is(TypeKind::Ptr) || et.is(TypeKind::Array))) return e;
     if (to.is(TypeKind::Ptr) && et.is(TypeKind::NullPtr)) return mk_text(TKind::Lit, "NULL", to);
     if (to.is(TypeKind::Ptr) && et.is(TypeKind::Ptr)) {
