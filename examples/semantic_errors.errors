@@ -4,29 +4,29 @@ error: operator is not applicable to `int`
 19 |     int s = a + * b;          // (1) `*` applied to an int
    |                 ^
 
-error: no matching overload of `buche` for (const char*)
-  --> semantic_errors.cpp:25:12
+error: no matching overload of `book` for (const char*)
+  --> semantic_errors.cpp:25:11
    |
-25 |     k.buche("zehn");          // (2) text instead of a number
-   |            ^
+25 |     k.book("ten");            // (2) text instead of a number
+   |           ^
 
-error: `Konto::saldo_` is private
+error: `Account::balance_` is private
   --> semantic_errors.cpp:26:6
    |
-26 |     k.saldo_ = 5;             // (3) private field
+26 |     k.balance_ = 5;           // (3) private field
    |      ^
 
-error: no matching overload of `Konto` for (const char*)
+error: no matching overload of `Account` for (const char*)
   --> semantic_errors.cpp:27:5
    |
-27 |     Konto z("hundert");       // (4) no matching constructor
+27 |     Account z("hundred");     // (4) no matching constructor
    |     ^
 
-error: `Konto` has no method `gibtsnicht`
-  --> semantic_errors.cpp:30:25
+error: `Account` has no method `doesnotexist`
+  --> semantic_errors.cpp:30:27
    |
-30 |     int x = k.gibtsnicht();   // (5) method does not exist
-   |                         ^
+30 |     int x = k.doesnotexist(); // (5) method does not exist
+   |                           ^
 
 error: unknown name `y`
   --> semantic_errors.cpp:32:13

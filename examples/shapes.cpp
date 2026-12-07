@@ -2,67 +2,67 @@
 #include <iostream>
 using namespace std;
 
-class Form {
+class Shape {
 public:
-    Form(const char* name) : name_(name) { anzahl++; }
-    virtual ~Form() { anzahl--; cout << "~Form(" << name_ << ")" << endl; }
-    virtual double flaeche() const = 0;
-    virtual double umfang() const = 0;
-    void beschreibe() const {
-        cout << name_ << ": Fläche " << flaeche() << ", Umfang " << umfang() << endl;
+    Shape(const char* name) : name_(name) { count++; }
+    virtual ~Shape() { count--; cout << "~Shape(" << name_ << ")" << endl; }
+    virtual double area() const = 0;
+    virtual double perimeter() const = 0;
+    void describe() const {
+        cout << name_ << ": area " << area() << ", perimeter " << perimeter() << endl;
     }
-    static int anzahl;
+    static int count;
 protected:
     const char* name_;
 };
 
-int Form::anzahl = 0;
+int Shape::count = 0;
 
-class Rechteck : public Form {
+class Rectangle : public Shape {
 public:
-    Rechteck(double b, double h) : Form("Rechteck"), b_(b), h_(h) {}
-    Rechteck(double seite, const char* name) : Form(name), b_(seite), h_(seite) {}
-    double flaeche() const override { return b_ * h_; }
-    double umfang() const override { return 2 * (b_ + h_); }
+    Rectangle(double w, double h) : Shape("Rectangle"), w_(w), h_(h) {}
+    Rectangle(double side, const char* name) : Shape(name), w_(side), h_(side) {}
+    double area() const override { return w_ * h_; }
+    double perimeter() const override { return 2 * (w_ + h_); }
 private:
-    double b_, h_;
+    double w_, h_;
 };
 
-class Quadrat : public Rechteck {
+class Square : public Rectangle {
 public:
-    Quadrat(double s) : Rechteck(s, "Quadrat") {}
-    ~Quadrat() { cout << "~Quadrat" << endl; }
+    Square(double s) : Rectangle(s, "Square") {}
+    ~Square() { cout << "~Square" << endl; }
 };
 
-class Kreis : public Form {
+class Circle : public Shape {
 public:
-    Kreis(double r) : Form("Kreis"), r_(r) {}
-    double flaeche() const override { return 3.14159 * r_ * r_; }
-    double umfang() const override;
+    Circle(double r) : Shape("Circle"), r_(r) {}
+    double area() const override { return 3.14159 * r_ * r_; }
+    double perimeter() const override;
 private:
     double r_;
 };
 
-double Kreis::umfang() const { return 2 * 3.14159 * r_; }
+double Circle::perimeter() const { return 2 * 3.14159 * r_; }
 
-double gesamtflaeche(Form* formen[], int n) {
-    double summe = 0;
+double total_area(Shape* shapes[], int n) {
+    double sum = 0;
     for (int i = 0; i < n; i++) {
-        summe += formen[i]->flaeche();
+        sum += shapes[i]->area();
     }
-    return summe;
+    return sum;
 }
 
 int main() {
-    Form* formen[3] = { new Rechteck(3, 4), new Kreis(1), new Quadrat(2) };
-    cout << "Anzahl Formen: " << Form::anzahl << endl;
+    Shape* shapes[3] = { new Rectangle(3, 4), new Circle(1), new Square(2) };
+    cout << "Number of shapes: " << Shape::count << endl;
     for (int i = 0; i < 3; i++) {
-        formen[i]->beschreibe();
+        shapes[i]->describe();
     }
-    cout << "Gesamtfläche: " << gesamtflaeche(formen, 3) << endl;
+    cout << "Total area: " << total_area(shapes, 3) << endl;
     for (int i = 0; i < 3; i++) {
-        delete formen[i];
+        delete shapes[i];
     }
-    cout << "Anzahl Formen: " << Form::anzahl << endl;
+    cout << "Number of shapes: " << Shape::count << endl;
     return 0;
 }

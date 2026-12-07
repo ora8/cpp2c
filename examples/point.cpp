@@ -1,29 +1,29 @@
 #include <iostream>
 
-class Punkt {
+class Point {
 public:
-    Punkt(int x, int y) : x_(x), y_(y) {}
+    Point(int x, int y) : x_(x), y_(y) {}
     int x() const { return x_; }
     int y() const { return y_; }
-    Punkt operator+(const Punkt& o) const { return Punkt(x_ + o.x_, y_ + o.y_); }
-    bool operator==(const Punkt& o) const { return x_ == o.x_ && y_ == o.y_; }
-    void verschiebe(int dx, int dy = 0) { x_ += dx; y_ += dy; }
+    Point operator+(const Point& o) const { return Point(x_ + o.x_, y_ + o.y_); }
+    bool operator==(const Point& o) const { return x_ == o.x_ && y_ == o.y_; }
+    void move(int dx, int dy = 0) { x_ += dx; y_ += dy; }
 private:
     int x_, y_;
 };
 
-std::ostream& operator<<(std::ostream& os, const Punkt& p) {
+std::ostream& operator<<(std::ostream& os, const Point& p) {
     os << "(" << p.x() << ", " << p.y() << ")";
     return os;
 }
 
 int main() {
-    Punkt a(1, 2);
-    Punkt b = Punkt(3, 4);
-    Punkt c = a + b;
+    Point a(1, 2);
+    Point b = Point(3, 4);
+    Point c = a + b;
     std::cout << "a = " << a << ", b = " << b << ", a + b = " << c << std::endl;
-    c.verschiebe(10);
-    std::cout << "verschoben: " << c << std::endl;
-    std::cout << "gleich? " << (a == Punkt(1, 2)) << std::endl;
+    c.move(10);
+    std::cout << "moved: " << c << std::endl;
+    std::cout << "equal? " << (a == Point(1, 2)) << std::endl;
     return 0;
 }

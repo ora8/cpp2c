@@ -1,10 +1,10 @@
 7 2.5 2.5
 2/3
 a = 2, b = 1
-Feld: 5/5, Summe 141
-Bruchsumme 5/6
+Array: 5/5, sum 141
+Sum of fractions 5/6
 (1, 2.5) (2.5, 1) (x, y)
-1 2 3 (3 Elemente)
-(4, 5) (1 Elemente)
-Listen<int>: 1, Listen<Paar>: 1
+1 2 3 (3 elements)
+(4, 5) (1 elements)
+Lists<int>: 1, Lists<Pair>: 1
 25 2.25 9

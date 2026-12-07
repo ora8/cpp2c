@@ -3,100 +3,100 @@
 using namespace std;
 
 // --- Member templates in an ordinary class
-class Protokoll {
+class Log {
 public:
-    Protokoll(const char* name) : name_(name), zeilen_(0) {}
+    Log(const char* name) : name_(name), lines_(0) {}
 
     template <typename T>
-    void schreibe(const T& wert) {
-        cout << name_ << "[" << ++zeilen_ << "]: " << wert << endl;
+    void write(const T& value) {
+        cout << name_ << "[" << ++lines_ << "]: " << value << endl;
     }
 
-    void schreibe(bool b) {                       // the ordinary method takes precedence
-        cout << name_ << "[" << ++zeilen_ << "]: " << (b ? "ja" : "nein") << endl;
+    void write(bool b) {                       // the ordinary method takes precedence
+        cout << name_ << "[" << ++lines_ << "]: " << (b ? "yes" : "no") << endl;
     }
 
     template <typename T, typename... Rest>
-    void alle(const T& erstes, const Rest&... rest);   // definition outside the class
+    void all(const T& first, const Rest&... rest);   // definition outside the class
 
     template <typename T>
-    static T doppelt(T x) { return x + x; }
+    static T twice(T x) { return x + x; }
 
-    template <typename Ziel>
-    Ziel als(double x) const { return static_cast<Ziel>(x); }
+    template <typename Target>
+    Target as(double x) const { return static_cast<Target>(x); }
 
-    int zeilen() const { return zeilen_; }
+    int lines() const { return lines_; }
 
 private:
-    void alle() {}
+    void all() {}
     const char* name_;
-    int zeilen_;
+    int lines_;
 };
 
 template <typename T, typename... Rest>
-void Protokoll::alle(const T& erstes, const Rest&... rest) {
-    schreibe(erstes);
-    alle(rest...);
+void Log::all(const T& first, const Rest&... rest) {
+    write(first);
+    all(rest...);
 }
 
 // --- Member templates in a class template
 template <typename T>
 class Box {
 public:
-    Box(T w) : wert_(w) {}
+    Box(T v) : value_(v) {}
 
     template <typename U>
-    Box(const Box<U>& andere) : wert_(static_cast<T>(andere.wert())) {    // converting constructor
-        cout << "(umgewandelt) ";
+    Box(const Box<U>& other) : value_(static_cast<T>(other.value())) {    // converting constructor
+        cout << "(converted) ";
     }
 
-    T wert() const { return wert_; }
+    T value() const { return value_; }
 
     template <typename U>
-    Box<U> umwandeln() const;
+    Box<U> convert() const;
 
     template <typename F>
-    auto anwenden(F faktor) const { return wert_ * faktor; }
+    auto apply(F factor) const { return value_ * factor; }
 
     template <typename U>
-    bool operator==(const Box<U>& o) const { return wert_ == o.wert(); }
+    bool operator==(const Box<U>& o) const { return value_ == o.value(); }
 
 private:
-    T wert_;
+    T value_;
 };
 
 template <typename T>
 template <typename U>
-Box<U> Box<T>::umwandeln() const {
-    return Box<U>(static_cast<U>(wert_));
+Box<U> Box<T>::convert() const {
+    return Box<U>(static_cast<U>(value_));
 }
 
-struct Zaehler {
+struct Counter {
     int n = 0;
-    template <int Schritt>
-    void weiter() { n += Schritt; }
+    template <int Step>
+    void advance() { n += Step; }
 };
 
 int main() {
-    Protokoll p("log");
-    p.schreibe(42);
-    p.schreibe(3.5);
-    p.schreibe("Text");
-    p.schreibe(true);
-    p.schreibe<int>('A');
-    p.alle(1, 'x', 2.25);
-    cout << Protokoll::doppelt(21) << " " << Protokoll::doppelt<double>(1.25) << " " << p.als<int>(9.99) << endl;
-    cout << "Zeilen: " << p.zeilen() << endl;
+    Log p("log");
+    p.write(42);
+    p.write(3.5);
+    p.write("Text");
+    p.write(true);
+    p.write<int>('A');
+    p.all(1, 'x', 2.25);
+    cout << Log::twice(21) << " " << Log::twice<double>(1.25) << " " << p.as<int>(9.99) << endl;
+    cout << "Lines: " << p.lines() << endl;
 
     Box<double> d(3.75);
-    Box<int> i = d.umwandeln<int>();
+    Box<int> i = d.convert<int>();
     Box<int> j(d);
-    cout << i.wert() << " " << j.wert() << " " << d.anwenden(2) << " " << i.anwenden(1.5) << endl;
+    cout << i.value() << " " << j.value() << " " << d.apply(2) << " " << i.apply(1.5) << endl;
     cout << (i == j) << " " << (i == d) << " " << (Box<int>(3) == Box<double>(3.0)) << endl;
 
-    Zaehler z;
-    z.weiter<5>();
-    z.template weiter<10>();
+    Counter z;
+    z.advance<5>();
+    z.template advance<10>();
     cout << z.n << endl;
     return 0;
 }

@@ -1,9 +1,9 @@
-Konto 1 (Anna): 100.00 CHF
-Konto 2 (Ben): 35.50 CHF
-Nach Überweisung:
-Konto 1 (Anna): 74.25 CHF
-Konto 2 (Ben): 61.25 CHF
-Abheben 1 Mio: abgelehnt
-Konten eröffnet: 2
-zahl = 43
-Anna jetzt: 7426 Rappen
+Account 1 (Anna): 100.00 CHF
+Account 2 (Ben): 35.50 CHF
+After transfer:
+Account 1 (Anna): 74.25 CHF
+Account 2 (Ben): 61.25 CHF
+Withdraw 1 million: declined
+Accounts opened: 2
+number = 43
+Anna now: 7426 cents

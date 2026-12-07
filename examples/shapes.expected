@@ -1,10 +1,10 @@
-Anzahl Formen: 3
-Rechteck: Fläche 12, Umfang 14
-Kreis: Fläche 3.14159, Umfang 6.28318
-Quadrat: Fläche 4, Umfang 8
-Gesamtfläche: 19.1416
-~Form(Rechteck)
-~Form(Kreis)
-~Quadrat
-~Form(Quadrat)
-Anzahl Formen: 0
+Number of shapes: 3
+Rectangle: area 12, perimeter 14
+Circle: area 3.14159, perimeter 6.28318
+Square: area 4, perimeter 8
+Total area: 19.1416
+~Shape(Rectangle)
+~Shape(Circle)
+~Square
+~Shape(Square)
+Number of shapes: 0

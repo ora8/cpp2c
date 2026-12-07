@@ -7,7 +7,7 @@ error: `;` expected, found `}`
 error: `;` expected, found `int`
   --> syntax_errors.cpp:19:1
    |
-19 | int laenge(const Punkt& p) {
+19 | int length(const Point& p) {
    | ^
 
 error: `;` expected, found `int`
@@ -31,7 +31,7 @@ error: `)` expected, found `{`
 error: `;` expected, found `else`
   --> syntax_errors.cpp:31:5
    |
-31 |     else cout << "klein" << endl;
+31 |     else cout << "small" << endl;
    |     ^
 
 6 errors found.

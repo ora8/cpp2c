@@ -903,7 +903,7 @@ TProgram Sema::check_all() {
     TProgram prog;
     // Work list: template methods are only translated once another
     // body uses them. Static constants can also create new instances when
-    // evaluated (`Fak<N - 1>::wert`) – so repeat until
+    // evaluated (`Factorial<N - 1>::value`) – so repeat until
     // nothing new is added.
     std::vector<bool> done;
     size_t classes_done = 0;
@@ -978,7 +978,7 @@ TExprP Sema::constant_init(const Type& ty, const ast::Init* init, bool konst, Sp
     else fail("global variables need a single constant value", span);
     if (ty.is(TypeKind::Array)) fail("global arrays cannot be initialized", span);
     if (konst && ty.is_integer()) {
-        // compile-time constant, e.g. `static const int wert = N * Fak<N - 1>::wert;`
+        // compile-time constant, e.g. `static const int value = N * Factorial<N - 1>::value;`
         bool constant = true;
         int64_t v = 0;
         try {

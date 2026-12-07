@@ -29,7 +29,7 @@ struct AType {
         TParam,      // template type parameter `T` (name)
         TemplateId,  // `Name<args>` (name, targs)
         Resolved,    // type substituted during instantiation (resolved)
-        Nested,      // nested class of a class template: `inner::name`, e.g. `Liste<T>::Knoten`
+        Nested,      // nested class of a class template: `inner::name`, e.g. `List<T>::Node`
     };
     std::string name;                     // Class, TParam, TemplateId
     std::string len_param;                // array whose length is a template parameter `T a[N]`

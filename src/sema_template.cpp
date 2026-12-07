@@ -6,8 +6,8 @@
 // (`Subst`). The result is an ordinary class or function,
 // which is checked and translated like any other.
 //
-//  * Class instances are named e.g. `Stapel_i` in C (`Stapel<int>`),
-//    function instances e.g. `groesster_d` (`groesster<double>`).
+//  * Class instances are named e.g. `Stack_i` in C (`Stack<int>`),
+//    function instances e.g. `largest_d` (`largest<double>`).
 //  * Methods of class templates are – as in C++ – only translated
 //    when they are used (`Func::lazy`).
 //  * For function templates, missing arguments are deduced from the call
@@ -37,7 +37,7 @@ struct Subst {
     /// record them (placeholder, template). Unused methods then cost nothing.
     std::function<void(Block* dst, const Block* src)> defer;
 
-    /// Replace the injected class name, also as a prefix: `Liste::Knoten` → `Liste_i::Knoten`.
+    /// Replace the injected class name, also as a prefix: `List::Node` → `List_i::Node`.
     std::string rename(const std::string& n) const {
         if (inj_from.empty()) return n;
         if (n == inj_from) return inj_to;
@@ -538,7 +538,7 @@ class Sema::ConstEval : public ast::ExprVisitor<ConstEval, int64_t> {
 public:
     explicit ConstEval(Sema& s) : s_(s) {}
 
-    // `K<N - 1>::wert` – static constant, also of a template instance
+    // `K<N - 1>::value` – static constant, also of a template instance
     int64_t expr_scoped(const Expr& e) {
         if (s_.const_depth_ > 400) fail("template instantiation is nested too deeply (endless recursion?)", e.span);
         ++s_.const_depth_;
@@ -963,7 +963,7 @@ bool Sema::deduce(const AType& pattern, const Type& arg, const std::set<std::str
                 const TemplateArg& ta = pattern.targs[i];
                 if (ta.pack_expand && ta.is_type && ta.type.kind == AType::TParam) {
                     if (fixed.count(ta.type.name)) return true;
-                    TemplateValue pack;  // `Tupel<Ts...>`: all remaining arguments
+                    TemplateValue pack;  // `Tuple<Ts...>`: all remaining arguments
                     pack.is_pack = true;
                     pack.elems.assign(cargs.begin() + static_cast<long>(i), cargs.end());
                     b[ta.type.name] = pack;

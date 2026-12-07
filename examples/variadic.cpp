@@ -3,107 +3,107 @@
 using namespace std;
 
 // --- Recursion over a pack: ends with an ordinary function
-void drucke() { cout << endl; }
+void print() { cout << endl; }
 
 template <typename T, typename... Rest>
-void drucke(const T& erstes, const Rest&... rest) {
-    cout << erstes;
+void print(const T& first, const Rest&... rest) {
+    cout << first;
     if (sizeof...(rest) > 0) cout << ", ";
-    drucke(rest...);
+    print(rest...);
 }
 
 // --- Fold expressions (C++17)
 template <typename... Ts>
-auto summe(Ts... werte) {
-    return (werte + ... + 0);
+auto sum(Ts... values) {
+    return (values + ... + 0);
 }
 
 template <typename... Ts>
-bool alle_positiv(Ts... werte) {
-    return (... && (werte > 0));
+bool all_positive(Ts... values) {
+    return (... && (values > 0));
 }
 
 template <typename... Ts>
-void zeile(const Ts&... werte) {
-    ((cout << "[" << werte << "]"), ...);
+void line(const Ts&... values) {
+    ((cout << "[" << values << "]"), ...);
     cout << endl;
 }
 
 template <typename... Ts>
-void ausgabe(const Ts&... werte) {
-    (cout << ... << werte) << endl;
+void output(const Ts&... values) {
+    (cout << ... << values) << endl;
 }
 
 // --- Pack expansion with a pattern
-int quadrat(int x) { return x * x; }
+int square(int x) { return x * x; }
 
 template <typename... Ts>
-int summe_der_quadrate(Ts... werte) {
-    return summe(quadrat(werte)...);
+int sum_of_squares(Ts... values) {
+    return sum(square(values)...);
 }
 
 template <typename... Ts>
-int anzahl(Ts... werte) {
-    int feld[] = {0, werte...};
-    return sizeof...(Ts) + feld[0];
+int count(Ts... values) {
+    int arr[] = {0, values...};
+    return sizeof...(Ts) + arr[0];
 }
 
 // --- Variadic class templates: tuple through recursion
 template <typename... Ts>
-struct Tupel;
+struct Tuple;
 
 template <>
-struct Tupel<> {
-    static const int groesse = 0;
-    void zeige() const { cout << ")" << endl; }
+struct Tuple<> {
+    static const int size = 0;
+    void show() const { cout << ")" << endl; }
 };
 
 template <typename T, typename... Rest>
-struct Tupel<T, Rest...> : public Tupel<Rest...> {
-    T kopf;
-    static const int groesse = 1 + sizeof...(Rest);
-    Tupel(T k, Rest... r) : Tupel<Rest...>(r...), kopf(k) {}
-    void zeige() const {
-        cout << kopf << (sizeof...(Rest) > 0 ? " " : "");
-        Tupel<Rest...>::zeige();
+struct Tuple<T, Rest...> : public Tuple<Rest...> {
+    T head;
+    static const int size = 1 + sizeof...(Rest);
+    Tuple(T k, Rest... r) : Tuple<Rest...>(r...), head(k) {}
+    void show() const {
+        cout << head << (sizeof...(Rest) > 0 ? " " : "");
+        Tuple<Rest...>::show();
     }
 };
 
 template <typename... Ts>
-Tupel<Ts...> mache_tupel(Ts... werte) {
-    return Tupel<Ts...>(werte...);
+Tuple<Ts...> build_tuple(Ts... values) {
+    return Tuple<Ts...>(values...);
 }
 
 // --- Value packs
 template <int... Ns>
-struct Summe {
-    static const int wert = (Ns + ... + 0);
-    static const int anzahl = sizeof...(Ns);
+struct Sum {
+    static const int value = (Ns + ... + 0);
+    static const int count = sizeof...(Ns);
 };
 
 template <typename... Ts>
-struct Zaehle {
-    static const int wert = sizeof...(Ts);
+struct Count {
+    static const int value = sizeof...(Ts);
 };
 
 int main() {
-    drucke(1, 2.5, 'x', "Text", true);
-    drucke("allein");
-    cout << summe(1, 2, 3, 4) << " " << summe(1.5, 2.5) << " " << summe() << endl;
-    cout << alle_positiv(1, 2, 3) << alle_positiv(1, -2, 3) << alle_positiv() << endl;
-    zeile(1, "zwei", 3.0);
-    ausgabe("a", 1, 'b', 2.5);
-    cout << summe_der_quadrate(1, 2, 3) << " " << anzahl(5, 6, 7) << endl;
+    print(1, 2.5, 'x', "Text", true);
+    print("alone");
+    cout << sum(1, 2, 3, 4) << " " << sum(1.5, 2.5) << " " << sum() << endl;
+    cout << all_positive(1, 2, 3) << all_positive(1, -2, 3) << all_positive() << endl;
+    line(1, "two", 3.0);
+    output("a", 1, 'b', 2.5);
+    cout << sum_of_squares(1, 2, 3) << " " << count(5, 6, 7) << endl;
 
-    Tupel<int, double, const char*> t(1, 2.5, "drei");
+    Tuple<int, double, const char*> t(1, 2.5, "three");
     cout << "(";
-    t.zeige();
-    cout << Tupel<int, double, const char*>::groesse << " " << t.kopf << endl;
-    auto u = mache_tupel('a', 42);
+    t.show();
+    cout << Tuple<int, double, const char*>::size << " " << t.head << endl;
+    auto u = build_tuple('a', 42);
     cout << "(";
-    u.zeige();
+    u.show();
 
-    cout << Summe<1, 2, 3, 4>::wert << " " << Summe<1, 2, 3, 4>::anzahl << " " << Summe<>::wert << " "
-         << Zaehle<int, char, double>::wert << endl;
+    cout << Sum<1, 2, 3, 4>::value << " " << Sum<1, 2, 3, 4>::count << " " << Sum<>::value << " "
+         << Count<int, char, double>::value << endl;
     return 0;
 }

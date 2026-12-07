@@ -3,42 +3,42 @@ Block:
   + y
   - y
   - x
-Felder:
-  + erstes
-  + zweites
-  Paar fertig
-  Paar wird abgebaut
-  - zweites
-  - erstes
-Vererbung:
-  Basis()
-  + Feld von Abgeleitet
-  Abgeleitet()
-  ~Abgeleitet()
-  - Feld von Abgeleitet
-  ~Basis()
-Parameter:
+Fields:
+  + first
+  + second
+  Pair done
+  Pair is torn down
+  - second
+  - first
+Inheritance:
+  Base()
+  + field of Derived
+  Derived()
+  ~Derived()
+  - field of Derived
+  ~Base()
+Parameters:
   + z
-  + Kopie von z
-  in per_wert: z
+  + copy of z
+  in by_value: z
   - z
-  in per_referenz: z
-  + temporär
-  in per_referenz: temporär
-  - temporär
+  in by_reference: z
+  + temporary
+  in by_reference: temporary
+  - temporary
   - z
 return:
-  Ergebnis   + a in frueh_zurueck
-  + b in frueh_zurueck
-  - b in frueh_zurueck
-  - a in frueh_zurueck
+  result   + a in early_return
+  + b in early_return
+  - b in early_return
+  - a in early_return
 10
-Schleife mit break:
-  + Schleife
-  - Schleife
-  + Schleife
-  - Schleife
+Loop with break:
+  + loop
+  - loop
+  + loop
+  - loop
 new/delete:
-  + Heap
-  - Heap
-Ende
+  + heap
+  - heap
+End

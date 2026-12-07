@@ -1,9 +1,9 @@
-QUADRAT(3 + 1) = 16
+SQUARE(3 + 1) = 16
 MAX(7, 3 * 3) = 9
-kreisflaeche(2) = 12.5664
-Version 2.1 (neue Version)
+circle_area(2) = 12.5664
+Version 2.1 (new version)
 STR(PI) = PI, XSTR(PI) = 3.14159
-zaehler_a = 5, STANDARD = 42
-p.abstand2() = 25
-[log] Zeile 45, 3 Dinge
-DEBUG ist weg
+counter_a = 5, DEFAULT = 42
+p.distance2() = 25
+[log] Line 45, 3 things
+DEBUG is gone

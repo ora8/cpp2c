@@ -54,7 +54,7 @@ std::string expr_of(const std::string& src) {
 
 // ----- Lexer -----------------------------------------------------------------
 
-TEST(lexer_operatoren_gierig) {
+TEST(lexer_operators_greedy) {
     auto t = lex("a->b::c <<= ++d");
     CHECK(t[1].is_p(P::Arrow));
     CHECK(t[3].is_p(P::ColonColon));
@@ -64,7 +64,7 @@ TEST(lexer_operatoren_gierig) {
     CHECK(t[8].kind == TokKind::Eof);
 }
 
-TEST(lexer_zahlen) {
+TEST(lexer_numbers) {
     auto t = lex("42 0x1F 010 1'000 3.5 2.0f 1e3 7ul");
     CHECK_EQ(t[0].ival, 42u);
     CHECK(!t[0].suf.non_decimal);
@@ -78,7 +78,7 @@ TEST(lexer_zahlen) {
     CHECK(t[7].suf.is_unsigned && t[7].suf.longs == 1);
 }
 
-TEST(lexer_literale_und_zeilenanfang) {
+TEST(lexer_literals_and_line_start) {
     auto t = lex("#include <iostream>\n'a' '\\n' \"x\\ty\" a##b @");
     CHECK(t[0].is_p(P::Hash) && t[0].bol);
     CHECK(!t[1].bol && !t[1].space);
@@ -87,10 +87,10 @@ TEST(lexer_literale_und_zeilenanfang) {
     CHECK(t[7].kind == TokKind::Str && t[7].text == "x\ty" && t[7].raw == "\"x\\ty\"");
     CHECK(t[9].is_p(P::HashHash) && !t[9].space);
     CHECK(t[11].kind == TokKind::Other && t[11].text == "@");
-    CHECK(throws([] { lex("/* offen"); }));
+    CHECK(throws([] { lex("/* open"); }));
 }
 
-TEST(lexer_zeilenfortsetzung) {
+TEST(lexer_line_continuation) {
     auto t = lex("#define A 1 + \\\n 2\nx");
     CHECK(t[4].raw == "+");
     CHECK(t[5].raw == "2" && !t[5].bol);  // still belongs to the directive
@@ -107,7 +107,7 @@ std::string pp(const std::string& src) {
 }
 }  // namespace
 
-TEST(praeprozessor_makros) {
+TEST(preprocessor_macros) {
     CHECK_EQ(pp("#define N 3\nint a[N];"), "int a[3];");
     CHECK_EQ(pp("#define SQ(x) ((x)*(x))\nSQ(1+2)"), "((1+2)*(1+2))");
     CHECK_EQ(pp("#define S(x) #x\nS(a + \"b\")"), "\"a + \\\"b\\\"\"");
@@ -121,19 +121,19 @@ TEST(praeprozessor_makros) {
     CHECK_EQ(pp("__LINE__\n__LINE__"), "1\n2");
 }
 
-TEST(praeprozessor_bedingungen) {
-    CHECK_EQ(pp("#if 1 + 1 == 2 && !defined(X)\nja\n#else\nnein\n#endif"), "ja");
+TEST(preprocessor_conditions) {
+    CHECK_EQ(pp("#if 1 + 1 == 2 && !defined(X)\nyes\n#else\nno\n#endif"), "yes");
     CHECK_EQ(pp("#define X\n#ifdef X\na\n#elif 1\nb\n#endif"), "a");
     CHECK_EQ(pp("#if 0\n#if 1\nx\n#endif\n#elif 2 > 1\ny\n#else\nz\n#endif"), "y");
-    CHECK_EQ(pp("#if UNBEKANNT\na\n#endif\nb"), "b");
+    CHECK_EQ(pp("#if UNKNOWN\na\n#endif\nb"), "b");
     CHECK_EQ(pp("#if 0 && 1 / 0\n#endif\nok"), "ok");  // no error in the unevaluated part
     CHECK_EQ(pp("#if __cplusplus >= 201103L\nmodern\n#endif"), "modern");
     CHECK(throws([] { pp("#if 1\nx"); }));
     CHECK(throws([] { pp("#else"); }));
-    CHECK(throws([] { pp("#error halt"); }));
+    CHECK(throws([] { pp("#error stop"); }));
 }
 
-TEST(lexer_positionen_zaehlen_zeichen) {
+TEST(lexer_positions_count_characters) {
     auto t = lex("// ä\n  \"ö\" x");
     CHECK(t[0].span == (Span{2, 3}));
     CHECK(t[1].span == (Span{2, 7}));
@@ -141,7 +141,7 @@ TEST(lexer_positionen_zaehlen_zeichen) {
 
 // ----- Parser ----------------------------------------------------------------
 
-TEST(parser_rangfolge_wie_in_cpp) {
+TEST(parser_precedence_as_in_cpp) {
     CHECK_EQ(expr_of("a + b * c"), "(a + (b * c))");
     CHECK_EQ(expr_of("a & b == c"), "(a & (b == c))");  // `==` binds more tightly than `&`
     CHECK_EQ(expr_of("cout << a + 1 << b"), "((cout << (a + 1)) << b)");
@@ -150,7 +150,7 @@ TEST(parser_rangfolge_wie_in_cpp) {
     CHECK_EQ(expr_of("-*p++"), "(Neg (Deref (PostInc p)))");
 }
 
-TEST(parser_deklaration_oder_ausdruck) {
+TEST(parser_declaration_or_expression) {
     Program p = parse(
         "class P { public: P(int a) {} };"
         "int main() { P p(1); P* q = nullptr; P(2); int a = 1, *b, c[3]; }");
@@ -163,39 +163,39 @@ TEST(parser_deklaration_oder_ausdruck) {
     CHECK(stmts[3]->decls[2].ty.kind == AType::Array && stmts[3]->decls[2].ty.len == 3u);
 }
 
-TEST(parser_klasse_mit_allem) {
+TEST(parser_class_with_everything) {
     Program p = parse(R"(
-        class Form {
+        class Shape {
         public:
-            Form(int x) : x_(x) {}
-            virtual ~Form() {}
-            virtual double flaeche() const = 0;
-            static int anzahl;
-            bool operator==(const Form& o) const { return x_ == o.x_; }
-            friend ostream& operator<<(ostream& os, const Form& f);
+            Shape(int x) : x_(x) {}
+            virtual ~Shape() {}
+            virtual double area() const = 0;
+            static int count;
+            bool operator==(const Shape& o) const { return x_ == o.x_; }
+            friend ostream& operator<<(ostream& os, const Shape& f);
         protected:
             int x_ = 0;
         };
-        int Form::anzahl = 0;
-        double Form::flaeche() const { return 0; })");
+        int Shape::count = 0;
+        double Shape::area() const { return 0; })");
     CHECK_EQ(p.items[0].cls.members.size(), 7u);
     CHECK(p.items[1].kind == IK::StaticFieldDef);
     CHECK(p.items[2].kind == IK::OutOfLine);
 }
 
-TEST(parser_std_praefix_wird_entfernt) { CHECK_EQ(expr_of("std::cout << std::endl"), "(cout << endl)"); }
+TEST(parser_std_prefix_is_removed) { CHECK_EQ(expr_of("std::cout << std::endl"), "(cout << endl)"); }
 
 TEST(parser_templates) {
     Program p = parse(R"(
-        template <typename T, int N = 3> class Feld { T d[N]; public: T& at(int i) { return d[i]; } };
-        template <class T> T groesster(T a, T b) { return a > b ? a : b; }
-        template <typename T, int N> T& Feld<T, N>::at2(int i) { return d[i]; }
-        int main() { Feld<Feld<int, 2>> f; int x = groesster<int>(1, 2); bool b = 1 > 2; return x; })");
+        template <typename T, int N = 3> class Array { T d[N]; public: T& at(int i) { return d[i]; } };
+        template <class T> T largest(T a, T b) { return a > b ? a : b; }
+        template <typename T, int N> T& Array<T, N>::at2(int i) { return d[i]; }
+        int main() { Array<Array<int, 2>> f; int x = largest<int>(1, 2); bool b = 1 > 2; return x; })");
     CHECK(p.items[0].is_template && p.items[0].kind == IK::Class);
     CHECK_EQ(p.items[0].tparams.size(), 2u);
     CHECK(!p.items[0].tparams[1].is_type && p.items[0].tparams[1].def.has_value());
     CHECK(p.items[1].is_template && p.items[1].kind == IK::Function);
-    CHECK(p.items[2].kind == IK::OutOfLine && p.items[2].class_name == "Feld");
+    CHECK(p.items[2].kind == IK::OutOfLine && p.items[2].class_name == "Array");
     const auto& stmts = p.items[3].func.body->stmts;
     // `>>` was split into two `>`
     CHECK(stmts[0]->decls[0].ty.kind == AType::TemplateId);
@@ -205,7 +205,7 @@ TEST(parser_templates) {
     CHECK(stmts[2]->decls[0].init.expr->kind == EK::Binary);  // `1 > 2` is a comparison
 }
 
-TEST(parser_variadisch) {
+TEST(parser_variadic) {
     Program p = parse(R"(
         template <typename T, typename... Rest> void f(const T& a, const Rest&... r) { g(r...); h(k(r)...); }
         template <int... Ns> struct S { static const int n = sizeof...(Ns); };
@@ -232,8 +232,8 @@ TEST(parser_member_templates) {
             template <class U> A(U u);
         };
         template <class U> A::A(U u) {}
-        template <class T> struct B { template <class U> B<U> um() const; };
-        template <class T> template <class U> B<U> B<T>::um() const { return B<U>(); }
+        template <class T> struct B { template <class U> B<U> conv() const; };
+        template <class T> template <class U> B<U> B<T>::conv() const { return B<U>(); }
         int main() { A a(1); a.f<int>(2); a.template g<char>('c'); bool k = a.x < 3; })");
     const ClassDecl& a = p.items[0].cls;
     CHECK_EQ(a.members[0].tparams.size(), 1u);
@@ -248,12 +248,12 @@ TEST(parser_member_templates) {
     CHECK(m[3]->decls[0].init.expr->kind == EK::Binary);  // `a.x < 3` remains a comparison
 }
 
-TEST(parser_verschachtelte_klassen) {
+TEST(parser_nested_classes) {
     Program p = parse(R"(
         class A { public: class B; struct C { struct D { int x; }; D d; }; private: int y; };
         class A::B { public: void f(); };
         void A::B::f() {}
-        template <class T> struct L { struct K { T w; }; K* kopf; };
+        template <class T> struct L { struct K { T w; }; K* head; };
         int main() { A::C::D d; L<int>::K k; A::B* b = new A::B(); })");
     const ClassDecl& a = p.items[0].cls;
     CHECK(a.members[0].kind == MK::Nested && a.members[0].nested->forward);
@@ -268,7 +268,7 @@ TEST(parser_verschachtelte_klassen) {
     CHECK(m[1]->decls[0].ty.inner->kind == AType::TemplateId);
 }
 
-TEST(parser_fehler) {
+TEST(parser_errors) {
     CHECK(throws([] { parse("int main() { int x = 1, 2; }"); }));
     CHECK(throws([] { parse("class A {}; int main() { A a(); }"); }));
     CHECK(throws([] { parse("int main() { std::string s; }"); }));
@@ -276,7 +276,7 @@ TEST(parser_fehler) {
 
 // ----- Types -----------------------------------------------------------------
 
-TEST(types_arithmetische_konvertierungen) {
+TEST(types_arithmetic_conversions) {
     CHECK(common(Prim::Char, Prim::Short) == Prim::Int);
     CHECK(common(Prim::Int, Prim::UInt) == Prim::UInt);
     CHECK(common(Prim::Long, Prim::UInt) == Prim::Long);
@@ -291,7 +291,7 @@ TEST(types_arithmetische_konvertierungen) {
 
 // ----- Code generation ---------------------------------------------------------
 
-TEST(codegen_literale) {
+TEST(codegen_literals) {
     CHECK_EQ(c_string("a\"b\n??"), "\"a\\\"b\\n?\\?\"");
     CHECK_EQ(c_string("ä\x01"), "\"ä\\001\"");
     CHECK_EQ(c_char('\''), "'\\''");

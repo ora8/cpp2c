@@ -129,9 +129,9 @@ struct MemberTemplate {
 };
 
 struct Class {
-    std::string name;    // for messages, for instances e.g. `Stapel<int>`
-    std::string c_name;  // name in C, e.g. `Stapel_i`
-    std::string key;     // key in `class_ids_`, e.g. `Aussen::Innen` or `Liste_i::Knoten`
+    std::string name;    // for messages, for instances e.g. `Stack<int>`
+    std::string c_name;  // name in C, e.g. `Stack_i`
+    std::string key;     // key in `class_ids_`, e.g. `Outer::Inner` or `List_i::Node`
     std::optional<ClassId> outer;       // nested in this class
     Access member_access = Access::Public;
     std::optional<std::string> tmpl;   // instance of this class template
@@ -171,7 +171,7 @@ struct Param {
 };
 
 struct Func {
-    std::string name;  // name in the source: `flaeche`, `operator+`, `Punkt`, `~Punkt`
+    std::string name;  // name in the source: `area`, `operator+`, `Point`, `~Point`
     std::string c_name;
     FnKind kind = FnKind::Free;
     std::optional<ClassId> cls;
@@ -293,8 +293,8 @@ private:
 
     // ----- sema_template.cpp: templates --------------------------------------
     int const_depth_ = 0;
-    /// Already computed static constants `K::wert`, key (owner, field name).
-    /// Without the cache `Fib<N - 1>::wert + Fib<N - 2>::wert` is evaluated exponentially often.
+    /// Already computed static constants `K::value`, key (owner, field name).
+    /// Without the cache `Fib<N - 1>::value + Fib<N - 2>::value` is evaluated exponentially often.
     std::map<std::pair<ClassId, std::string>, int64_t> static_values_;
     class ConstEval;  // visitor that evaluates constant expressions (sema_template.cpp)
     int64_t const_value(const ast::Expr& e);

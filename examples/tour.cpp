@@ -2,91 +2,91 @@
 #include <iostream>
 using namespace std;
 
-struct Vektor {            // aggregate: everything public, no constructor
+struct Vector {            // aggregate: everything public, no constructor
     double x;
     double y;
 };
 
-Vektor operator+(const Vektor& a, const Vektor& b) { return Vektor{a.x + b.x, a.y + b.y}; }
-Vektor operator*(double k, const Vektor& v) { return Vektor{k * v.x, k * v.y}; }
-bool operator==(const Vektor& a, const Vektor& b) { return a.x == b.x && a.y == b.y; }
-ostream& operator<<(ostream& os, const Vektor& v) { return os << "<" << v.x << ", " << v.y << ">"; }
+Vector operator+(const Vector& a, const Vector& b) { return Vector{a.x + b.x, a.y + b.y}; }
+Vector operator*(double k, const Vector& v) { return Vector{k * v.x, k * v.y}; }
+bool operator==(const Vector& a, const Vector& b) { return a.x == b.x && a.y == b.y; }
+ostream& operator<<(ostream& os, const Vector& v) { return os << "<" << v.x << ", " << v.y << ">"; }
 
 class Text {
 public:
-    Text(const char* s = "") : s_(s), kopien_(0) {}
-    Text(const Text& o) : s_(o.s_), kopien_(o.kopien_ + 1) {}
+    Text(const char* s = "") : s_(s), copies_(0) {}
+    Text(const Text& o) : s_(o.s_), copies_(o.copies_ + 1) {}
     Text& operator=(const Text& o) {
         s_ = o.s_;
-        kopien_ = o.kopien_ + 10;
+        copies_ = o.copies_ + 10;
         return *this;
     }
-    int kopien() const { return kopien_; }
+    int copies() const { return copies_; }
     const char* c_str() const { return s_; }
 private:
     const char* s_;
-    int kopien_;
+    int copies_;
 };
 
-Text erzeuge(const char* s) {
+Text create(const char* s) {
     Text t(s);
     return t;                // named value: copy (without NRVO)
 }
 
-class Zaehler {
+class Counter {
 public:
-    static int naechster() { return ++stand_; }
-    static void zuruecksetzen() { stand_ = 0; }
+    static int next() { return ++state_; }
+    static void reset() { state_ = 0; }
 private:
-    static int stand_;
+    static int state_;
 };
-int Zaehler::stand_ = 100;
+int Counter::state_ = 100;
 
-int quadrat(int x) { return x * x; }
-double quadrat(double x) { return x * x; }
-long summe(int a, int b, int c = 10) { return a + b + c; }
+int square(int x) { return x * x; }
+double square(double x) { return x * x; }
+long sum(int a, int b, int c = 10) { return a + b + c; }
 
 int main() {
-    Vektor a{1, 2};
-    Vektor b = {3.5, -1};
-    Vektor c = a + 2 * b;
-    cout << "c = " << c << ", gleich? " << (c == Vektor{8, 0}) << endl;
+    Vector a{1, 2};
+    Vector b = {3.5, -1};
+    Vector c = a + 2 * b;
+    cout << "c = " << c << ", equal? " << (c == Vector{8, 0}) << endl;
 
-    Text t = erzeuge("hallo");
+    Text t = create("hello");
     Text u;
     u = t;
-    cout << t.c_str() << " " << t.kopien() << " / " << u.kopien() << endl;
+    cout << t.c_str() << " " << t.copies() << " / " << u.copies() << endl;
 
-    cout << Zaehler::naechster() << " " << Zaehler::naechster() << endl;
-    Zaehler::zuruecksetzen();
-    cout << Zaehler::naechster() << endl;
+    cout << Counter::next() << " " << Counter::next() << endl;
+    Counter::reset();
+    cout << Counter::next() << endl;
 
-    cout << quadrat(7) << " " << quadrat(1.5) << " " << summe(1, 2) << " " << summe(1, 2, 3) << endl;
+    cout << square(7) << " " << square(1.5) << " " << sum(1, 2) << " " << sum(1, 2, 3) << endl;
 
-    auto zahl = 42;
-    auto halb = zahl / 4.0;
+    auto number = 42;
+    auto quarter = number / 4.0;
     unsigned int u32 = 4000000000u;
-    long long gross = 1LL << 40;
-    char zeichen = 'A' + 2;
-    bool wahr = zahl > 40;
-    cout << zahl << " " << halb << " " << u32 << " " << gross << " " << zeichen << " " << wahr << endl;
-    cout << 'x' << ' ' << (int)zeichen << " " << static_cast<double>(7) / 2 << " " << 1e6 << " " << 0.1 << endl;
+    long long big = 1LL << 40;
+    char letter = 'A' + 2;
+    bool flag = number > 40;
+    cout << number << " " << quarter << " " << u32 << " " << big << " " << letter << " " << flag << endl;
+    cout << 'x' << ' ' << (int)letter << " " << static_cast<double>(7) / 2 << " " << 1e6 << " " << 0.1 << endl;
 
-    int werte[] = {5, 3, 8, 1};
+    int values[] = {5, 3, 8, 1};
     int n = 4;
     for (int i = 0; i < n - 1; i++)
         for (int j = 0; j < n - 1 - i; j++)
-            if (werte[j] > werte[j + 1]) {
-                int tmp = werte[j];
-                werte[j] = werte[j + 1];
-                werte[j + 1] = tmp;
+            if (values[j] > values[j + 1]) {
+                int tmp = values[j];
+                values[j] = values[j + 1];
+                values[j + 1] = tmp;
             }
-    int* p = werte;
-    cout << "sortiert:";
+    int* p = values;
+    cout << "sorted:";
     do {
         cout << " " << *p;
         p++;
-    } while (p != werte + n);
+    } while (p != values + n);
     cout << endl;
 
     int k = 0;
@@ -95,6 +95,6 @@ int main() {
         if (k % 2 == 0) continue;
         if (k > 20) break;
     }
-    cout << "k = " << k << ", Rest " << -7 % 3 << ", Ternär " << (k > 10 ? "gross" : "klein") << endl;
+    cout << "k = " << k << ", remainder " << -7 % 3 << ", ternary " << (k > 10 ? "big" : "small") << endl;
     return 0;
 }

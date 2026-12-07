@@ -1,57 +1,57 @@
 // A stack with a fixed array, operator overloading and copies.
 #include <cstdio>
 
-class Stapel {
+class Stack {
 public:
-    Stapel() : groesse_(0) {}
-    bool leer() const { return groesse_ == 0; }
-    int groesse() const { return groesse_; }
-    void push(int wert) {
-        if (groesse_ < 16) {
-            daten_[groesse_++] = wert;
+    Stack() : size_(0) {}
+    bool empty() const { return size_ == 0; }
+    int size() const { return size_; }
+    void push(int value) {
+        if (size_ < 16) {
+            data_[size_++] = value;
         }
     }
-    int pop() { return daten_[--groesse_]; }
-    int oben() const { return daten_[groesse_ - 1]; }
-    int operator[](int i) const { return daten_[i]; }
-    Stapel& operator+=(int wert) {
-        push(wert);
+    int pop() { return data_[--size_]; }
+    int top() const { return data_[size_ - 1]; }
+    int operator[](int i) const { return data_[i]; }
+    Stack& operator+=(int value) {
+        push(value);
         return *this;
     }
 private:
-    int daten_[16];
-    int groesse_;
+    int data_[16];
+    int size_;
 };
 
-void drucke(const char* titel, const Stapel& s) {
-    printf("%s [", titel);
-    for (int i = 0; i < s.groesse(); i++) {
+void print(const char* title, const Stack& s) {
+    printf("%s [", title);
+    for (int i = 0; i < s.size(); i++) {
         printf(i == 0 ? "%d" : ", %d", s[i]);
     }
     printf("]\n");
 }
 
 int main() {
-    Stapel s;
+    Stack s;
     for (int i = 1; i <= 5; ++i) {
         s.push(i * i);
     }
     s += 100;
     (s += 200) += 300;
-    drucke("s", s);
+    print("s", s);
 
-    Stapel kopie = s;
-    kopie.pop();
-    kopie.pop();
-    drucke("kopie", kopie);
-    drucke("s unverändert", s);
+    Stack copy = s;
+    copy.pop();
+    copy.pop();
+    print("copy", copy);
+    print("s unchanged", s);
 
-    Stapel zugewiesen;
-    zugewiesen = kopie;
-    int summe = 0;
-    while (!zugewiesen.leer()) {
-        summe += zugewiesen.pop();
+    Stack assigned;
+    assigned = copy;
+    int sum = 0;
+    while (!assigned.empty()) {
+        sum += assigned.pop();
     }
-    printf("Summe der Kopie: %d\n", summe);
+    printf("Sum of the copy: %d\n", sum);
     return 0;
 }

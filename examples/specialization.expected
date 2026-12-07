@@ -1,15 +1,15 @@
 5! = 120, 20! = 2432902008176640000
 fib(10) = 55, fib(30) = 832040
-GROESSE = 24, letztes = 7
+SIZE = 24, last = 7
 011 10
-allgemein <T, int> <T*, int>
-Wert 42
-wahr
-allgemein / bool, platzsparend
-Kiste mit 3
-Kiste mit Kommazahl 2.5
-int double unbekannt
-allgemein: 5
-bool: ja
-allgemein: x
-Vektor 3, leerer Vektor 0
+general <T, int> <T*, int>
+value 42
+true
+general / bool, space-saving
+Crate with 3
+Crate with a floating-point number 2.5
+int double unknown
+general: 5
+bool: yes
+general: x
+Vector 3, empty Vector 0

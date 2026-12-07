@@ -7,51 +7,51 @@
 #define DEBUG 1
 #define STR(x) #x
 #define XSTR(x) STR(x)
-#define VERBINDE(a, b) a##b
+#define CONCAT(a, b) a##b
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #define LOG(...) std::cout << "[log] " << __VA_ARGS__ << std::endl
-#define ZEIGE(ausdruck) std::cout << #ausdruck << " = " << (ausdruck) << std::endl
+#define SHOW(expression) std::cout << #expression << " = " << (expression) << std::endl
 
 #if VERSION_MAJOR > 1 && defined(PI)
-#define NEU "neue Version"
+#define NEW "new version"
 #elif VERSION_MAJOR == 1
-#define NEU "alte Version"
+#define NEW "old version"
 #else
-#error unbekannte Version
+#error unknown version
 #endif
 
-#ifndef NICHT_DEFINIERT
-#define STANDARD 42
+#ifndef NOT_DEFINED
+#define DEFAULT 42
 #endif
 
 #if 0
-Das hier wird komplett überlesen, auch "ungültiger Code" wie class {{{
+All of this is skipped entirely, even "invalid code" like class {{{
 #endif
 
-int VERBINDE(zaehler, _a) = 5;   // becomes zaehler_a
+int CONCAT(counter, _a) = 5;   // becomes counter_a
 
 int main() {
-    ZEIGE(QUADRAT(3 + 1));
-    ZEIGE(MAX(7, 3 * 3));
-    ZEIGE(kreisflaeche(2));
-    std::cout << "Version " << XSTR(VERSION_MAJOR) "." XSTR(VERSION_MINOR) << " (" << NEU << ")" << std::endl;
+    SHOW(SQUARE(3 + 1));
+    SHOW(MAX(7, 3 * 3));
+    SHOW(circle_area(2));
+    std::cout << "Version " << XSTR(VERSION_MAJOR) "." XSTR(VERSION_MINOR) << " (" << NEW << ")" << std::endl;
     std::cout << "STR(PI) = " << STR(PI) << ", XSTR(PI) = " << XSTR(PI) << std::endl;
-    std::cout << "zaehler_a = " << zaehler_a << ", STANDARD = " << STANDARD << std::endl;
+    std::cout << "counter_a = " << counter_a << ", DEFAULT = " << DEFAULT << std::endl;
 
-    Punkt2<int> p{3, 4};
-    ZEIGE(p.abstand2());
+    Point2<int> p{3, 4};
+    SHOW(p.distance2());
 
 #if DEBUG
-    LOG("Zeile " << __LINE__ << ", " << 1 + 2 << " Dinge");
+    LOG("Line " << __LINE__ << ", " << 1 + 2 << " things");
 #else
-    LOG("kein Debug");
+    LOG("no debug");
 #endif
 
 #undef DEBUG
 #ifdef DEBUG
-    std::cout << "DEBUG ist noch definiert" << std::endl;
+    std::cout << "DEBUG is still defined" << std::endl;
 #else
-    std::cout << "DEBUG ist weg" << std::endl;
+    std::cout << "DEBUG is gone" << std::endl;
 #endif
     return 0;
 }

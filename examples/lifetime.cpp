@@ -2,46 +2,46 @@
 #include <iostream>
 using namespace std;
 
-class Spur {
+class Trace {
 public:
-    Spur(const char* name) : name_(name) { cout << "  + " << name_ << endl; }
-    Spur(const Spur& o) : name_(o.name_) { cout << "  + Kopie von " << name_ << endl; }
-    ~Spur() { cout << "  - " << name_ << endl; }
+    Trace(const char* name) : name_(name) { cout << "  + " << name_ << endl; }
+    Trace(const Trace& o) : name_(o.name_) { cout << "  + copy of " << name_ << endl; }
+    ~Trace() { cout << "  - " << name_ << endl; }
     const char* name() const { return name_; }
 private:
     const char* name_;
 };
 
-class Paar {
+class Pair {
 public:
-    Paar() : erstes_("erstes"), zweites_("zweites") { cout << "  Paar fertig" << endl; }
-    ~Paar() { cout << "  Paar wird abgebaut" << endl; }
+    Pair() : first_("first"), second_("second") { cout << "  Pair done" << endl; }
+    ~Pair() { cout << "  Pair is torn down" << endl; }
 private:
-    Spur erstes_;
-    Spur zweites_;
+    Trace first_;
+    Trace second_;
 };
 
-class Basis {
+class Base {
 public:
-    Basis() { cout << "  Basis()" << endl; }
-    ~Basis() { cout << "  ~Basis()" << endl; }
+    Base() { cout << "  Base()" << endl; }
+    ~Base() { cout << "  ~Base()" << endl; }
 };
 
-class Abgeleitet : public Basis {
+class Derived : public Base {
 public:
-    Abgeleitet() : s_("Feld von Abgeleitet") { cout << "  Abgeleitet()" << endl; }
-    ~Abgeleitet() { cout << "  ~Abgeleitet()" << endl; }
+    Derived() : t_("field of Derived") { cout << "  Derived()" << endl; }
+    ~Derived() { cout << "  ~Derived()" << endl; }
 private:
-    Spur s_;
+    Trace t_;
 };
 
-void per_wert(Spur s) { cout << "  in per_wert: " << s.name() << endl; }
-void per_referenz(const Spur& s) { cout << "  in per_referenz: " << s.name() << endl; }
+void by_value(Trace t) { cout << "  in by_value: " << t.name() << endl; }
+void by_reference(const Trace& t) { cout << "  in by_reference: " << t.name() << endl; }
 
-int frueh_zurueck(int n) {
-    Spur a("a in frueh_zurueck");
+int early_return(int n) {
+    Trace a("a in early_return");
     if (n > 0) {
-        Spur b("b in frueh_zurueck");
+        Trace b("b in early_return");
         return n * 2;
     }
     return 0;
@@ -50,36 +50,36 @@ int frueh_zurueck(int n) {
 int main() {
     cout << "Block:" << endl;
     {
-        Spur x("x");
-        Spur y("y");
+        Trace x("x");
+        Trace y("y");
     }
-    cout << "Felder:" << endl;
+    cout << "Fields:" << endl;
     {
-        Paar p;
+        Pair p;
     }
-    cout << "Vererbung:" << endl;
+    cout << "Inheritance:" << endl;
     {
-        Abgeleitet d;
+        Derived d;
     }
-    cout << "Parameter:" << endl;
+    cout << "Parameters:" << endl;
     {
-        Spur z("z");
-        per_wert(z);
-        per_referenz(z);
-        per_referenz(Spur("temporär"));
+        Trace z("z");
+        by_value(z);
+        by_reference(z);
+        by_reference(Trace("temporary"));
     }
     cout << "return:" << endl;
-    cout << "  Ergebnis " << frueh_zurueck(5) << endl;
-    cout << "Schleife mit break:" << endl;
+    cout << "  result " << early_return(5) << endl;
+    cout << "Loop with break:" << endl;
     for (int i = 0; i < 5; i++) {
-        Spur s("Schleife");
+        Trace t("loop");
         if (i == 1) {
             break;
         }
     }
     cout << "new/delete:" << endl;
-    Spur* h = new Spur("Heap");
+    Trace* h = new Trace("heap");
     delete h;
-    cout << "Ende" << endl;
+    cout << "End" << endl;
     return 0;
 }

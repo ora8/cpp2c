@@ -5,30 +5,30 @@
 //
 //   ./build/cpp2c examples/preprocessor_errors.cpp
 #include <iostream>
-#include "konfiguration.hpp"          // (1) header does not exist
+#include "configuration.hpp"          // (1) header does not exist
 
-#define QUADRAT(x) ((x) * (x))
-#define SUMME(a, ) ((a) + (b))        // (2) parameter name missing
-#define GROESSE 100
-#define GROESSE 200                   // (3) redefined differently
+#define SQUARE(x) ((x) * (x))
+#define SUM(a, ) ((a) + (b))          // (2) parameter name missing
+#define SIZE 100
+#define SIZE 200                      // (3) redefined differently
 
-#if GROESSE > (10                     // (4) `)` missing – the block counts as inactive
-int modus = 1;
+#if SIZE > (10                        // (4) `)` missing – the block counts as inactive
+int mode = 1;
 #elif                                 // (5) condition missing
-int modus = 2;
+int mode = 2;
 #endif
 
 #ifdef                                // (6) macro name missing
 #endif
-#inklude <cmath>                      // (7) typo in the directive
-#error Version 1 wird nicht mehr unterstuetzt   // (8)
-#error Bitte KONFIGURATION setzen     // (9) both #error are reported
+#incldue <cmath>                      // (7) typo in the directive
+#error Version 1 is no longer supported   // (8)
+#error Please set CONFIGURATION       // (9) both #error are reported
 
 int main() {
-    int q = QUADRAT(3, 4);            // (10) two arguments instead of one
-    const char* gruss = "Hallo;       // (11) Zeichenkette nicht abgeschlossen
+    int q = SQUARE(3, 4);             // (10) two arguments instead of one
+    const char* greeting = "Hello;    // (11) string not terminated
     char c = 'ab';                    // (12) two characters in the character literal
-    return q + QUADRAT(2);
+    return q + SQUARE(2);
 }
 
 #if 1                                 // (13) `#endif` missing

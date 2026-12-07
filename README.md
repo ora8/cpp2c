@@ -8,7 +8,7 @@ The focus is on **classes** and **templates**, plus a complete
 - classes become `struct`s and methods become functions with a `this` pointer,
 - virtual methods become vtables,
 - constructors and destructors are called at exactly the right moments,
-- every template instance becomes a class or function of its own (`Stapel<int>` → `struct Stapel_i`).
+- every template instance becomes a class or function of its own (`Stack<int>` → `struct Stack_i`).
 
 No external dependencies, only a C++20 compiler and CMake.
 
@@ -70,20 +70,20 @@ Preprocess only, e.g. to understand macros:
 ## Example
 
 ```cpp
-class Tier {
+class Animal {
 public:
-    virtual ~Tier() {}
-    virtual const char* laut() const = 0;
+    virtual ~Animal() {}
+    virtual const char* sound() const = 0;
 };
 
-class Hund : public Tier {
+class Dog : public Animal {
 public:
-    const char* laut() const override { return "Wuff"; }
+    const char* sound() const override { return "Woof"; }
 };
 
 int main() {
-    Tier* t = new Hund();
-    std::cout << t->laut() << std::endl;
+    Animal* t = new Dog();
+    std::cout << t->sound() << std::endl;
     delete t;
 }
 ```
@@ -91,40 +91,40 @@ int main() {
 becomes (abridged):
 
 ```c
-struct Tier {
-    struct Tier_vt *_vptr;
+struct Animal {
+    struct Animal_vt *_vptr;
 };
 
-struct Tier_vt {
-    char *(*laut)(struct Tier *);
-    void (*_dtor)(struct Tier *);
+struct Animal_vt {
+    char *(*sound)(struct Animal *);
+    void (*_dtor)(struct Animal *);
 };
 
-struct Hund {
-    struct Tier _base;          /* base class as the first field */
+struct Dog {
+    struct Animal _base;        /* base class as the first field */
 };
 
-static struct Hund_vt Hund_vtable = {
-    .laut = Hund_laut,
-    ._dtor = Hund_dtor,
+static struct Dog_vt Dog_vtable = {
+    .sound = Dog_sound,
+    ._dtor = Dog_dtor,
 };
 
-static char *Hund_laut(struct Tier *_self) {
-    struct Hund *this = (struct Hund *)_self;
-    return "Wuff";
+static char *Dog_sound(struct Animal *_self) {
+    struct Dog *this = (struct Dog *)_self;
+    return "Woof";
 }
 
-static void Hund_ctor(struct Hund *this) {
-    Tier_ctor(&this->_base);                               /* first the base */
-    this->_base._vptr = (struct Tier_vt *)&Hund_vtable;    /* then its own vtable */
+static void Dog_ctor(struct Dog *this) {
+    Animal_ctor(&this->_base);                             /* first the base */
+    this->_base._vptr = (struct Animal_vt *)&Dog_vtable;   /* then its own vtable */
 }
 
 int main(void) {
-    struct Hund *_n1 = cpp_new(sizeof(struct Hund));
+    struct Dog *_n1 = cpp_new(sizeof(struct Dog));
     memset(_n1, 0, sizeof(*_n1));
-    Hund_ctor(_n1);
-    struct Tier *t = ((struct Tier *)_n1);
-    fprintf(stdout, "%s", t->_vptr->laut(t));            /* virtual call */
+    Dog_ctor(_n1);
+    struct Animal *t = ((struct Animal *)_n1);
+    fprintf(stdout, "%s", t->_vptr->sound(t));            /* virtual call */
     ...
     _d2->_vptr->_dtor(_d2);                                /* virtual destructor */
     free(_d2);
@@ -158,55 +158,55 @@ The result is an ordinary class or function.
 
 ```cpp
 template <typename T, int N = 4>
-class Feld {
+class Array {
 public:
-    void hinzu(const T& x) { if (n_ < N) daten_[n_++] = x; }
-    T summe() const;
+    void add(const T& x) { if (n_ < N) data_[n_++] = x; }
+    T sum() const;
 private:
-    T daten_[N];
+    T data_[N];
     int n_ = 0;
 };
 
 template <typename T, int N>
-T Feld<T, N>::summe() const { T s = T(); for (int i = 0; i < n_; i++) s = s + daten_[i]; return s; }
+T Array<T, N>::sum() const { T s = T(); for (int i = 0; i < n_; i++) s = s + data_[i]; return s; }
 
 template <typename T>
-T groesster(T a, T b) { return a > b ? a : b; }
+T largest(T a, T b) { return a > b ? a : b; }
 
-Feld<double, 8> f;          // → struct Feld_d_8
-groesster(3, 7);            // → groesster_i (T deduced from the arguments)
-groesster<double>(1, 2.5);  // explicit: → groesster_d
+Array<double, 8> f;         // → struct Array_d_8
+largest(3, 7);              // → largest_i (T deduced from the arguments)
+largest<double>(1, 2.5);    // explicit: → largest_d
 ```
 
 - class and function templates with type parameters (`typename`/`class`) and integral
   non-type parameters (`int N`), each also with default values
 - deduction of template arguments from the call arguments, also through `T*`, `const T&`
-  and template IDs (`template <class T, int N> int laenge(const Feld<T, N>&)`)
-- explicit arguments (`groesster<double>(…)`), nested (`Liste<Paar<int, int>>`;
+  and template IDs (`template <class T, int N> int length(const Array<T, N>&)`)
+- explicit arguments (`largest<double>(…)`), nested (`List<Pair<int, int>>`;
   `>>` is split correctly)
 - methods, constructors and static fields outside the class:
-  `template <class T> void Stapel<T>::push(const T& x) { … }`
-- templates as base classes (`class B : public Basis<T>`, `: Basis<T>(x)`), virtual
+  `template <class T> void Stack<T>::push(const T& x) { … }`
+- templates as base classes (`class B : public Base<T>`, `: Base<T>(x)`), virtual
   methods in templates, `friend` operators in class templates, operator templates
-  (`template <class A, class B> ostream& operator<<(ostream&, const Paar<A, B>&)`)
+  (`template <class A, class B> ostream& operator<<(ostream&, const Pair<A, B>&)`)
 - When two candidates match equally well, an ordinary function wins over a template.
 - As in C++, methods of a template class are **only translated when they are
-  used**. So `Stapel<Text>` works even if an unused method would not compile for `Text`.
-- Errors inside an instance name it: `… (in the instantiation of `groesster<Bruch>`)`
+  used**. So `Stack<Text>` works even if an unused method would not compile for `Text`.
+- Errors inside an instance name it: `… (in the instantiation of `largest<Fraction>`)`
 
 ### Specializations
 
 ```cpp
-template <int N> struct Fak { static const long wert = N * Fak<N - 1>::wert; };
-template <>      struct Fak<0> { static const long wert = 1; };          // explicit
+template <int N> struct Factorial { static const long value = N * Factorial<N - 1>::value; };
+template <>      struct Factorial<0> { static const long value = 1; };          // explicit
 
-template <class T> struct IstZeiger     { static const bool wert = false; };
-template <class T> struct IstZeiger<T*> { static const bool wert = true; };   // partial
+template <class T> struct IsPointer     { static const bool value = false; };
+template <class T> struct IsPointer<T*> { static const bool value = true; };   // partial
 
-template <class T> const char* typname() { return "unbekannt"; }
-template <> const char* typname<int>() { return "int"; }                  // function
+template <class T> const char* type_name() { return "unknown"; }
+template <> const char* type_name<int>() { return "int"; }                  // function
 
-template <> void Kiste<double>::beschreibe() const { ... }                // one method only
+template <> void Crate<double>::describe() const { ... }                    // one method only
 ```
 
 - **explicit specializations** of class templates (`template <> class K<int> { … };`).
@@ -216,54 +216,54 @@ template <> void Kiste<double>::beschreibe() const { ... }                // one
   `K<T, int>`, `K<T, 0>`, `K<Box<T>>`. If several match, the most specialized one wins,
   as in C++ (partial ordering). If two are equally specialized, an error is reported.
 - **explicit specializations of function templates**, with arguments (`f<int>(…)`) or
-  deduced (`template <> void drucke(const bool& b)`). As in C++, overload resolution
+  deduced (`template <> void print(const bool& b)`). As in C++, overload resolution
   picks the primary template; the specialization only supplies the body.
 - **specialization of individual methods** (`template <> void K<double>::f() { … }`); the rest
   of the class comes from the primary template.
 - **compile-time constants**: `static const` integers with an initializer (also
   recursively via other instances) and global `const int` may appear in template arguments
-  and array lengths, e.g. `Feld<int, Fak<4>::wert>` or `int puffer[BASIS * 2];`.
+  and array lengths, e.g. `Array<int, Factorial<4>::value>` or `int buffer[BASE * 2];`.
   This makes classic template metaprogramming work. Endless recursion is detected.
 - As in C++, specializations must come before their first use.
 
 ### Variadic templates
 
 ```cpp
-void drucke() { cout << endl; }
+void print() { cout << endl; }
 
 template <typename T, typename... Rest>
-void drucke(const T& erstes, const Rest&... rest) {
-    cout << erstes << (sizeof...(rest) > 0 ? ", " : "");
-    drucke(rest...);
+void print(const T& first, const Rest&... rest) {
+    cout << first << (sizeof...(rest) > 0 ? ", " : "");
+    print(rest...);
 }
 
 template <typename... Ts>
-auto summe(Ts... werte) { return (werte + ... + 0); }          // fold expression
+auto sum(Ts... values) { return (values + ... + 0); }          // fold expression
 
 template <typename T, typename... Rest>                         // tuple through recursion
-struct Tupel<T, Rest...> : public Tupel<Rest...> {
-    T kopf;
-    Tupel(T k, Rest... r) : Tupel<Rest...>(r...), kopf(k) {}
+struct Tuple<T, Rest...> : public Tuple<Rest...> {
+    T head;
+    Tuple(T k, Rest... r) : Tuple<Rest...>(r...), head(k) {}
 };
 ```
 
-Every instance gets its parameters individually: `drucke(1, 2.5, "x")` becomes the C function
-`drucke_i_P2_d_cp(int *erstes, double *rest__0, char **rest__1)`.
+Every instance gets its parameters individually: `print(1, 2.5, "x")` becomes the C function
+`print_i_P2_d_cp(int *first, double *rest__0, char **rest__1)`.
 
 - type and value packs (`typename... Ts`, `int... Ns`) for function and class templates,
   function parameter packs (`Ts... args`, `const Ts&... args`)
 - pack expansion with arbitrary patterns in argument lists, initializer lists,
   template arguments, base classes and constructor initializer lists:
-  `f(args...)`, `f(g(args)...)`, `int a[] = {args...};`, `Tupel<Rest...>`
+  `f(args...)`, `f(g(args)...)`, `int a[] = {args...};`, `Tuple<Rest...>`
 - `sizeof...(Ts)` or `sizeof...(args)`, also as a constant (`static const int n = sizeof...(Ts);`)
 - fold expressions of all four forms: `(args + ...)`, `(... && args)`, `(args + ... + 0)`,
   `(std::cout << ... << args)`, also with comma: `((std::cout << args << " "), ...)`.
   Empty folds with `&&`, `||` and `,` yield `true`, `false` or nothing, respectively.
 - deduction of packs from the call arguments and through template IDs
-  (`int laenge(const Liste<Ts...>&)`), explicit pack arguments `f<int, double, char>(…)`
-- partial specialization with packs (`Tupel<T, Rest...>`, `Art<int, R...>`) including
-  partial ordering, `Tupel<>` as an explicit specialization, forward declaration
-  `template <typename... Ts> struct Tupel;`
+  (`int length(const List<Ts...>&)`), explicit pack arguments `f<int, double, char>(…)`
+- partial specialization with packs (`Tuple<T, Rest...>`, `Kind<int, R...>`) including
+  partial ordering, `Tuple<>` as an explicit specialization, forward declaration
+  `template <typename... Ts> struct Tuple;`
 - When two candidates match equally well, a template without a pack takes precedence over a variadic one.
 - return type `auto` (C++14): it is deduced from the first `return` statement, also for
   ordinary functions.
@@ -271,25 +271,25 @@ Every instance gets its parameters individually: `drucke(1, 2.5, "x")` becomes t
 ### Member templates
 
 ```cpp
-class Protokoll {
+class Log {
 public:
-    template <typename T> void schreibe(const T& wert) { ... }
-    void schreibe(bool b) { ... }                     // ordinary method takes precedence
-    template <typename T> static T doppelt(T x) { return x + x; }
+    template <typename T> void write(const T& value) { ... }
+    void write(bool b) { ... }                     // ordinary method takes precedence
+    template <typename T> static T twice(T x) { return x + x; }
 };
 
 template <typename T>
 class Box {
 public:
-    template <typename U> Box(const Box<U>& andere);  // converting constructor
-    template <typename U> Box<U> umwandeln() const;
+    template <typename U> Box(const Box<U>& other);  // converting constructor
+    template <typename U> Box<U> convert() const;
 };
 
 template <typename T>
 template <typename U>                                 // two headers: class and method
-Box<U> Box<T>::umwandeln() const { return Box<U>(static_cast<U>(wert_)); }
+Box<U> Box<T>::convert() const { return Box<U>(static_cast<U>(value_)); }
 
-p.schreibe(42);  p.schreibe<int>('A');  Protokoll::doppelt<double>(1.25);  z.template weiter<10>();
+p.write(42);  p.write<int>('A');  Log::twice<double>(1.25);  z.template advance<10>();
 ```
 
 - method templates in ordinary classes and in class templates, also `static`, `const`,
@@ -301,45 +301,45 @@ p.schreibe(42);  p.schreibe<int>('A');  Protokoll::doppelt<double>(1.25);  z.tem
   for class templates, also for constructors (`template <class T> template <class U> K<T>::K(const K<U>&)`)
 - inheritance and name hiding as for ordinary methods; member templates must not be
   `virtual`. Every instance is only translated when it is used
-  (`Box_d_umwandeln_t0_i` for `Box<double>::umwandeln<int>`).
+  (`Box_d_convert_t0_i` for `Box<double>::convert<int>`).
 
 ## Nested classes
 
 ```cpp
 class Bank {
 public:
-    class Konto {                            // public: Bank::Konto
+    class Account {                          // public: Bank::Account
     public:
-        void zeige() const;
+        void show() const;
     private:
-        long saldo_;
+        long balance_;
     };
-    static const char* waehrung();
+    static const char* currency();
 private:
-    struct Pruefer;                          // private, only forward-declared
+    struct Auditor;                          // private, only forward-declared
 };
-void Bank::Konto::zeige() const { cout << saldo_ << " " << waehrung(); }
+void Bank::Account::show() const { cout << balance_ << " " << currency(); }
 
-template <typename T> class Liste {
-    struct Knoten { T wert; Knoten* naechster; };   // private
+template <typename T> class List {
+    struct Node { T value; Node* next; };   // private
 public:
-    class Iterator { Knoten* k_; /* … */ };
+    class Iterator { Node* k_; /* … */ };
 };
-for (typename Liste<T>::Iterator it = l.anfang(); it.gueltig(); it.weiter()) …
+for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
 ```
 
-- `class`/`struct` in classes and class templates, nested arbitrarily deep (`Aussen::Mitte::Innen`)
+- `class`/`struct` in classes and class templates, nested arbitrarily deep (`Outer::Middle::Inner`)
 - forward declaration in the class body, definition later in the body or outside
-  (`class Bank::Konto { … };`), methods and static members outside
-  (`void Bank::Konto::zeige() const`)
+  (`class Bank::Account { … };`), methods and static members outside
+  (`void Bank::Account::show() const`)
 - access rights: nested classes see private members of the enclosing class;
   a private nested class may only be used inside its class
-- inside the body, simple names of the enclosing classes are visible: types (`Knoten`), static
-  methods and static fields (`waehrung()`, `anzahl`)
-- expressions `Bank::Konto(…)`, `new Bank::Konto(…)`, `Bank::Konto::statisch()`
-- for class templates the nested classes belong to the instance: `Liste<int>::Iterator`
-  becomes `struct Liste_i_Iterator`; its methods are likewise only translated when needed.
-  `typename` in front of `Liste<T>::Iterator` is allowed
+- inside the body, simple names of the enclosing classes are visible: types (`Node`), static
+  methods and static fields (`currency()`, `count`)
+- expressions `Bank::Account(…)`, `new Bank::Account(…)`, `Bank::Account::static_method()`
+- for class templates the nested classes belong to the instance: `List<int>::Iterator`
+  becomes `struct List_i_Iterator`; its methods are likewise only translated when needed.
+  `typename` in front of `List<T>::Iterator` is allowed
 - methods of nested classes of a class template must be defined in the class body
 
 ## What cpp2c understands about classes
@@ -348,9 +348,9 @@ for (typename Liste<T>::Iterator it = l.anfang(); it.gueltig(); it.weiter()) …
 - `class` and `struct` with `public`/`protected`/`private`, access checks, `friend` functions
   and classes
 - fields with initializers (`int x = 0;`) and fields of class type
-- methods in the class body or outside (`double Kreis::umfang() const { ... }`)
+- methods in the class body or outside (`double Circle::perimeter() const { ... }`)
 - `const` methods with `const`-correctness checks
-- `static` fields (`int Form::anzahl = 0;`) and `static` methods
+- `static` fields (`int Shape::count = 0;`) and `static` methods
 - `this`, implicit `this->field`, name hiding by derived classes
 
 **Construction and destruction (RAII)**
@@ -362,8 +362,8 @@ for (typename Liste<T>::Iterator it = l.anfang(); it.gueltig(); it.weiter()) …
   lifetime extension for `const T& r = f();`
 - copy constructor and assignment operator: user-defined or implicit (member-wise)
 - implicit default constructors and `= default`
-- aggregates: `Vektor v{1, 2};`, `Vektor w = {3, 4};`
-- arrays of objects (`Punkt p[3];`, `Punkt q[2] = {Punkt(1, 2)};`, also as fields):
+- aggregates: `Vector v{1, 2};`, `Vector w = {3, 4};`
+- arrays of objects (`Point p[3];`, `Point q[2] = {Point(1, 2)};`, also as fields):
   elements are constructed, copied and assigned in order and destroyed in reverse
 - `new`/`delete`
 
@@ -372,7 +372,7 @@ for (typename Liste<T>::Iterator it = l.anfang(); it.gueltig(); it.weiter()) …
 - `virtual`, `override`, pure virtual methods (`= 0`), abstract classes
 - virtual destructors, `delete` through a base pointer
 - correct behavior of virtual calls in constructors and destructors
-- qualified base calls `Basis::methode()`
+- qualified base calls `Base::method()`
 - conversion derived → base for pointers and references; slicing when passed by value
 
 **Operators and overloading**
@@ -403,8 +403,8 @@ for (typename Liste<T>::Iterator it = l.anfang(); it.gueltig(); it.weiter()) …
 | class as a return value       | extra parameter `_ret`, the object is constructed there        |
 | `std::cout << x`              | `fprintf(stdout, "%d", x)`                                     |
 | `new K(1)` / `delete p`       | `cpp_new(sizeof(struct K))` + `K_ctor` / destructor + `free`   |
-| `Stapel<int>`                 | its own struct `struct Stapel_i` with its own methods          |
-| `groesster<double>(…)`        | its own function `groesster_d`                                 |
+| `Stack<int>`                 | its own struct `struct Stack_i` with its own methods          |
+| `largest<double>(…)`        | its own function `largest_d`                                 |
 
 Copies are handled as in C++17: temporary values are constructed directly at the target
 (`K k = K(1);`, `return K(1);`). cpp2c does not perform the *optional* elision of named
@@ -414,10 +414,10 @@ return values (NRVO). So `return local;` calls the copy constructor, like
 ## Error messages
 
 ```text
-error: `Konto::saldo_` is private
- --> privat.cpp:9:6
+error: `Account::balance_` is private
+ --> private.cpp:9:6
   |
-9 |     k.saldo_ = 1000;
+9 |     k.balance_ = 1000;
   |      ^
 ```
 
@@ -432,10 +432,10 @@ order and ends with `N errors found.`:
 
 ```text
 error: `;` expected, found `}`
- --> punkt.cpp:7:31
+ --> point.cpp:7:31
 ...
 error: `)` expected, found `{`
-  --> punkt.cpp:23:32
+  --> point.cpp:23:32
 ...
 5 errors found.
 ```
@@ -528,12 +528,12 @@ dispatch instead of a virtual `accept()`: `visit_expr()`, `visit_stmt()`, `visit
 | `account.cpp`      | encapsulation, `friend`, overloading, references, static methods        |
 | `stack.cpp`        | array field, `operator[]`, `operator+=` with `*this`, copy and assignment |
 | `tour.cpp`         | aggregates, free operators, `auto`, `do-while`, NRVO-free return        |
-| `templates.cpp`    | function/class templates, deduction, `Feld<T, N>`, `Liste<Paar<…>>`     |
+| `templates.cpp`    | function/class templates, deduction, `Array<T, N>`, `List<Pair<…>>`     |
 | `macros.cpp`       | `#include` of own headers (`include/`), macros with `#`/`##`, `#if`     |
-| `specialization.cpp` | explicit and partial specializations, `Fak<N>`/`Fib<N>`, type traits |
-| `variadic.cpp`     | parameter packs, recursive `drucke`, fold expressions, `Tupel<Ts...>`, value packs |
+| `specialization.cpp` | explicit and partial specializations, `Factorial<N>`/`Fib<N>`, type traits |
+| `variadic.cpp`     | parameter packs, recursive `print`, fold expressions, `Tuple<Ts...>`, value packs |
 | `member_templates.cpp` | method and constructor templates, definition with two headers, `obj.template f<N>()` |
-| `nested.cpp`       | `Bank::Konto` with access to `Bank`, `Liste<T>::Knoten`/`Iterator`, three levels |
+| `nested.cpp`       | `Bank::Account` with access to `Bank`, `List<T>::Node`/`Iterator`, three levels |
 | `semantic_errors.cpp` | intentionally faulty: six semantic errors in one pass, follow-up errors suppressed (output in `semantic_errors.errors`) |
 | `syntax_errors.cpp` | intentionally faulty: six syntax errors, the parser continues after each (output in `syntax_errors.errors`) |
 | `preprocessor_errors.cpp` | intentionally faulty: 13 errors in directives, macro calls and literals (output in `preprocessor_errors.errors`) |

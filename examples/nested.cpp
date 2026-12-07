@@ -4,135 +4,135 @@ using namespace std;
 
 class Bank {
 public:
-    class Konto {                       // public nested class
+    class Account {                       // public nested class
     public:
-        Konto(const char* inhaber, long saldo) : inhaber_(inhaber), saldo_(saldo) { ++anzahl; }
-        void zeige() const;
-        long saldo() const { return saldo_; }
+        Account(const char* owner, long balance) : owner_(owner), balance_(balance) { ++count; }
+        void show() const;
+        long balance() const { return balance_; }
     private:
-        const char* inhaber_;
-        long saldo_;
+        const char* owner_;
+        long balance_;
         friend class Bank;
     };
 
     Bank() : n_(0) {}
-    void eroeffne(const char* inhaber, long saldo) {
-        if (n_ < 4) konten_[n_++] = new Konto(inhaber, saldo);
+    void open(const char* owner, long balance) {
+        if (n_ < 4) accounts_[n_++] = new Account(owner, balance);
     }
     ~Bank() {
-        for (int i = 0; i < n_; i++) delete konten_[i];
+        for (int i = 0; i < n_; i++) delete accounts_[i];
     }
-    long summe() const;
-    void zinsen(int prozent) {
-        for (int i = 0; i < n_; i++) konten_[i]->saldo_ += konten_[i]->saldo_ * prozent / 100;
+    long sum() const;
+    void add_interest(int percent) {
+        for (int i = 0; i < n_; i++) accounts_[i]->balance_ += accounts_[i]->balance_ * percent / 100;
     }
-    Konto* erstes() { return konten_[0]; }
+    Account* first() { return accounts_[0]; }
 
-    static int anzahl;
-    static const char* waehrung() { return "CHF"; }
+    static int count;
+    static const char* currency() { return "CHF"; }
 
 private:
-    struct Pruefer;                     // only forward-declared
-    Konto* konten_[4];
+    struct Auditor;                     // only forward-declared
+    Account* accounts_[4];
     int n_;
 };
 
-int Bank::anzahl = 0;
+int Bank::count = 0;
 
-void Bank::Konto::zeige() const {      // method of the nested class
+void Bank::Account::show() const {      // method of the nested class
     // nested classes see the static members of the outer class directly
-    cout << inhaber_ << ": " << saldo_ << " " << waehrung() << " (" << anzahl << " Konten)" << endl;
+    cout << owner_ << ": " << balance_ << " " << currency() << " (" << count << " accounts)" << endl;
 }
 
-long Bank::summe() const {
+long Bank::sum() const {
     long s = 0;
-    for (int i = 0; i < n_; i++) s += konten_[i]->saldo();
+    for (int i = 0; i < n_; i++) s += accounts_[i]->balance();
     return s;
 }
 
 // --- Nested classes in a class template: list with iterator
 template <typename T>
-class Liste {
-    struct Knoten {                     // private
-        T wert;
-        Knoten* naechster;
-        Knoten(T w, Knoten* n) : wert(w), naechster(n) {}
+class List {
+    struct Node {                     // private
+        T value;
+        Node* next;
+        Node(T w, Node* n) : value(w), next(n) {}
     };
 
 public:
     class Iterator {
     public:
-        Iterator(Knoten* k) : k_(k) {}
-        bool gueltig() const { return k_ != nullptr; }
-        T& wert() { return k_->wert; }
-        void weiter() { k_ = k_->naechster; }
+        Iterator(Node* k) : k_(k) {}
+        bool valid() const { return k_ != nullptr; }
+        T& value() { return k_->value; }
+        void advance() { k_ = k_->next; }
     private:
-        Knoten* k_;
+        Node* k_;
     };
 
-    Liste() : kopf_(nullptr), groesse_(0) {}
-    ~Liste() {
-        while (kopf_) {
-            Knoten* k = kopf_;
-            kopf_ = kopf_->naechster;
+    List() : head_(nullptr), size_(0) {}
+    ~List() {
+        while (head_) {
+            Node* k = head_;
+            head_ = head_->next;
             delete k;
         }
     }
-    void vorne(T w) {
-        kopf_ = new Knoten(w, kopf_);
-        groesse_++;
+    void push_front(T w) {
+        head_ = new Node(w, head_);
+        size_++;
     }
-    Iterator anfang() const { return Iterator(kopf_); }
-    int groesse() const { return groesse_; }
+    Iterator begin() const { return Iterator(head_); }
+    int size() const { return size_; }
 
 private:
-    Knoten* kopf_;
-    int groesse_;
+    Node* head_;
+    int size_;
 };
 
 template <typename T>
-T summe(const Liste<T>& l) {
+T sum(const List<T>& l) {
     T s = T();
-    for (typename Liste<T>::Iterator it = l.anfang(); it.gueltig(); it.weiter()) s = s + it.wert();
+    for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) s = s + it.value();
     return s;
 }
 
-struct Aussen {
-    struct Mitte {
-        struct Innen {
-            int tiefe() const { return 3; }
+struct Outer {
+    struct Middle {
+        struct Inner {
+            int depth() const { return 3; }
         };
-        Innen innen;
+        Inner inner;
     };
-    Mitte mitte;
+    Middle middle;
 };
 
 int main() {
     Bank b;
-    b.eroeffne("Anna", 1000);
-    b.eroeffne("Ben", 250);
-    b.zinsen(10);
-    b.erstes()->zeige();
-    cout << "Summe: " << b.summe() << " " << Bank::waehrung() << ", Konten: " << Bank::anzahl << endl;
+    b.open("Anna", 1000);
+    b.open("Ben", 250);
+    b.add_interest(10);
+    b.first()->show();
+    cout << "Sum: " << b.sum() << " " << Bank::currency() << ", accounts: " << Bank::count << endl;
 
-    Bank::Konto extra("Clara", 42);
-    extra.zeige();
+    Bank::Account extra("Clara", 42);
+    extra.show();
 
-    Liste<int> zahlen;
-    for (int i = 1; i <= 4; i++) zahlen.vorne(i * i);
-    for (Liste<int>::Iterator it = zahlen.anfang(); it.gueltig(); it.weiter()) cout << it.wert() << " ";
-    cout << "(" << zahlen.groesse() << ", Summe " << summe(zahlen) << ")" << endl;
+    List<int> numbers;
+    for (int i = 1; i <= 4; i++) numbers.push_front(i * i);
+    for (List<int>::Iterator it = numbers.begin(); it.valid(); it.advance()) cout << it.value() << " ";
+    cout << "(" << numbers.size() << ", sum " << sum(numbers) << ")" << endl;
 
-    Liste<double> kommas;
-    kommas.vorne(1.5);
-    kommas.vorne(2.25);
-    Liste<double>::Iterator it = kommas.anfang();
-    it.wert() = 9.75;
-    for (; it.gueltig(); it.weiter()) cout << it.wert() << " ";
+    List<double> decimals;
+    decimals.push_front(1.5);
+    decimals.push_front(2.25);
+    List<double>::Iterator it = decimals.begin();
+    it.value() = 9.75;
+    for (; it.valid(); it.advance()) cout << it.value() << " ";
     cout << endl;
 
-    Aussen a;
-    Aussen::Mitte::Innen tief;
-    cout << a.mitte.innen.tiefe() + tief.tiefe() << endl;
+    Outer a;
+    Outer::Middle::Inner deep;
+    cout << a.middle.inner.depth() + deep.depth() << endl;
     return 0;
 }

@@ -452,7 +452,7 @@ std::vector<TStmt> Sema::ctor_prologue(ClassId c, const std::vector<ast::MemInit
     if (cls.base) base_name = short_name(*cls.base);
     for (size_t i = 0; i < inits.size(); ++i) {
         const ast::MemInit& mi = inits[i];
-        // `Tupel<Rest...>(r...)` in `Tupel<T, Rest...>`: same template name, but the base
+        // `Tuple<Rest...>(r...)` in `Tuple<T, Rest...>`: same template name, but the base
         if (mi.name == short_name(c) && mi.name != base_name) {
             fail("delegating constructors are not supported", mi.span);
         }

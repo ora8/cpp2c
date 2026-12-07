@@ -1,5 +1,5 @@
 // Like a real C++ parser, this one must know which identifiers are classes
-// in order to distinguish declarations (`Punkt p(1, 2);`) from expressions.
+// in order to distinguish declarations (`Point p(1, 2);`) from expressions.
 // Class names are therefore registered as soon as `class X` is read.
 // The `std::` prefix is removed before parsing.
 
@@ -238,8 +238,8 @@ private:
         size_t operator()(std::string_view s) const noexcept { return std::hash<std::string_view>{}(s); }
     };
     using NameSet = std::unordered_set<std::string, NameHash, std::equal_to<>>;
-    NameSet classes_;                         // qualified names, e.g. `Aussen::Innen`
-    /// Last component of all class names ever registered (`Innen` for `Aussen::Innen`).
+    NameSet classes_;                         // qualified names, e.g. `Outer::Inner`
+    /// Last component of all class names ever registered (`Inner` for `Outer::Inner`).
     /// Only a pre-filter for lookup_class: never shrinks, so it contains at most too many.
     NameSet simple_class_names_;
     static std::string_view last_part(std::string_view q) {
@@ -328,7 +328,7 @@ private:
         const Token& t = peek();
         if (is_class_template(t) && peek(1).is_p(P::Lt)) {
             size_t k = skip_angles(1);
-            return !(k && peek(k).is_p(P::ColonColon));  // `K<4>::wert` is a value
+            return !(k && peek(k).is_p(P::ColonColon));  // `K<4>::value` is a value
         }
         return is_type_keyword(t) || t.is_kw(Kw::Const) || is_class(t) || is_type_param(t) || t.is_ident("ostream");
     }
@@ -703,7 +703,7 @@ private:
         konst = konst || eat_kw(Kw::Const);
         AType t;
         const size_t start = pos_;
-        // `typename Liste<T>::Iterator`: the keyword is mere decoration here,
+        // `typename List<T>::Iterator`: the keyword is mere decoration here,
         // because nested classes of instances are resolved anyway.
         if (peek().is_kw(Kw::Typename) && is_class_template(peek(1)) && peek(2).is_p(P::Lt)) bump();
         const Token& p = peek();
@@ -719,7 +719,7 @@ private:
             t = AType::simple(AType::TemplateId);
             t.name = bump().text;
             t.targs = template_args();
-            // `Liste<T>::Knoten`: nested class of an instance
+            // `List<T>::Node`: nested class of an instance
             std::string rel;
             while (at(P::ColonColon) && peek(1).is_ident() &&
                    classes_.count(t.name + "::" + (rel.empty() ? "" : rel + "::") + std::string(peek(1).text))) {
@@ -966,7 +966,7 @@ private:
         if (!outer.empty()) {
             c.name = outer + "::" + c.name;
         } else if (at(P::ColonColon)) {
-            // `class Aussen::Innen { ... };` – previously declared in `Aussen`
+            // `class Outer::Inner { ... };` – previously declared in `Outer`
             auto first = lookup_class(c.name);
             if (!first) error("`" + c.name + "` is not a known class");
             std::string q = *first;
@@ -1278,7 +1278,7 @@ private:
         if (is_type_param(t)) return decl_follows(peek(1));
         if (is_class_template(t) && peek(1).is_p(P::Lt)) {
             size_t k = skip_angles(1);
-            std::string rel(t.text);  // `Liste<int>::Knoten k;`
+            std::string rel(t.text);  // `List<int>::Node k;`
             while (k && peek(k).is_p(P::ColonColon) && peek(k + 1).is_ident() && classes_.count(rel + "::" + std::string(peek(k + 1).text))) {
                 rel += "::" + std::string(peek(k + 1).text);
                 k += 2;

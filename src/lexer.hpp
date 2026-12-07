@@ -54,8 +54,8 @@ bool is_unsupported_keyword(std::string_view word);
 // Int	integer literal	42, 0x1F, 10u, 5LL	ival (value), suf (suffix such as u/L)
 // Float	floating-point literal	3.14, 1e-3, 2.5f	fval, fsuf (f suffix)
 // Char	character literal	'a', '\n'	ival (character code)
-// Str	string literal	"Hallo\n"	text (bytes with escapes resolved)
-// Ident	identifier	Konto, saldo_, main, cout	text
+// Str	string literal	"Hello\n"	text (bytes with escapes resolved)
+// Ident	identifier	Account, balance_, main, cout	text
 // Kw	keyword	class, if, return, int, const	kw (enum Kw::Class etc.)
 // P	punctuator or operator	;, {, ::, ->, <<=, ..., #	p (enum P::Semi etc.)
 // Other	character that cannot form a C++ token	@, $, ä outside of strings	text

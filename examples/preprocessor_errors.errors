@@ -1,25 +1,25 @@
-error: Header "konfiguration.hpp" not found
+error: Header "configuration.hpp" not found
  --> preprocessor_errors.cpp:8:2
   |
-8 | #include "konfiguration.hpp"          // (1) header does not exist
+8 | #include "configuration.hpp"          // (1) header does not exist
   |  ^
 
 error: macro parameter expected, found `)`
-  --> preprocessor_errors.cpp:11:18
+  --> preprocessor_errors.cpp:11:16
    |
-11 | #define SUMME(a, ) ((a) + (b))        // (2) parameter name missing
-   |                  ^
+11 | #define SUM(a, ) ((a) + (b))          // (2) parameter name missing
+   |                ^
 
-error: macro `GROESSE` is already defined differently (use `#undef GROESSE` first)
+error: macro `SIZE` is already defined differently (use `#undef SIZE` first)
   --> preprocessor_errors.cpp:13:9
    |
-13 | #define GROESSE 200                   // (3) redefined differently
+13 | #define SIZE 200                      // (3) redefined differently
    |         ^
 
 error: `)` expected in `#if`
   --> preprocessor_errors.cpp:15:2
    |
-15 | #if GROESSE > (10                     // (4) `)` missing – the block counts as inactive
+15 | #if SIZE > (10                        // (4) `)` missing – the block counts as inactive
    |  ^
 
 error: `#elif` without a condition
@@ -34,35 +34,35 @@ error: macro name expected
 21 | #ifdef                                // (6) macro name missing
    |  ^
 
-error: unknown preprocessor directive `#inklude`
+error: unknown preprocessor directive `#incldue`
   --> preprocessor_errors.cpp:23:2
    |
-23 | #inklude <cmath>                      // (7) typo in the directive
+23 | #incldue <cmath>                      // (7) typo in the directive
    |  ^
 
-error: #error Version 1 wird nicht mehr unterstuetzt
+error: #error Version 1 is no longer supported
   --> preprocessor_errors.cpp:24:1
    |
-24 | #error Version 1 wird nicht mehr unterstuetzt   // (8)
+24 | #error Version 1 is no longer supported   // (8)
    | ^
 
-error: #error Bitte KONFIGURATION setzen
+error: #error Please set CONFIGURATION
   --> preprocessor_errors.cpp:25:1
    |
-25 | #error Bitte KONFIGURATION setzen     // (9) both #error are reported
+25 | #error Please set CONFIGURATION       // (9) both #error are reported
    | ^
 
-error: macro `QUADRAT` expects 1 argument(s), got 2
+error: macro `SQUARE` expects 1 argument(s), got 2
   --> preprocessor_errors.cpp:28:13
    |
-28 |     int q = QUADRAT(3, 4);            // (10) two arguments instead of one
+28 |     int q = SQUARE(3, 4);             // (10) two arguments instead of one
    |             ^
 
 error: unterminated literal
-  --> preprocessor_errors.cpp:29:25
+  --> preprocessor_errors.cpp:29:28
    |
-29 |     const char* gruss = "Hallo;       // (11) Zeichenkette nicht abgeschlossen
-   |                         ^
+29 |     const char* greeting = "Hello;    // (11) string not terminated
+   |                            ^
 
 error: character literal must contain exactly one byte
   --> preprocessor_errors.cpp:30:14

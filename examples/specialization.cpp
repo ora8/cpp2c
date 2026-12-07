@@ -5,153 +5,153 @@ using namespace std;
 
 // --- Compile-time recursion: factorial and Fibonacci
 template <int N>
-struct Fak {
-    static const long wert = N * Fak<N - 1>::wert;
+struct Factorial {
+    static const long value = N * Factorial<N - 1>::value;
 };
 
 template <>
-struct Fak<0> {
-    static const long wert = 1;
+struct Factorial<0> {
+    static const long value = 1;
 };
 
 template <int N>
 struct Fib {
-    static const int wert = Fib<N - 1>::wert + Fib<N - 2>::wert;
+    static const int value = Fib<N - 1>::value + Fib<N - 2>::value;
 };
-template <> struct Fib<0> { static const int wert = 0; };
-template <> struct Fib<1> { static const int wert = 1; };
+template <> struct Fib<0> { static const int value = 0; };
+template <> struct Fib<1> { static const int value = 1; };
 
-const int GROESSE = Fak<4>::wert;   // 24, usable as a constant
+const int SIZE = Factorial<4>::value;   // 24, usable as a constant
 
 // --- Type traits with partial specialization
 template <typename T>
-struct IstZeiger {
-    static const bool wert = false;
+struct IsPointer {
+    static const bool value = false;
 };
 
 template <typename T>
-struct IstZeiger<T*> {
-    static const bool wert = true;
+struct IsPointer<T*> {
+    static const bool value = true;
 };
 
 template <typename A, typename B>
-struct Gleich {
-    static const bool wert = false;
+struct IsSame {
+    static const bool value = false;
 };
 
 template <typename T>
-struct Gleich<T, T> {
-    static const bool wert = true;
+struct IsSame<T, T> {
+    static const bool value = true;
 };
 
 // --- Partial ordering: the most specialized specialization wins
 template <typename A, typename B>
-struct Art {
-    static const char* name() { return "allgemein"; }
+struct Kind {
+    static const char* name() { return "general"; }
 };
 
 template <typename T>
-struct Art<T, int> {
+struct Kind<T, int> {
     static const char* name() { return "<T, int>"; }
 };
 
 template <typename T>
-struct Art<T*, int> {
+struct Kind<T*, int> {
     static const char* name() { return "<T*, int>"; }
 };
 
 // --- Explicit specialization of a whole class
 template <typename T>
-class Behaelter {
+class Container {
 public:
-    Behaelter(T w) : wert_(w) {}
-    void zeige() const { cout << "Wert " << wert_ << endl; }
-    const char* art() const { return "allgemein"; }
+    Container(T w) : value_(w) {}
+    void show() const { cout << "value " << value_ << endl; }
+    const char* kind() const { return "general"; }
 private:
-    T wert_;
+    T value_;
 };
 
 template <>
-class Behaelter<bool> {
+class Container<bool> {
 public:
-    Behaelter(bool b) : bit_(b ? 1 : 0) {}
-    void zeige() const;
-    const char* art() const { return "bool, platzsparend"; }
+    Container(bool b) : bit_(b ? 1 : 0) {}
+    void show() const;
+    const char* kind() const { return "bool, space-saving"; }
 private:
     unsigned char bit_;
 };
 
-void Behaelter<bool>::zeige() const { cout << (bit_ ? "wahr" : "falsch") << endl; }   // without template<>
+void Container<bool>::show() const { cout << (bit_ ? "true" : "false") << endl; }   // without template<>
 
 // --- Specialization of a single method
 template <typename T>
-class Kiste {
+class Crate {
 public:
-    Kiste(T w) : w_(w) {}
-    void beschreibe() const { cout << "Kiste mit " << w_ << endl; }
+    Crate(T w) : w_(w) {}
+    void describe() const { cout << "Crate with " << w_ << endl; }
 private:
     T w_;
 };
 
 template <>
-void Kiste<double>::beschreibe() const { cout << "Kiste mit Kommazahl " << w_ << endl; }
+void Crate<double>::describe() const { cout << "Crate with a floating-point number " << w_ << endl; }
 
 // --- Function templates
 template <typename T>
-const char* typname() { return "unbekannt"; }
-template <> const char* typname<int>() { return "int"; }
-template <> const char* typname<double>() { return "double"; }
+const char* type_name() { return "unknown"; }
+template <> const char* type_name<int>() { return "int"; }
+template <> const char* type_name<double>() { return "double"; }
 
 template <typename T>
-void drucke(const T& x) { cout << "allgemein: " << x << endl; }
+void print(const T& x) { cout << "general: " << x << endl; }
 
 template <>
-void drucke(const bool& b) { cout << "bool: " << (b ? "ja" : "nein") << endl; }
+void print(const bool& b) { cout << "bool: " << (b ? "yes" : "no") << endl; }
 
 // --- Value parameters with specialization
 template <typename T, int N>
-struct Vektor {
+struct Vector {
     T d[N];
     static int dimension() { return N; }
-    const char* name() const { return "Vektor"; }
+    const char* name() const { return "Vector"; }
 };
 
 template <typename T>
-struct Vektor<T, 0> {
+struct Vector<T, 0> {
     static int dimension() { return 0; }
-    const char* name() const { return "leerer Vektor"; }
+    const char* name() const { return "empty Vector"; }
 };
 
 int main() {
-    cout << "5! = " << Fak<5>::wert << ", 20! = " << Fak<20>::wert << endl;
-    cout << "fib(10) = " << Fib<10>::wert << ", fib(30) = " << Fib<30>::wert << endl;
-    int feld[GROESSE];
-    feld[GROESSE - 1] = 7;
-    cout << "GROESSE = " << GROESSE << ", letztes = " << feld[GROESSE - 1] << endl;
+    cout << "5! = " << Factorial<5>::value << ", 20! = " << Factorial<20>::value << endl;
+    cout << "fib(10) = " << Fib<10>::value << ", fib(30) = " << Fib<30>::value << endl;
+    int arr[SIZE];
+    arr[SIZE - 1] = 7;
+    cout << "SIZE = " << SIZE << ", last = " << arr[SIZE - 1] << endl;
 
-    cout << IstZeiger<int>::wert << IstZeiger<int*>::wert << IstZeiger<double**>::wert << " "
-         << Gleich<int, int>::wert << Gleich<int, long>::wert << endl;
+    cout << IsPointer<int>::value << IsPointer<int*>::value << IsPointer<double**>::value << " "
+         << IsSame<int, int>::value << IsSame<int, long>::value << endl;
 
-    cout << Art<double, char>::name() << " " << Art<double, int>::name() << " " << Art<char*, int>::name() << endl;
+    cout << Kind<double, char>::name() << " " << Kind<double, int>::name() << " " << Kind<char*, int>::name() << endl;
 
-    Behaelter<int> bi(42);
-    Behaelter<bool> bb(true);
-    bi.zeige();
-    bb.zeige();
-    cout << bi.art() << " / " << bb.art() << endl;
+    Container<int> bi(42);
+    Container<bool> bb(true);
+    bi.show();
+    bb.show();
+    cout << bi.kind() << " / " << bb.kind() << endl;
 
-    Kiste<int> ki(3);
-    Kiste<double> kd(2.5);
-    ki.beschreibe();
-    kd.beschreibe();
+    Crate<int> ki(3);
+    Crate<double> kd(2.5);
+    ki.describe();
+    kd.describe();
 
-    cout << typname<int>() << " " << typname<double>() << " " << typname<char>() << endl;
-    drucke(5);
-    drucke(true);
-    drucke('x');
+    cout << type_name<int>() << " " << type_name<double>() << " " << type_name<char>() << endl;
+    print(5);
+    print(true);
+    print('x');
 
-    Vektor<double, 3> v3;
-    Vektor<int, 0> v0;
-    cout << v3.name() << " " << Vektor<double, 3>::dimension() << ", " << v0.name() << " " << Vektor<int, 0>::dimension() << endl;
+    Vector<double, 3> v3;
+    Vector<int, 0> v0;
+    cout << v3.name() << " " << Vector<double, 3>::dimension() << ", " << v0.name() << " " << Vector<int, 0>::dimension() << endl;
     return 0;
 }

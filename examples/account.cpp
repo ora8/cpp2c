@@ -2,73 +2,73 @@
 #include <iostream>
 using namespace std;
 
-class Konto {
+class Account {
 public:
-    Konto(const char* inhaber, long startguthaben = 0)
-        : inhaber_(inhaber), saldo_(startguthaben), nummer_(++naechste_nummer_) {}
+    Account(const char* owner, long initial_balance = 0)
+        : owner_(owner), balance_(initial_balance), number_(++next_number_) {}
 
-    bool abheben(long betrag) {
-        if (betrag <= 0 || betrag > saldo_) {
+    bool withdraw(long amount) {
+        if (amount <= 0 || amount > balance_) {
             return false;
         }
-        saldo_ -= betrag;
+        balance_ -= amount;
         return true;
     }
-    void einzahlen(long betrag) { saldo_ += betrag; }
-    void einzahlen(int franken, int rappen) { saldo_ += franken * 100 + rappen; }
+    void deposit(long amount) { balance_ += amount; }
+    void deposit(int francs, int cents) { balance_ += francs * 100 + cents; }
 
-    long saldo() const { return saldo_; }
-    int nummer() const { return nummer_; }
-    const char* inhaber() const { return inhaber_; }
+    long balance() const { return balance_; }
+    int number() const { return number_; }
+    const char* owner() const { return owner_; }
 
-    static int anzahl() { return naechste_nummer_; }
+    static int count() { return next_number_; }
 
-    friend void ueberweise(Konto& von, Konto& nach, long betrag);
+    friend void transfer(Account& from, Account& to, long amount);
 
 private:
-    const char* inhaber_;
-    long saldo_;
-    int nummer_;
-    static int naechste_nummer_;
+    const char* owner_;
+    long balance_;
+    int number_;
+    static int next_number_;
 };
 
-int Konto::naechste_nummer_ = 0;
+int Account::next_number_ = 0;
 
-void ueberweise(Konto& von, Konto& nach, long betrag) {
-    if (von.abheben(betrag)) {
-        nach.saldo_ += betrag;
+void transfer(Account& from, Account& to, long amount) {
+    if (from.withdraw(amount)) {
+        to.balance_ += amount;
     }
 }
 
-void zeige(const Konto& k) {
-    cout << "Konto " << k.nummer() << " (" << k.inhaber() << "): "
-         << k.saldo() / 100 << "." << k.saldo() % 100 / 10 << k.saldo() % 10 << " CHF" << endl;
+void show(const Account& a) {
+    cout << "Account " << a.number() << " (" << a.owner() << "): "
+         << a.balance() / 100 << "." << a.balance() % 100 / 10 << a.balance() % 10 << " CHF" << endl;
 }
 
-void verdopple(int& x) { x *= 2; }
+void double_it(int& x) { x *= 2; }
 
 int main() {
-    Konto anna("Anna", 10000);
-    Konto ben("Ben");
-    ben.einzahlen(25, 50);
-    ben.einzahlen(1000L);
-    zeige(anna);
-    zeige(ben);
-    ueberweise(anna, ben, 2575);
-    cout << "Nach Überweisung:" << endl;
-    zeige(anna);
-    zeige(ben);
-    cout << "Abheben 1 Mio: " << (anna.abheben(100000000) ? "ok" : "abgelehnt") << endl;
-    cout << "Konten eröffnet: " << Konto::anzahl() << endl;
+    Account anna("Anna", 10000);
+    Account ben("Ben");
+    ben.deposit(25, 50);
+    ben.deposit(1000L);
+    show(anna);
+    show(ben);
+    transfer(anna, ben, 2575);
+    cout << "After transfer:" << endl;
+    show(anna);
+    show(ben);
+    cout << "Withdraw 1 million: " << (anna.withdraw(100000000) ? "ok" : "declined") << endl;
+    cout << "Accounts opened: " << Account::count() << endl;
 
-    int zahl = 21;
-    verdopple(zahl);
-    int& ref = zahl;
+    int number = 21;
+    double_it(number);
+    int& ref = number;
     ref += 1;
-    cout << "zahl = " << zahl << endl;
+    cout << "number = " << number << endl;
 
-    Konto* zeiger = &anna;
-    zeiger->einzahlen(1);
-    cout << "Anna jetzt: " << zeiger->saldo() << " Rappen" << endl;
+    Account* pointer = &anna;
+    pointer->deposit(1);
+    cout << "Anna now: " << pointer->balance() << " cents" << endl;
     return 0;
 }

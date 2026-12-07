@@ -6,29 +6,29 @@
 #include <iostream>
 using namespace std;
 
-class Konto {
+class Account {
 public:
-    Konto(long s) : saldo_(s) {}
-    long saldo() const { return saldo_; }
-    void buche(long b) { saldo_ += b; }
+    Account(long b) : balance_(b) {}
+    long balance() const { return balance_; }
+    void book(long b) { balance_ += b; }
 private:
-    long saldo_;
+    long balance_;
 };
 
-int summe(int a, int b) {
+int sum(int a, int b) {
     int s = a + * b;          // (1) `*` applied to an int
     return s;
 }
 
 int main() {
-    Konto k(100);
-    k.buche("zehn");          // (2) text instead of a number
-    k.saldo_ = 5;             // (3) private field
-    Konto z("hundert");       // (4) no matching constructor
-    z.buche(1);               //     follow-up error: z does not exist – not reported
-    z.buche(2);               //     ditto
-    int x = k.gibtsnicht();   // (5) method does not exist
+    Account k(100);
+    k.book("ten");            // (2) text instead of a number
+    k.balance_ = 5;           // (3) private field
+    Account z("hundred");     // (4) no matching constructor
+    z.book(1);                //     follow-up error: z does not exist – not reported
+    z.book(2);                //     ditto
+    int x = k.doesnotexist(); // (5) method does not exist
     cout << x + 1 << endl;    //     follow-up error: x does not exist – not reported
     cout << y << endl;        // (6) y never declared
-    return summe(1, 2);
+    return sum(1, 2);
 }

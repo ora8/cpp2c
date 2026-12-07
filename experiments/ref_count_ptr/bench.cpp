@@ -95,13 +95,13 @@ Results run(Make make) {
 }
 
 int main() {
-    auto neu_rc = [] { return make_ref_count_ptr<Obj>(); };
-    auto neu_sp = [] { return std::make_shared<Obj>(); };
+    auto new_rc = [] { return make_ref_count_ptr<Obj>(); };
+    auto new_sp = [] { return std::make_shared<Obj>(); };
 
-    Results rc = run<ref_count_ptr<Obj>>(neu_rc);
-    Results sp1 = run<std::shared_ptr<Obj>>(neu_sp);
+    Results rc = run<ref_count_ptr<Obj>>(new_rc);
+    Results sp1 = run<std::shared_ptr<Obj>>(new_sp);
     std::thread([] {}).join();  // from now on the program counts as multi-threaded
-    Results sp2 = run<std::shared_ptr<Obj>>(neu_sp);
+    Results sp2 = run<std::shared_ptr<Obj>>(new_sp);
 
     std::printf("ns per operation (lower is better)\n\n");
     std::printf("%-28s %14s %14s %14s\n", "", "ref_count_ptr", "shared_ptr", "shared_ptr");

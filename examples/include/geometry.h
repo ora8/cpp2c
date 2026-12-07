@@ -1,17 +1,17 @@
 // A header with a classic include guard.
-#ifndef GEOMETRIE_H
-#define GEOMETRIE_H
+#ifndef GEOMETRY_H
+#define GEOMETRY_H
 
 #include "constants.h"
 
-#define QUADRAT(x) ((x) * (x))
+#define SQUARE(x) ((x) * (x))
 
 template <typename T>
-struct Punkt2 {
+struct Point2 {
     T x, y;
-    T abstand2() const { return QUADRAT(x) + QUADRAT(y); }
+    T distance2() const { return SQUARE(x) + SQUARE(y); }
 };
 
-inline double kreisflaeche(double r) { return PI * QUADRAT(r); }
+inline double circle_area(double r) { return PI * SQUARE(r); }
 
 #endif
