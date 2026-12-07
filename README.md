@@ -10,7 +10,7 @@ The focus is on **classes** and **templates**, plus a complete
 - constructors and destructors are called at exactly the right moments,
 - every template instance becomes a class or function of its own (`Stack<int>` → `struct Stack_i`).
 
-No external dependencies, only a C++23 compiler (GCC 14 or Clang 18 or newer, with
+No external dependencies, only a C++23 compiler (GCC 14 or Clang 19 or newer, with
 libstdc++ 14 or newer for `<print>`) and CMake.
 
 cpp2c itself uses C++23 where it makes the code simpler: "deducing this" for the
