@@ -1,4 +1,4 @@
-// Rekursiv absteigender Parser für die C++-Teilmenge.
+// Recursive descent parser for the C++ subset.
 #pragma once
 
 #include <string>
@@ -7,10 +7,10 @@
 
 namespace cpp2c {
 
-/// Parst die (vorverarbeiteten) Tokens. Wirft `CompileError`.
-ast::Program parse(std::vector<Token> tokens);  // als Wert: mit std::move ohne Kopie
+/// Parses the (preprocessed) tokens. Throws `CompileError`.
+ast::Program parse(std::vector<Token> tokens);  // by value: moved in with std::move, no copy
 
-/// Bequemlichkeit für Tests: vorverarbeiten und parsen.
+/// Convenience for tests: preprocess and parse.
 ast::Program parse(const std::string& src);
 
 }  // namespace cpp2c

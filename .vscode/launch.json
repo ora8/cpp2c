@@ -1,6 +1,6 @@
 {
-    // Debuggen mit gdb über die Erweiterung „C/C++“ (ms-vscode.cpptools).
-    // Start: F5 bzw. Ausführen und Debuggen → Konfiguration oben auswählen.
+    // Debugging with gdb via the "C/C++" extension (ms-vscode.cpptools).
+    // Start: F5 or Run and Debug → select the configuration at the top.
     "version": "0.2.0",
     "configurations": [
         {
@@ -8,7 +8,7 @@
             "type": "cppdbg",
             "request": "launch",
             "program": "${workspaceFolder}/build-debug/cpp2c",
-            "args": ["beispiele/${input:beispiel}.cpp", "-o", "build-debug/${input:beispiel}.c"],
+            "args": ["examples/${input:example}.cpp", "-o", "build-debug/${input:example}.c"],
             "cwd": "${workspaceFolder}",
             "preLaunchTask": "cpp2c: Debug-Build",
             "MIMode": "gdb",
@@ -31,12 +31,12 @@
         },
         {
             "name": "cpp2c: Beispiel übersetzen, bei Fehlermeldung anhalten",
-            // Hält bei jedem geworfenen CompileError an – auch bei solchen, die cpp2c intern
-            // auffängt (z. B. beim Ausprobieren von Template-Kandidaten). Weiter mit F5.
+            // Stops at every thrown CompileError – including those that cpp2c catches
+            // internally (e.g. when trying template candidates). Continue with F5.
             "type": "cppdbg",
             "request": "launch",
             "program": "${workspaceFolder}/build-debug/cpp2c",
-            "args": ["beispiele/${input:beispiel}.cpp", "-o", "build-debug/${input:beispiel}.c"],
+            "args": ["examples/${input:example}.cpp", "-o", "build-debug/${input:example}.c"],
             "cwd": "${workspaceFolder}",
             "preLaunchTask": "cpp2c: Debug-Build",
             "MIMode": "gdb",
@@ -47,11 +47,11 @@
         },
         {
             "name": "Erzeugtes C-Programm debuggen",
-            // Übersetzt das Beispiel mit cpp2c, baut den C-Code mit -g und startet ihn.
-            // Haltepunkte in build-debug/beispiele/<name>.c setzen (oder unten „break“ nutzen).
+            // Translates the example with cpp2c, builds the C code with -g and starts it.
+            // Set breakpoints in build-debug/examples/<name>.c (or use "break" below).
             "type": "cppdbg",
             "request": "launch",
-            "program": "${workspaceFolder}/build-debug/beispiele/${input:beispiel}",
+            "program": "${workspaceFolder}/build-debug/examples/${input:example}",
             "cwd": "${workspaceFolder}",
             "preLaunchTask": "cpp2c: Beispiel nach C übersetzen (mit -g)",
             "stopAtEntry": true,
@@ -75,13 +75,13 @@
     ],
     "inputs": [
         {
-            "id": "beispiel",
+            "id": "example",
             "type": "pickString",
             "description": "Welches Beispiel?",
-            "default": "stapel",
+            "default": "stack",
             "options": [
-                "formen", "konto", "lebensdauer", "makros", "member_templates", "punkt", "rundgang",
-                "spezialisierung", "stapel", "templates", "variadisch", "verschachtelt"
+                "shapes", "account", "lifetime", "macros", "member_templates", "point", "tour",
+                "specialization", "stack", "templates", "variadic", "nested"
             ]
         },
         {
@@ -89,7 +89,7 @@
             "type": "pickString",
             "description": "Welche Testsammlung?",
             "default": "unit_tests",
-            "options": ["unit_tests", "fehler_tests", "integration_tests"]
+            "options": ["unit_tests", "error_tests", "integration_tests"]
         }
     ]
 }

@@ -1,8 +1,8 @@
-// Variadische Templates: Parameterpacks, Expansion, sizeof..., Fold-Ausdrücke.
+// Variadic templates: parameter packs, expansion, sizeof..., fold expressions.
 #include <iostream>
 using namespace std;
 
-// --- Rekursion über ein Pack: Ende mit einer gewöhnlichen Funktion
+// --- Recursion over a pack: ends with an ordinary function
 void drucke() { cout << endl; }
 
 template <typename T, typename... Rest>
@@ -12,7 +12,7 @@ void drucke(const T& erstes, const Rest&... rest) {
     drucke(rest...);
 }
 
-// --- Fold-Ausdrücke (C++17)
+// --- Fold expressions (C++17)
 template <typename... Ts>
 auto summe(Ts... werte) {
     return (werte + ... + 0);
@@ -34,7 +34,7 @@ void ausgabe(const Ts&... werte) {
     (cout << ... << werte) << endl;
 }
 
-// --- Pack-Expansion mit Muster
+// --- Pack expansion with a pattern
 int quadrat(int x) { return x * x; }
 
 template <typename... Ts>
@@ -48,7 +48,7 @@ int anzahl(Ts... werte) {
     return sizeof...(Ts) + feld[0];
 }
 
-// --- Variadische Klassentemplates: Tupel durch Rekursion
+// --- Variadic class templates: tuple through recursion
 template <typename... Ts>
 struct Tupel;
 
@@ -74,7 +74,7 @@ Tupel<Ts...> mache_tupel(Ts... werte) {
     return Tupel<Ts...>(werte...);
 }
 
-// --- Wert-Packs
+// --- Value packs
 template <int... Ns>
 struct Summe {
     static const int wert = (Ns + ... + 0);

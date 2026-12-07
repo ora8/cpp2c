@@ -17,7 +17,7 @@ PreprocessOptions pp_options(const CompileOptions& opts) {
     return p;
 }
 
-/// Führt `f` aus; Fehler aus eingebundenen Dateien bekommen ihren Ursprung.
+/// Runs `f`; errors from included files get their origin attached.
 template <class F>
 auto with_origin(const SourceManager& sm, F f) {
     auto fix = [&](CompileError& e) {
@@ -42,8 +42,8 @@ std::string compile(const std::string& src, const CompileOptions& opts) {
     return with_origin(sm, [&] {
         PreprocessResult pp = preprocess(src, pp_options(opts), sm);
         if (opts.warnings) *opts.warnings = pp.warnings;
-        // Der Syntaxbaum ist ein Temporärobjekt: Er wird nach analyze freigegeben, noch
-        // vor generate (die TIR verweist nicht auf ihn). Das senkt den Speicherbedarf.
+        // The syntax tree is a temporary: it is freed after analyze, even
+        // before generate (the TIR does not refer to it). This lowers memory use.
         TProgram tir = analyze(parse(std::move(pp.tokens)));
         return generate(tir);
     });

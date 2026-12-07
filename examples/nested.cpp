@@ -1,10 +1,10 @@
-// Verschachtelte Klassen: in Klassen und in Klassentemplates.
+// Nested classes: in classes and in class templates.
 #include <iostream>
 using namespace std;
 
 class Bank {
 public:
-    class Konto {                       // öffentliche verschachtelte Klasse
+    class Konto {                       // public nested class
     public:
         Konto(const char* inhaber, long saldo) : inhaber_(inhaber), saldo_(saldo) { ++anzahl; }
         void zeige() const;
@@ -32,15 +32,15 @@ public:
     static const char* waehrung() { return "CHF"; }
 
 private:
-    struct Pruefer;                     // nur vorwärts deklariert
+    struct Pruefer;                     // only forward-declared
     Konto* konten_[4];
     int n_;
 };
 
 int Bank::anzahl = 0;
 
-void Bank::Konto::zeige() const {      // Methode der verschachtelten Klasse
-    // verschachtelte Klassen sehen die statischen Elemente der äusseren direkt
+void Bank::Konto::zeige() const {      // method of the nested class
+    // nested classes see the static members of the outer class directly
     cout << inhaber_ << ": " << saldo_ << " " << waehrung() << " (" << anzahl << " Konten)" << endl;
 }
 
@@ -50,10 +50,10 @@ long Bank::summe() const {
     return s;
 }
 
-// --- Verschachtelte Klassen in einem Klassentemplate: Liste mit Iterator
+// --- Nested classes in a class template: list with iterator
 template <typename T>
 class Liste {
-    struct Knoten {                     // privat
+    struct Knoten {                     // private
         T wert;
         Knoten* naechster;
         Knoten(T w, Knoten* n) : wert(w), naechster(n) {}

@@ -1,5 +1,5 @@
 {
-    // Aufgaben für die Startkonfigurationen in launch.json.
+    // Tasks for the launch configurations in launch.json.
     "version": "2.0.0",
     "tasks": [
         {
@@ -15,7 +15,7 @@
             "label": "cpp2c: Beispiel nach C übersetzen (mit -g)",
             "detail": "Beispiel mit cpp2c übersetzen und das C-Ergebnis mit Debug-Informationen bauen",
             "type": "shell",
-            "command": "mkdir -p build-debug/beispiele && ./build-debug/cpp2c beispiele/${input:beispiel}.cpp -o build-debug/beispiele/${input:beispiel}.c && gcc -std=c11 -g -O0 -Wall -Wextra -Wno-unused-parameter build-debug/beispiele/${input:beispiel}.c -o build-debug/beispiele/${input:beispiel} -lm",
+            "command": "mkdir -p build-debug/examples && ./build-debug/cpp2c examples/${input:example}.cpp -o build-debug/examples/${input:example}.c && gcc -std=c11 -g -O0 -Wall -Wextra -Wno-unused-parameter build-debug/examples/${input:example}.c -o build-debug/examples/${input:example} -lm",
             "options": { "cwd": "${workspaceFolder}" },
             "dependsOn": "cpp2c: Debug-Build",
             "problemMatcher": ["$gcc"]
@@ -23,13 +23,13 @@
     ],
     "inputs": [
         {
-            "id": "beispiel",
+            "id": "example",
             "type": "pickString",
             "description": "Welches Beispiel?",
-            "default": "stapel",
+            "default": "stack",
             "options": [
-                "formen", "konto", "lebensdauer", "makros", "member_templates", "punkt", "rundgang",
-                "spezialisierung", "stapel", "templates", "variadisch", "verschachtelt"
+                "shapes", "account", "lifetime", "macros", "member_templates", "point", "tour",
+                "specialization", "stack", "templates", "variadic", "nested"
             ]
         }
     ]

@@ -1,4 +1,4 @@
-// Kapselung, Überladung, Standardargumente, Referenzen, statische Elemente.
+// Encapsulation, overloading, default arguments, references, static members.
 #include <iostream>
 using namespace std;
 

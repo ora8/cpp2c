@@ -1,17 +1,17 @@
-// Semantik, Teil 4: Templates.
+// Semantics, part 4: templates.
 //
-// Templates werden wie in einem echten C++-Compiler durch Instanziierung
-// übersetzt: Für jede neue Argumentkombination wird der Syntaxbaum des
-// Templates kopiert, wobei die Template-Parameter durch die Argumente ersetzt
-// werden (`Subst`). Das Ergebnis ist eine gewöhnliche Klasse bzw. Funktion,
-// die wie jede andere geprüft und übersetzt wird.
+// Templates are translated by instantiation, as in a real C++ compiler:
+// for every new combination of arguments the syntax tree of the
+// template is copied, with the template parameters replaced by the arguments
+// (`Subst`). The result is an ordinary class or function,
+// which is checked and translated like any other.
 //
-//  * Klasseninstanzen heissen in C z. B. `Stapel_i` (`Stapel<int>`),
-//    Funktionsinstanzen z. B. `groesster_d` (`groesster<double>`).
-//  * Methoden von Klassentemplates werden – wie in C++ – nur übersetzt,
-//    wenn sie benutzt werden (`Func::lazy`).
-//  * Bei Funktionstemplates werden fehlende Argumente aus den Aufruf-
-//    argumenten abgeleitet (Deduktion, ohne Konvertierungen).
+//  * Class instances are named e.g. `Stapel_i` in C (`Stapel<int>`),
+//    function instances e.g. `groesster_d` (`groesster<double>`).
+//  * Methods of class templates are – as in C++ – only translated
+//    when they are used (`Func::lazy`).
+//  * For function templates, missing arguments are deduced from the call
+//    arguments (deduction, without conversions).
 
 #include <algorithm>
 #include <functional>
@@ -25,19 +25,19 @@ using namespace ast;
 
 namespace {
 
-/// Kopiert Syntaxbäume und ersetzt dabei Template-Parameter.
+/// Copies syntax trees, replacing template parameters on the way.
 struct Subst {
     std::map<std::string, TemplateValue> b;
-    std::string inj_from, inj_to;  // eingespeister Klassenname → C-Name der Instanz
-    /// Funktionsparameter-Packs (`Ts... args`) → Namen der einzelnen Parameter (`args__0`, ...)
+    std::string inj_from, inj_to;  // injected class name → C name of the instance
+    /// Function parameter packs (`Ts... args`) → names of the individual parameters (`args__0`, ...)
     mutable std::map<std::string, std::vector<std::string>> fn_packs;
-    /// in einem Expansionsschritt: `args` → `args__1`
+    /// in one expansion step: `args` → `args__1`
     std::map<std::string, std::string> renames;
-    /// Bei Klasseninstanzen gesetzt: Methodenrümpfe nicht sofort kopieren, sondern
-    /// vormerken (Platzhalter, Vorlage). Unbenutzte Methoden kosten dann nichts.
+    /// Set for class instances: do not copy method bodies right away, but
+    /// record them (placeholder, template). Unused methods then cost nothing.
     std::function<void(Block* dst, const Block* src)> defer;
 
-    /// Eingespeisten Klassennamen ersetzen, auch als Präfix: `Liste::Knoten` → `Liste_i::Knoten`.
+    /// Replace the injected class name, also as a prefix: `Liste::Knoten` → `Liste_i::Knoten`.
     std::string rename(const std::string& n) const {
         if (inj_from.empty()) return n;
         if (n == inj_from) return inj_to;
@@ -45,7 +45,7 @@ struct Subst {
         return n;
     }
 
-    // ----- Parameterpacks ----------------------------------------------------
+    // ----- Parameter packs ---------------------------------------------------
 
     bool is_pack_name(const std::string& n) const {
         auto it = b.find(n);
@@ -72,7 +72,7 @@ struct Subst {
     }
 
     static void names_in(const Expr& e, std::set<std::string>& out) {
-        if (e.kind == EK::SizeofPack) return;  // `sizeof...(Ts)` expandiert nichts
+        if (e.kind == EK::SizeofPack) return;  // `sizeof...(Ts)` does not expand anything
         if (e.kind == EK::Name) out.insert(e.s1);
         names_in(e.type(), out);
         for (const auto& a : e.targs) names_in(a, out);
@@ -94,11 +94,11 @@ struct Subst {
     size_t expansion_size(const std::set<std::string>& packs, Span span) const {
         size_t n = pack_size(*packs.begin());
         for (const auto& p : packs)
-            if (pack_size(p) != n) fail("Parameterpacks unterschiedlicher Länge in derselben Expansion", span);
+            if (pack_size(p) != n) fail("parameter packs of different length in the same expansion", span);
         return n;
     }
 
-    /// Ersetzung für das `i`-te Element einer Expansion über `packs`.
+    /// Replacement for the `i`-th element of an expansion over `packs`.
     Subst element(const std::set<std::string>& packs, size_t i) const {
         Subst s = *this;
         for (const auto& p : packs) {
@@ -114,10 +114,10 @@ struct Subst {
     }
 
     static void unexpanded(const std::string& n, Span span) {
-        fail("Parameterpack `" + n + "` muss mit `...` expandiert werden", span);
+        fail("parameter pack `" + n + "` must be expanded with `...`", span);
     }
 
-    // ----- Ersetzen ----------------------------------------------------------
+    // ----- Substitution ------------------------------------------------------
 
     AType type(const AType& t) const {
         AType r = t;
@@ -140,7 +140,7 @@ struct Subst {
                 if (t.len_expr) r.len_expr = share(expr(*t.len_expr));
                 auto it = b.find(t.len_param);
                 if (!t.len_param.empty() && it != b.end() && !it->second.is_type) {
-                    if (it->second.value <= 0) fail("Array-Länge muss positiv sein", Span{});
+                    if (it->second.value <= 0) fail("array length must be positive", Span{});
                     r.len = static_cast<uint64_t>(it->second.value);
                     r.len_param.clear();
                 }
@@ -163,7 +163,7 @@ struct Subst {
         std::vector<TemplateArg> out;
         for (const auto& a : v) {
             std::set<std::string> packs = a.pack_expand ? packs_in(a) : std::set<std::string>{};
-            if (a.pack_expand && packs.empty()) fail("`...` steht hinter einem Template-Argument ohne Parameterpack", Span{});
+            if (a.pack_expand && packs.empty()) fail("`...` follows a template argument without a parameter pack", Span{});
             if (packs.empty()) {
                 out.push_back(targ(a));
                 continue;
@@ -176,7 +176,7 @@ struct Subst {
         return out;
     }
 
-    /// Liste mit Pack-Expansionen `muster...` (Argumente, Initialisierer).
+    /// List with pack expansions `pattern...` (arguments, initializers).
     std::vector<ExprP> exprs(const std::vector<ExprP>& v) const {
         std::vector<ExprP> out;
         for (const auto& x : v) {
@@ -185,14 +185,14 @@ struct Subst {
                 continue;
             }
             std::set<std::string> packs = packs_in(*x->a);
-            if (packs.empty()) fail("`...` steht hinter einem Ausdruck ohne Parameterpack", x->span);
+            if (packs.empty()) fail("`...` follows an expression without a parameter pack", x->span);
             size_t n = expansion_size(packs, x->span);
             for (size_t i = 0; i < n; ++i) out.push_back(element(packs, i).expr(*x->a));
         }
         return out;
     }
 
-    /// Fold-Ausdruck zu einer Kette binärer Ausdrücke auflösen.
+    /// Resolve a fold expression into a chain of binary expressions.
     ExprP fold(const Expr& e) const {
         std::set<std::string> pa = packs_in(*e.a);
         std::set<std::string> pb = e.b ? packs_in(*e.b) : std::set<std::string>{};
@@ -215,7 +215,7 @@ struct Subst {
             return x;
         };
         if (items.empty()) {
-            // leerer unärer Fold: nur für &&, || und , definiert
+            // empty unary fold: only defined for &&, || and ,
             if (!e.flag && (e.bop == BinOp::And || e.bop == BinOp::Or)) {
                 auto x = node(EK::Bool);
                 x->flag = e.bop == BinOp::And;
@@ -227,7 +227,7 @@ struct Subst {
                 x->a = literal(0, e.span);
                 return x;
             }
-            fail(std::string("leerer Fold-Ausdruck mit `") + binop_symbol(e.bop) + "` (nur &&, || und , erlaubt)", e.span);
+            fail(std::string("empty fold expression with `") + binop_symbol(e.bop) + "` (only &&, || and , allowed)", e.span);
         }
         auto bin = [&](ExprP l, ExprP r) {
             auto x = node(e.flag ? EK::Comma : EK::Binary);
@@ -281,7 +281,7 @@ struct Subst {
         if (e.kind == EK::Fold) {
             if (ExprP f = fold(e)) return f;
         }
-        if (e.kind == EK::PackExpand && !packs_in(*e.a).empty()) fail("`...` ist an dieser Stelle nicht erlaubt", e.span);
+        if (e.kind == EK::PackExpand && !packs_in(*e.a).empty()) fail("`...` is not allowed at this point", e.span);
         auto r = make_arena_unique<Expr>();
         r->kind = e.kind;
         r->span = e.span;
@@ -381,15 +381,15 @@ struct Subst {
         return out;
     }
 
-    /// `may_defer`: Rumpf darf aufgeschoben werden (nicht bei Member-Templates, deren
-    /// Instanziierung den Rumpf später aus der Klasseninstanz kopiert).
+    /// `may_defer`: the body may be deferred (not for member templates, whose
+    /// instantiation later copies the body from the class instance).
     FuncDecl func(const FuncDecl& f, bool may_defer = false) const {
         FuncDecl r;
         r.name = f.name;
         auto saved = fn_packs;
         r.params = params(f.params);
         r.ret = type(f.ret);
-        // Aufschieben nur, wenn die Ersetzung nicht von Parameter-Packs dieser Funktion abhängt.
+        // Defer only if the substitution does not depend on parameter packs of this function.
         if (may_defer && defer && f.body && fn_packs == saved && renames.empty()) {
             r.body = std::make_unique<Block>();
             r.body->span = f.body->span;
@@ -501,13 +501,13 @@ CompileError with_context(const CompileError& e, const std::string& ctx) {
 
 }  // namespace
 
-// ----- Template-Argumente ----------------------------------------------------------
+// ----- Template arguments ----------------------------------------------------------
 
 int64_t Sema::const_value(const Expr& e) {
     switch (e.kind) {
         case EK::Scoped: {
-            // `K<N - 1>::wert` – statische Konstante, auch einer Template-Instanz
-            if (const_depth_ > 400) fail("Template-Instanziierung ist zu tief verschachtelt (Endlosrekursion?)", e.span);
+            // `K<N - 1>::wert` – static constant, also of a template instance
+            if (const_depth_ > 400) fail("template instantiation is nested too deeply (endless recursion?)", e.span);
             ++const_depth_;
             struct Dec {
                 int& d;
@@ -517,17 +517,17 @@ int64_t Sema::const_value(const Expr& e) {
             ClassId owner;
             StaticInfo st;
             if (!find_static(cid, e.s2, owner, st)) {
-                fail("`" + classes_[cid].name + "::" + e.s2 + "` ist kein statisches Feld", e.span);
+                fail("`" + classes_[cid].name + "::" + e.s2 + "` is not a static field", e.span);
             }
             auto key = std::make_pair(owner, e.s2);
             if (auto c = static_values_.find(key); c != static_values_.end()) return c->second;
             const ast::Init* in = st.init;
             if (!st.konst || !st.ty.is_integer() || !in || in->kind == ast::Init::None) {
-                fail("`" + classes_[cid].name + "::" + e.s2 + "` ist keine Konstante zur Übersetzungszeit", e.span);
+                fail("`" + classes_[cid].name + "::" + e.s2 + "` is not a compile-time constant", e.span);
             }
             const Expr& x = in->kind == ast::Init::Assign ? *in->expr : *in->list.at(0);
             int64_t v = const_value(x);
-            static_values_.emplace(std::move(key), v);  // erst nach Erfolg: Fehler werden nicht gemerkt
+            static_values_.emplace(std::move(key), v);  // only after success: errors are not cached
             return v;
         }
         case EK::Name: {
@@ -569,7 +569,7 @@ int64_t Sema::const_value(const Expr& e) {
                 case BinOp::Mul: return l * r;
                 case BinOp::Div:
                 case BinOp::Rem:
-                    if (r == 0) fail("Division durch null im Template-Argument", e.span);
+                    if (r == 0) fail("division by zero in template argument", e.span);
                     return e.bop == BinOp::Div ? l / r : l % r;
                 case BinOp::Shl: return l << (r & 63);
                 case BinOp::Shr: return l >> (r & 63);
@@ -590,25 +590,25 @@ int64_t Sema::const_value(const Expr& e) {
         case EK::Cond: return const_value(*e.a) ? const_value(*e.b) : const_value(*e.c);
         default: break;
     }
-    fail("hier ist ein konstanter ganzzahliger Ausdruck nötig (Template-Argument)", e.span);
+    fail("a constant integer expression is required here (template argument)", e.span);
 }
 
 std::vector<TemplateValue> Sema::template_values(const std::vector<TemplateParam>& params,
                                                  const std::vector<TemplateArg>& args, Span span,
                                                  const std::string& what) {
     bool variadic = !params.empty() && params.back().is_pack;
-    if (args.size() > params.size() && !variadic) fail("zu viele Template-Argumente für `" + what + "`", span);
+    if (args.size() > params.size() && !variadic) fail("too many template arguments for `" + what + "`", span);
     Subst s;
     std::vector<TemplateValue> vals;
     for (size_t i = 0; i < params.size(); ++i) {
         const TemplateParam& p = params[i];
-        if (p.is_pack) {  // alle übrigen Argumente gehören zum Pack
+        if (p.is_pack) {  // all remaining arguments belong to the pack
             TemplateValue pack;
             pack.is_type = p.is_type;
             pack.is_pack = true;
             for (size_t j = i; j < args.size(); ++j) {
                 if (args[j].is_type != p.is_type) {
-                    fail("Template-Argument " + std::to_string(j + 1) + " von `" + what + "` passt nicht zum Pack `" +
+                    fail("template argument " + std::to_string(j + 1) + " of `" + what + "` does not match the pack `" +
                              p.name + "`",
                          span);
                 }
@@ -626,20 +626,20 @@ std::vector<TemplateValue> Sema::template_values(const std::vector<TemplateParam
         if (i < args.size()) {
             a = args[i];
         } else if (p.def) {
-            a = s.targs({*p.def})[0];  // Standardwert darf frühere Parameter benutzen
+            a = s.targs({*p.def})[0];  // a default value may use earlier parameters
         } else {
-            fail("zu wenige Template-Argumente für `" + what + "`", span);
+            fail("too few template arguments for `" + what + "`", span);
         }
         TemplateValue v;
         if (p.is_type) {
-            if (!a.is_type) fail("Template-Argument " + std::to_string(i + 1) + " von `" + what + "` muss ein Typ sein", span);
+            if (!a.is_type) fail("template argument " + std::to_string(i + 1) + " of `" + what + "` must be a type", span);
             v.type = resolve_type(a.type, span);
             if (v.type.is_void() || v.type.is(TypeKind::Ref) || v.type.is(TypeKind::Ostream)) {
-                fail("`" + type_name(v.type) + "` ist als Template-Argument nicht erlaubt", span);
+                fail("`" + type_name(v.type) + "` is not allowed as a template argument", span);
             }
         } else {
             if (a.is_type) {
-                fail("Template-Argument " + std::to_string(i + 1) + " von `" + what + "` muss ein konstanter Wert sein",
+                fail("template argument " + std::to_string(i + 1) + " of `" + what + "` must be a constant value",
                      span);
             }
             v.is_type = false;
@@ -677,11 +677,11 @@ std::string Sema::template_display(const std::string& name, const std::vector<Te
     return d + ">";
 }
 
-// ----- Klassentemplates --------------------------------------------------------
+// ----- Class templates ---------------------------------------------------------
 
 ClassId Sema::instantiate_class(const std::string& name, const std::vector<TemplateArg>& args, Span span) {
     auto it = class_templates_.find(name);
-    if (it == class_templates_.end()) fail("`" + name + "` ist kein Klassentemplate", span);
+    if (it == class_templates_.end()) fail("`" + name + "` is not a class template", span);
     ClassTemplate& ct = it->second;
     std::vector<TemplateValue> vals = template_values(*ct.params, args, span, name);
     std::string key = template_key(vals);
@@ -701,8 +701,8 @@ ClassId Sema::instantiate_class(const std::string& name, const std::vector<Templ
     class_ids_[c_name] = id;
     ct.instances[key] = id;
 
-    // Welche Definition gilt? Explizite Spezialisierung, sonst die speziellste
-    // passende partielle Spezialisierung, sonst das primäre Template.
+    // Which definition applies? An explicit specialization, otherwise the most specialized
+    // matching partial specialization, otherwise the primary template.
     Subst s;
     const ClassDecl* chosen = ct.decl;
     if (auto e = ct.explicit_specs.find(key); e != ct.explicit_specs.end()) {
@@ -726,13 +726,13 @@ ClassId Sema::instantiate_class(const std::string& name, const std::vector<Templ
                 bool beats_all = true;
                 for (const auto& o : matches) {
                     if (o.first == m.first) continue;
-                    const PartialSpec a = ct.partials[m.first], c = ct.partials[o.first];
-                    if (!more_specialized(a, c) || more_specialized(c, a)) beats_all = false;
+                    const PartialSpec pa = ct.partials[m.first], pb = ct.partials[o.first];
+                    if (!more_specialized(pa, pb) || more_specialized(pb, pa)) beats_all = false;
                 }
                 if (beats_all) best.push_back(m.first);
             }
             if (best.size() != 1) {
-                fail("mehrere partielle Spezialisierungen passen gleich gut zu `" + classes_[id].name + "`", span);
+                fail("several partial specializations match `" + classes_[id].name + "` equally well", span);
             }
             for (const auto& m : matches)
                 if (m.first == best[0]) s.b = m.second;
@@ -743,14 +743,14 @@ ClassId Sema::instantiate_class(const std::string& name, const std::vector<Templ
         }
     }
     if (chosen->forward) {
-        fail("`" + classes_[id].name + "` ist nur deklariert, aber nicht definiert", span);
+        fail("`" + classes_[id].name + "` is only declared but not defined", span);
     }
     classes_[id].span = chosen->span;
     s.inj_from = name;
     s.inj_to = c_name;
     auto item = std::make_unique<Item>();
     item->kind = IK::Class;
-    // Methodenrümpfe erst kopieren, wenn check_function sie braucht (siehe fill_body).
+    // Copy method bodies only when check_function needs them (see fill_body).
     auto snapshot = std::make_shared<const Subst>(s);
     s.defer = [this, snapshot](Block* dst, const Block* src) {
         pending_bodies_[dst] = [snapshot, dst, src] { *dst = snapshot->block(*src); };
@@ -758,13 +758,13 @@ ClassId Sema::instantiate_class(const std::string& name, const std::vector<Templ
     try {
         item->cls = s.cls(*chosen);
     } catch (const CompileError& e) {
-        throw with_context(e, "bei der Instanziierung von `" + classes_[id].name + "`");
+        throw with_context(e, "in the instantiation of `" + classes_[id].name + "`");
     }
     item->cls.name = c_name;
     const ClassDecl& decl = item->cls;
     owned_.push_back(std::move(item));
 
-    std::string ctx = "bei der Instanziierung von `" + classes_[id].name + "`";
+    std::string ctx = "in the instantiation of `" + classes_[id].name + "`";
     try {
         declare_class(decl);
         if (classes_[id].from_primary) {
@@ -776,12 +776,12 @@ ClassId Sema::instantiate_class(const std::string& name, const std::vector<Templ
     } catch (const CompileError& e) {
         throw with_context(e, ctx);
     }
-    // Die Instanz und ihre verschachtelten Klassen (die nach ihr registriert wurden).
+    // The instance and its nested classes (which were registered after it).
     std::vector<ClassId> family;
     for (ClassId k = id; k < classes_.size(); ++k)
         if (is_nested_in(k, id) && classes_[k].defined) family.push_back(k);
-    // Methoden nur übersetzen, wenn sie benutzt werden; Destruktor, Kopie,
-    // Zuweisung und virtuelle Methoden braucht der erzeugte Code immer.
+    // Translate methods only if they are used; the generated code always needs the
+    // destructor, copy, assignment and virtual methods.
     for (ClassId k : family) {
         const Class& cls = classes_[k];
         std::vector<FnId> all = cls.methods;
@@ -808,7 +808,7 @@ void Sema::fill_body(const ast::Block* b) {
     auto it = pending_bodies_.find(b);
     if (it == pending_bodies_.end()) return;
     auto fill = std::move(it->second);
-    pending_bodies_.erase(it);  // vor dem Kopieren: ein Fehler darin soll nicht wiederholt werden
+    pending_bodies_.erase(it);  // before copying: an error in it should not be repeated
     fill();
 }
 
@@ -816,7 +816,7 @@ void Sema::apply_template_member(const Item& item, ClassId inst) {
     const Class& c = classes_[inst];
     const ClassTemplate& ct = class_templates_.at(*c.tmpl);
     if (item.tparams.size() != ct.params->size()) {
-        fail("Template-Parameterliste passt nicht zu `" + *c.tmpl + "`", item.span);
+        fail("template parameter list does not match `" + *c.tmpl + "`", item.span);
     }
     Subst s;
     for (size_t i = 0; i < item.tparams.size(); ++i) s.b[item.tparams[i].name] = c.targs[i];
@@ -829,7 +829,7 @@ void Sema::apply_template_member(const Item& item, ClassId inst) {
     declare_item(ref);
 }
 
-// ----- Funktionstemplates ------------------------------------------------------
+// ----- Function templates ------------------------------------------------------
 
 FnId Sema::instantiate_function(const std::string& name, size_t index, const std::vector<TemplateValue>& vals,
                                 Span span) {
@@ -843,12 +843,12 @@ FnId Sema::instantiate_function(const std::string& name, size_t index, const std
     const FuncDecl* fdp;
     std::string ctx;
     if (auto e = ft.explicit_specs.find(key); e != ft.explicit_specs.end()) {
-        fdp = e->second;  // explizite Spezialisierung: eigener Rumpf, nichts zu ersetzen
-        ctx = "in der Spezialisierung `" + template_display(name, vals) + "`";
+        fdp = e->second;  // explicit specialization: own body, nothing to substitute
+        ctx = "in the specialization `" + template_display(name, vals) + "`";
     } else {
         Subst s;
         for (size_t i = 0; i < vals.size(); ++i) s.b[tparams[i].name] = vals[i];
-        ctx = "bei der Instanziierung von `" + template_display(name, vals) + "`";
+        ctx = "in the instantiation of `" + template_display(name, vals) + "`";
         auto item = std::make_unique<Item>();
         item->kind = IK::Function;
         try {
@@ -871,7 +871,7 @@ FnId Sema::instantiate_function(const std::string& name, size_t index, const std
     } catch (const CompileError& e) {
         throw with_context(e, ctx);
     }
-    if (!fd.body) fail("Funktionstemplates müssen bei der Deklaration definiert werden", fd.span);
+    if (!fd.body) fail("function templates must be defined at their declaration", fd.span);
     f.body = Body{nullptr, fd.body.get()};
     f.from_template = true;
     f.from_variadic = !tparams.empty() && tparams.back().is_pack;
@@ -892,7 +892,7 @@ bool Sema::deduce(const AType& pattern, const Type& arg, const std::set<std::str
             Type a = arg;
             if (top && a.is(TypeKind::Array)) a = Type::ptr(a.elem(), false);
             if (a.is(TypeKind::NullPtr) || a.is_void() || a.is(TypeKind::Ostream)) return false;
-            if (fixed.count(pattern.name)) return true;  // explizit angegeben: keine Deduktion
+            if (fixed.count(pattern.name)) return true;  // given explicitly: no deduction
             auto it = b.find(pattern.name);
             if (it != b.end()) return it->second.is_type && it->second.type == a;
             b[pattern.name] = TemplateValue{true, a, 0, false, {}};
@@ -913,7 +913,7 @@ bool Sema::deduce(const AType& pattern, const Type& arg, const std::set<std::str
                 const TemplateArg& ta = pattern.targs[i];
                 if (ta.pack_expand && ta.is_type && ta.type.kind == AType::TParam) {
                     if (fixed.count(ta.type.name)) return true;
-                    TemplateValue pack;  // `Tupel<Ts...>`: alle übrigen Argumente
+                    TemplateValue pack;  // `Tupel<Ts...>`: all remaining arguments
                     pack.is_pack = true;
                     pack.elems.assign(cargs.begin() + static_cast<long>(i), cargs.end());
                     b[ta.type.name] = pack;
@@ -945,7 +945,7 @@ std::optional<std::vector<TemplateValue>> Sema::deduce_args(const std::vector<Pa
         if (targs.size() > params.size() && !variadic) return std::nullopt;
         for (size_t i = 0; i < targs.size() && ok; ++i) {
             if (params[std::min(i, params.size() - 1)].is_pack && i >= params.size() - 1) {
-                // restliche explizite Argumente gehören zum Pack
+                // remaining explicit arguments belong to the pack
                 const TemplateParam& pp = params.back();
                 TemplateValue pack;
                 pack.is_pack = true;
@@ -974,7 +974,7 @@ std::optional<std::vector<TemplateValue>> Sema::deduce_args(const std::vector<Pa
     if (args.size() > fparams.size() && !fn_pack) return std::nullopt;
     for (size_t i = 0; i < args.size() && i < fixed_n && ok; ++i) ok = deduce(fparams[i].ty, args[i]->ty, fixed, b, true);
     if (ok && fn_pack) {
-        // `Ts... args`: jedes weitere Argument liefert ein Element des Packs
+        // `Ts... args`: every further argument yields one element of the pack
         std::set<std::string> used;
         Subst::names_in(fparams.back().ty, used);
         std::string pn;
@@ -1006,7 +1006,7 @@ std::optional<std::vector<TemplateValue>> Sema::deduce_args(const std::vector<Pa
         if (f != b.end()) {
             vals.push_back(f->second);
         } else if (p.is_pack) {
-            TemplateValue empty;  // nicht abgeleitetes Pack ist leer
+            TemplateValue empty;  // a pack that was not deduced is empty
             empty.is_pack = true;
             empty.is_type = p.is_type;
             vals.push_back(empty);
@@ -1042,12 +1042,12 @@ std::vector<FnId> Sema::template_candidates(const std::string& name, bool has_ta
     return out;
 }
 
-// ----- Member-Templates -----------------------------------------------------------
+// ----- Member templates -----------------------------------------------------------
 
 void Sema::attach_member_template_def(ClassId c, const Item& item, const std::vector<TemplateParam>& params) {
-    if (!classes_[c].defined) fail("Klasse `" + classes_[c].name + "` ist noch nicht definiert", item.span);
+    if (!classes_[c].defined) fail("class `" + classes_[c].name + "` is not defined yet", item.span);
     bool is_ctor = item.oo == OOK::Ctor;
-    if (item.oo == OOK::Dtor) fail("Destruktoren können keine Templates sein", item.span);
+    if (item.oo == OOK::Dtor) fail("destructors cannot be templates", item.span);
     std::string name = is_ctor ? short_name(c) : item.func.name.display();
     const auto& dparams = is_ctor ? item.ctor.params : item.func.params;
     std::vector<size_t> found;
@@ -1060,25 +1060,25 @@ void Sema::attach_member_template_def(ClassId c, const Item& item, const std::ve
         found.push_back(k);
     }
     if (found.empty()) {
-        fail("keine passende Deklaration des Member-Templates `" + classes_[c].name + "::" + name + "` in der Klasse",
+        fail("no matching declaration of the member template `" + classes_[c].name + "::" + name + "` in the class",
              item.span);
     }
-    if (found.size() > 1) fail("Definition passt zu mehreren Member-Templates `" + name + "`", item.span);
+    if (found.size() > 1) fail("definition matches several member templates `" + name + "`", item.span);
     MemberTemplate& mt = classes_[c].member_templates[found[0]];
     bool has_body = mt.def_func || mt.def_ctor || (mt.func && mt.func->body) || (mt.ctor && mt.ctor->body);
-    if (has_body) fail("`" + classes_[c].name + "::" + name + "` ist schon definiert", item.span);
+    if (has_body) fail("`" + classes_[c].name + "::" + name + "` is already defined", item.span);
     if (is_ctor) mt.def_ctor = &item.ctor;
     else mt.def_func = &item.func;
     mt.def_params = &params;
 }
 
 FnId Sema::instantiate_member_template(ClassId c, size_t k, const std::vector<TemplateValue>& vals, Span span) {
-    const MemberTemplate mt = classes_[c].member_templates[k];  // Kopie: `classes_` kann wachsen
+    const MemberTemplate mt = classes_[c].member_templates[k];  // copy: `classes_` may grow
     std::string key = template_key(vals);
     if (auto f = mt.instances.find(key); f != mt.instances.end()) return f->second;
     const std::vector<TemplateParam>& params = mt.def_params ? *mt.def_params : *mt.params;
     std::string ctx =
-        "bei der Instanziierung von `" + classes_[c].name + "::" + template_display(mt.name, vals) + "`";
+        "in the instantiation of `" + classes_[c].name + "::" + template_display(mt.name, vals) + "`";
     Subst s;
     for (size_t i = 0; i < vals.size(); ++i) s.b[params[i].name] = vals[i];
     auto item = std::make_unique<Item>();
@@ -1091,14 +1091,14 @@ FnId Sema::instantiate_member_template(ClassId c, size_t k, const std::vector<Te
     try {
         if (mt.is_ctor) {
             const CtorDecl& src = mt.def_ctor ? *mt.def_ctor : *mt.ctor;
-            if (!src.body) fail("Konstruktor-Template `" + mt.name + "` ist deklariert, aber nicht definiert", span);
+            if (!src.body) fail("constructor template `" + mt.name + "` is declared but not defined", span);
             item->ctor = s.ctor(src);
             f.kind = FnKind::Ctor;
             f.params = resolve_params(item->ctor.params);
             f.body = Body{&item->ctor.inits, item->ctor.body.get()};
         } else {
             const FuncDecl& src = mt.def_func ? *mt.def_func : *mt.func;
-            if (!src.body) fail("Member-Template `" + mt.name + "` ist deklariert, aber nicht definiert", span);
+            if (!src.body) fail("member template `" + mt.name + "` is declared but not defined", span);
             item->func = s.func(src);
             f.kind = FnKind::Method;
             f.params = resolve_params(item->func.params);
@@ -1147,7 +1147,7 @@ std::optional<std::vector<FnId>> Sema::method_candidates(ClassId cls, const std:
                 out.push_back(instantiate_member_template(c, k, *vals, span));
             }
         }
-        if (found) return out;  // Namensverdeckung: Basisklassen nicht mehr ansehen
+        if (found) return out;  // name hiding: do not look at base classes anymore
         if (!classes_[c].base) return std::nullopt;
         c = *classes_[c].base;
     }
@@ -1167,11 +1167,11 @@ std::vector<FnId> Sema::ctor_template_candidates(ClassId c, const std::vector<TE
     return out;
 }
 
-// ----- Spezialisierungen ---------------------------------------------------------
+// ----- Specializations ---------------------------------------------------------
 
 namespace {
 
-/// Textuelle Darstellung eines Typmusters (für die partielle Ordnung).
+/// Textual representation of a type pattern (for partial ordering).
 std::string atype_key(const AType& t) {
     std::string k = std::to_string(static_cast<int>(t.kind)) + ":" + t.name + ":" +
                     std::to_string(static_cast<int>(t.prim)) + (t.konst ? "c" : "");
@@ -1198,7 +1198,7 @@ bool mentions_name(const TemplateArg& a, const std::string& n) {
     return a.value->kind == EK::Name && a.value->s1 == n;
 }
 
-/// Passt das Muster `pat` (Parameter `names`) auf das Muster `arg` (Parameter `anames`)?
+/// Does the pattern `pat` (parameters `names`) match the pattern `arg` (parameters `anames`)?
 struct PatternMatcher {
     const std::set<std::string>& names;
     const std::set<std::string>& anames;
@@ -1233,7 +1233,7 @@ struct PatternMatcher {
         }
     }
 
-    /// Passt die Musterliste `pats` auf `args`? Ein Pack `Rest...` in `pats` nimmt den Rest.
+    /// Does the pattern list `pats` match `args`? A pack `Rest...` in `pats` takes the rest.
     bool list(const std::vector<TemplateArg>& pats, const std::vector<TemplateArg>& args) {
         size_t ai = 0;
         for (size_t pi = 0; pi < pats.size(); ++pi) {
@@ -1246,11 +1246,11 @@ struct PatternMatcher {
                     a.pack_expand = false;
                     auto saved = b;
                     if (!targ(single, a)) return false;
-                    b = saved;  // Packelemente werden einzeln gebunden
+                    b = saved;  // pack elements are bound individually
                 }
                 return true;
             }
-            if (ai >= args.size() || args[ai].pack_expand) return false;  // dort ist `args` allgemeiner
+            if (ai >= args.size() || args[ai].pack_expand) return false;  // there `args` is more general
             if (!targ(pats[pi], args[ai++])) return false;
         }
         return ai == args.size();
@@ -1273,7 +1273,7 @@ struct PatternMatcher {
 }  // namespace
 
 bool Sema::more_specialized(const PartialSpec& a, const PartialSpec& b) {
-    // `a` ist mindestens so speziell wie `b`, wenn `b`s Muster auf `a`s Muster passen.
+    // `a` is at least as specialized as `b` if `b`'s patterns match `a`'s patterns.
     std::set<std::string> an, bn;
     for (const auto& p : *a.params) an.insert(p.name);
     for (const auto& p : *b.params) bn.insert(p.name);
@@ -1339,7 +1339,7 @@ bool Sema::match_spec_list(const std::vector<TemplateArg>& pats, const std::vect
             if (vi >= vals.size() || !match_spec_arg(pat, vals[vi++], names, b, span)) return false;
             continue;
         }
-        // `Rest...` (bzw. ein Muster mit genau einem Pack) nimmt alle übrigen Argumente
+        // `Rest...` (or a pattern with exactly one pack) takes all remaining arguments
         if (pi + 1 != pats.size()) return false;
         std::set<std::string> used;
         Subst::names_in(pat, used);
@@ -1375,7 +1375,7 @@ void Sema::declare_template_item(const Item& item) {
                 auto ex = class_templates_.find(n);
                 if (ex != class_templates_.end() && ex->second.decl->forward) {
                     if (ex->second.params->size() != item.tparams.size()) {
-                        fail("Template-Parameter von `" + n + "` passen nicht zur Vorwärtsdeklaration", item.span);
+                        fail("template parameters of `" + n + "` do not match the forward declaration", item.span);
                     }
                     if (!item.cls.forward) {
                         ex->second.decl = &item.cls;
@@ -1383,31 +1383,31 @@ void Sema::declare_template_item(const Item& item) {
                     }
                     return;
                 }
-                if (ex != class_templates_.end() || class_ids_.count(n)) fail("`" + n + "` ist mehrfach definiert", item.span);
+                if (ex != class_templates_.end() || class_ids_.count(n)) fail("`" + n + "` is defined more than once", item.span);
                 class_templates_[n] = ClassTemplate{&item.cls, &item.tparams, {}, {}, {}, {}, {}};
                 return;
             }
             auto it = class_templates_.find(n);
-            if (it == class_templates_.end()) fail("Spezialisierung von `" + n + "` ohne primäres Template", item.span);
+            if (it == class_templates_.end()) fail("specialization of `" + n + "` without a primary template", item.span);
             ClassTemplate& ct = it->second;
             if (item.tparams.empty()) {
                 std::vector<TemplateValue> vals = template_values(*ct.params, item.cls.spec_args, item.span, n);
                 std::string key = template_key(vals);
                 std::string disp = template_display(n, vals);
-                if (ct.instances.count(key)) fail("Spezialisierung von `" + disp + "` nach ihrer ersten Verwendung", item.span);
-                if (ct.explicit_specs.count(key)) fail("`" + disp + "` ist mehrfach spezialisiert", item.span);
+                if (ct.instances.count(key)) fail("specialization of `" + disp + "` after its first use", item.span);
+                if (ct.explicit_specs.count(key)) fail("`" + disp + "` is specialized more than once", item.span);
                 ct.explicit_specs[key] = &item.cls;
                 return;
             }
             bool variadic_primary = !ct.params->empty() && ct.params->back().is_pack;
             if (!variadic_primary && item.cls.spec_args.size() != ct.params->size()) {
-                fail("partielle Spezialisierung braucht " + std::to_string(ct.params->size()) + " Template-Argument(e)",
+                fail("partial specialization needs " + std::to_string(ct.params->size()) + " template argument(s)",
                      item.span);
             }
             for (const auto& p : item.tparams) {
                 bool used = std::any_of(item.cls.spec_args.begin(), item.cls.spec_args.end(),
                                         [&](const TemplateArg& a) { return mentions_name(a, p.name); });
-                if (!used) fail("Template-Parameter `" + p.name + "` kommt in der partiellen Spezialisierung nicht vor", p.span);
+                if (!used) fail("template parameter `" + p.name + "` does not occur in the partial specialization", p.span);
             }
             ct.partials.push_back(PartialSpec{&item.cls, &item.tparams});
             return;
@@ -1415,7 +1415,7 @@ void Sema::declare_template_item(const Item& item) {
         case IK::Function:
             if (item.tparams.empty()) return declare_function_spec(item);
             if (item.func.has_spec_args) {
-                fail("partielle Spezialisierungen von Funktionstemplates gibt es in C++ nicht (stattdessen überladen)",
+                fail("partial specializations of function templates do not exist in C++ (overload instead)",
                      item.span);
             }
             fn_templates_[item.func.name.display()].push_back(FuncTemplate{&item.func, &item.tparams, {}, {}});
@@ -1424,13 +1424,13 @@ void Sema::declare_template_item(const Item& item) {
         case IK::StaticFieldDef: {
             auto it = class_templates_.find(item.class_name);
             if (it == class_templates_.end() && item.kind == IK::OutOfLine && class_ids_.count(item.class_name)) {
-                // `template <class U> void K::f(U x) {...}`: Member-Template einer normalen Klasse
+                // `template <class U> void K::f(U x) {...}`: member template of an ordinary class
                 return attach_member_template_def(class_ids_.at(item.class_name), item, item.tparams);
             }
-            if (it == class_templates_.end()) fail("`" + item.class_name + "` ist kein Klassentemplate", item.span);
+            if (it == class_templates_.end()) fail("`" + item.class_name + "` is not a class template", item.span);
             ClassTemplate& ct = it->second;
             if (item.tparams.empty()) {
-                // `template <> void K<int>::f() {...}`: nur dieses eine Mitglied von K<int> spezialisieren
+                // `template <> void K<int>::f() {...}`: specialize only this one member of K<int>
                 std::vector<TemplateValue> vals = template_values(*ct.params, item.class_targs, item.span, item.class_name);
                 std::string key = template_key(vals);
                 ct.member_specs.emplace_back(key, &item);
@@ -1444,8 +1444,8 @@ void Sema::declare_template_item(const Item& item) {
                                     : (a.value->kind == EK::Name && a.value->s1 == item.tparams[i].name);
             }
             if (!primary) {
-                fail("Definitionen ausserhalb einer partiellen Spezialisierung werden nicht unterstützt – bitte im "
-                     "Klassenrumpf definieren",
+                fail("definitions outside of a partial specialization are not supported – please define "
+                     "them inside the class body",
                      item.span);
             }
             ct.members.push_back(&item);
@@ -1455,7 +1455,7 @@ void Sema::declare_template_item(const Item& item) {
             for (ClassId id : existing) apply_template_member(item, id);
             return;
         }
-        case IK::Globals: fail("Variablentemplates werden nicht unterstützt", item.span);
+        case IK::Globals: fail("variable templates are not supported", item.span);
     }
 }
 
@@ -1476,8 +1476,8 @@ void Sema::declare_function_spec(const Item& item) {
     const FuncDecl& sf = item.func;
     const std::string name = sf.name.display();
     auto it = fn_templates_.find(name);
-    if (it == fn_templates_.end()) fail("`" + name + "` ist kein Funktionstemplate – `template <>` passt nicht", item.span);
-    if (!sf.body) fail("explizite Spezialisierungen brauchen hier einen Rumpf", item.span);
+    if (it == fn_templates_.end()) fail("`" + name + "` is not a function template – `template <>` does not fit", item.span);
+    if (!sf.body) fail("explicit specializations need a body here", item.span);
     std::vector<Param> sp = resolve_params(sf.params);
     Type sret = resolve_type(sf.ret, sf.span);
     std::vector<std::pair<size_t, std::vector<TemplateValue>>> found;
@@ -1506,17 +1506,17 @@ void Sema::declare_function_spec(const Item& item) {
         }
         if (ok) found.emplace_back(k, vals);
     }
-    if (found.empty()) fail("keine passende Deklaration eines Funktionstemplates für diese Spezialisierung", item.span);
-    if (found.size() > 1) fail("diese Spezialisierung passt zu mehreren Funktionstemplates", item.span);
+    if (found.empty()) fail("no matching function template declaration for this specialization", item.span);
+    if (found.size() > 1) fail("this specialization matches several function templates", item.span);
     FuncTemplate& ft = it->second[found[0].first];
     std::string key = template_key(found[0].second);
     std::string disp = template_display(name, found[0].second);
-    if (ft.instances.count(key)) fail("Spezialisierung von `" + disp + "` nach ihrer ersten Verwendung", item.span);
-    if (ft.explicit_specs.count(key)) fail("`" + disp + "` ist mehrfach spezialisiert", item.span);
+    if (ft.instances.count(key)) fail("specialization of `" + disp + "` after its first use", item.span);
+    if (ft.explicit_specs.count(key)) fail("`" + disp + "` is specialized more than once", item.span);
     ft.explicit_specs[key] = &sf;
 }
 
-// ----- Namen und Abschlussprüfungen ------------------------------------------------
+// ----- Names and final checks ------------------------------------------------------
 
 void Sema::name_class(ClassId id) {
     const std::string cname = classes_[id].c_name;
@@ -1554,7 +1554,7 @@ void Sema::check_class_complete(ClassId id) const {
     for (const auto& slot : c.vtable) {
         if (slot.imp && !funcs_[*slot.imp].is_defined()) {
             const Func& f = funcs_[*slot.imp];
-            fail("virtuelle Methode `" + f.name + "` ist deklariert, aber nicht definiert", f.span);
+            fail("virtual method `" + f.name + "` is declared but not defined", f.span);
         }
     }
 }

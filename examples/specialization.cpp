@@ -1,9 +1,9 @@
-// Template-Spezialisierungen: explizit, partiell, Funktionen und Methoden,
-// dazu Template-Metaprogrammierung mit Konstanten zur Übersetzungszeit.
+// Template specializations: explicit, partial, functions and methods,
+// plus template metaprogramming with compile-time constants.
 #include <iostream>
 using namespace std;
 
-// --- Rekursion zur Übersetzungszeit: Fakultät und Fibonacci
+// --- Compile-time recursion: factorial and Fibonacci
 template <int N>
 struct Fak {
     static const long wert = N * Fak<N - 1>::wert;
@@ -21,9 +21,9 @@ struct Fib {
 template <> struct Fib<0> { static const int wert = 0; };
 template <> struct Fib<1> { static const int wert = 1; };
 
-const int GROESSE = Fak<4>::wert;   // 24, als Konstante nutzbar
+const int GROESSE = Fak<4>::wert;   // 24, usable as a constant
 
-// --- Typeigenschaften mit partieller Spezialisierung
+// --- Type traits with partial specialization
 template <typename T>
 struct IstZeiger {
     static const bool wert = false;
@@ -44,7 +44,7 @@ struct Gleich<T, T> {
     static const bool wert = true;
 };
 
-// --- Partielle Ordnung: die speziellste Spezialisierung gewinnt
+// --- Partial ordering: the most specialized specialization wins
 template <typename A, typename B>
 struct Art {
     static const char* name() { return "allgemein"; }
@@ -60,7 +60,7 @@ struct Art<T*, int> {
     static const char* name() { return "<T*, int>"; }
 };
 
-// --- Explizite Spezialisierung einer ganzen Klasse
+// --- Explicit specialization of a whole class
 template <typename T>
 class Behaelter {
 public:
@@ -81,9 +81,9 @@ private:
     unsigned char bit_;
 };
 
-void Behaelter<bool>::zeige() const { cout << (bit_ ? "wahr" : "falsch") << endl; }   // ohne template<>
+void Behaelter<bool>::zeige() const { cout << (bit_ ? "wahr" : "falsch") << endl; }   // without template<>
 
-// --- Spezialisierung nur einer Methode
+// --- Specialization of a single method
 template <typename T>
 class Kiste {
 public:
@@ -96,7 +96,7 @@ private:
 template <>
 void Kiste<double>::beschreibe() const { cout << "Kiste mit Kommazahl " << w_ << endl; }
 
-// --- Funktionstemplates
+// --- Function templates
 template <typename T>
 const char* typname() { return "unbekannt"; }
 template <> const char* typname<int>() { return "int"; }
@@ -108,7 +108,7 @@ void drucke(const T& x) { cout << "allgemein: " << x << endl; }
 template <>
 void drucke(const bool& b) { cout << "bool: " << (b ? "ja" : "nein") << endl; }
 
-// --- Wertparameter mit Spezialisierung
+// --- Value parameters with specialization
 template <typename T, int N>
 struct Vektor {
     T d[N];

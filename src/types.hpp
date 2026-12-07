@@ -1,4 +1,4 @@
-// Typen nach der Namensauflösung, mit den Konvertierungsregeln von C++.
+// Types after name resolution, with the conversion rules of C++.
 #pragma once
 
 #include <cstddef>
@@ -10,10 +10,10 @@
 
 namespace cpp2c {
 
-/// Index in die Klassentabelle der Semantikanalyse.
+/// Index into the class table of the semantic analysis.
 using ClassId = std::size_t;
 
-/// Eingebaute arithmetische Typen (Datenmodell LP64 wie unter Linux x86-64).
+/// Built-in arithmetic types (LP64 data model as on Linux x86-64).
 enum class Prim : uint8_t {
     Bool, Char, SChar, UChar, Short, UShort, Int, UInt, Long, ULong, LLong, ULLong, Float, Double,
 };
@@ -23,11 +23,11 @@ bool is_floating(Prim p);
 inline bool is_integer(Prim p) { return !is_floating(p); }
 bool is_unsigned(Prim p);
 int prim_bits(Prim p);
-/// Ganzzahl-Promotion: alles unterhalb von `int` wird `int`.
+/// Integer promotion: everything below `int` becomes `int`.
 Prim promote(Prim p);
-/// Übliche arithmetische Konvertierungen.
+/// Usual arithmetic conversions.
 Prim common(Prim a, Prim b);
-/// Ist `from → to` eine Promotion (und keine allgemeine Konvertierung)?
+/// Is `from → to` a promotion (and not a general conversion)?
 bool promotes_to(Prim from, Prim to);
 
 enum class TypeKind { Void, Prim, Class, Ptr, Ref, Array, Ostream, NullPtr };
@@ -35,14 +35,14 @@ enum class TypeKind { Void, Prim, Class, Ptr, Ref, Array, Ostream, NullPtr };
 struct Type;
 using TypeP = ref_count_ptr<const Type>;
 
-/// Unveränderlicher Typwert; Zeiger/Referenzen/Arrays teilen ihren Zieltyp.
+/// Immutable type value; pointers/references/arrays share their target type.
 struct Type {
     TypeKind kind = TypeKind::Void;
     Prim prim = Prim::Int;  // Prim
     ClassId cls = 0;        // Class
     TypeP inner;            // Ptr, Ref, Array
-    bool konst = false;     // Ptr/Ref: Ziel ist `const`
-    uint64_t len = 0;       // Array (0 = unbekannt)
+    bool konst = false;     // Ptr/Ref: target is `const`
+    uint64_t len = 0;       // Array (0 = unknown)
 
     static Type void_() { return Type{}; }
     static Type of(Prim p) {
@@ -57,9 +57,9 @@ struct Type {
         t.cls = c;
         return t;
     }
-    /// Knoten für `inner`. Einfache Typen (ohne eigenes `inner`, z. B. `int` oder
-    /// eine Klasse) werden geteilt statt jedes Mal neu angelegt: Zeiger- und
-    /// Referenztypen entstehen in Sema sehr oft (etwa für jedes `this`).
+    /// Node for `inner`. Simple types (without their own `inner`, e.g. `int` or
+    /// a class) are shared instead of being created anew each time: pointer and
+    /// reference types are created very often in Sema (e.g. for every `this`).
     static TypeP node(Type inner);
 
     static Type ptr(Type inner, bool konst) {
@@ -103,7 +103,7 @@ struct Type {
     bool is_class() const { return kind == TypeKind::Class; }
     bool is_prim(Prim p) const { return kind == TypeKind::Prim && prim == p; }
     const Type& elem() const { return *inner; }
-    /// `T&` → `T`, sonst unverändert.
+    /// `T&` → `T`, otherwise unchanged.
     const Type& unref() const { return kind == TypeKind::Ref ? *inner : *this; }
 };
 

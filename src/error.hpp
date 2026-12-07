@@ -1,4 +1,4 @@
-// Fehlertyp und Quelltextpositionen.
+// Error type and source positions.
 #pragma once
 
 #include <optional>
@@ -8,12 +8,12 @@
 
 namespace cpp2c {
 
-/// Position im Quelltext (1-basiert, Spalte in Zeichen). `file` ist der Index
-/// der Datei im `SourceManager` (0 = Hauptdatei).
-// Feld	Bedeutung
-// line	Zeile, ab 1 gezählt (wie im Editor)
-// col	Spalte, ab 1 gezählt, in Zeichen, nicht in Bytes
-// file	Nummer der Datei im SourceManager: 0 ist die Hauptdatei, 1, 2 … sind Dateien aus #include
+/// Position in the source (1-based, column in characters). `file` is the index
+/// of the file in the `SourceManager` (0 = main file).
+// Field	Meaning
+// line	line, counted from 1 (as in the editor)
+// col	column, counted from 1, in characters, not in bytes
+// file	number of the file in the SourceManager: 0 is the main file, 1, 2 … are files from #include
 struct Span {
     int line = 0;
     int col = 0;
@@ -21,7 +21,7 @@ struct Span {
     bool operator==(const Span&) const = default;
 };
 
-/// Fehler aus einer beliebigen Compilerphase.
+/// Error from any compiler phase.
 class CompileError : public std::runtime_error {
 public:
     CompileError(std::string msg, Span span) : std::runtime_error(msg), msg_(std::move(msg)), span_(span) {}
@@ -32,12 +32,12 @@ public:
     const std::string& msg() const { return msg_; }
     Span span() const { return span_; }
 
-    /// Legt fest, aus welcher Datei der Fehler stammt (bei eingebundenen Dateien).
+    /// Sets which file the error comes from (for included files).
     void set_origin(std::string path, std::string text) { origin_ = Origin{std::move(path), std::move(text)}; }
 
-    /// Darstellung mit Quelltextzeile und Markierung. `src`/`file` beschreiben
-    /// die Hauptdatei; stammt der Fehler aus einer eingebundenen Datei, wird
-    /// stattdessen diese gezeigt.
+    /// Rendering with source line and marker. `src`/`file` describe
+    /// the main file; if the error comes from an included file,
+    /// that one is shown instead.
     virtual std::string render(const std::string& src, const std::string& file) const;
 
 private:
@@ -51,8 +51,8 @@ private:
 
 [[noreturn]] inline void fail(std::string msg, Span span) { throw CompileError(std::move(msg), span); }
 
-/// Mehrere Fehler auf einmal. Verhält sich nach aussen wie der erste (`msg()`,
-/// `span()`), `all()` liefert alle in der Reihenfolge des Quelltexts.
+/// Several errors at once. Behaves to the outside like the first one (`msg()`,
+/// `span()`), `all()` returns all of them in source order.
 class CompileErrors : public CompileError {
 public:
     explicit CompileErrors(std::vector<CompileError> list) : CompileError(list.at(0)), list_(std::move(list)) {}
@@ -60,33 +60,33 @@ public:
     const std::vector<CompileError>& all() const { return list_; }
     std::vector<CompileError>& all() { return list_; }
 
-    /// Alle Fehler nacheinander, bei mehreren mit Zusammenfassung am Schluss.
+    /// All errors one after another, with a summary at the end if there are several.
     std::string render(const std::string& src, const std::string& file) const override;
 
 private:
     std::vector<CompileError> list_;
 };
 
-/// Sammelt Fehler einer Phase, statt beim ersten abzubrechen.
+/// Collects the errors of a phase instead of aborting at the first one.
 class Diagnostics {
 public:
-    /// Höchstzahl gemeldeter Fehler; danach bricht die Phase ab.
+    /// Maximum number of reported errors; after that the phase aborts.
     static constexpr size_t kLimit = 50;
 
-    /// Signal „Höchstzahl erreicht“. Bewusst kein `CompileError`, damit es durch
-    /// alle `catch (const CompileError&)` hindurch bis zur Phase gelangt.
+    /// Signal "maximum reached". Deliberately not a `CompileError`, so that it passes
+    /// through all `catch (const CompileError&)` up to the phase.
     struct LimitReached {};
-    /// Signal „weitermachen ist sinnlos“, z. B. bei Endlosrekursion der Instanziierung.
+    /// Signal "continuing is pointless", e.g. on endless recursion during instantiation.
     struct Fatal {};
 
-    /// Merkt sich den Fehler (gleiche Meldung an gleicher Stelle nur einmal).
-    /// Wirft `LimitReached`, wenn die Höchstzahl erreicht ist.
+    /// Records the error (the same message at the same position only once).
+    /// Throws `LimitReached` when the maximum is reached.
     void add(const CompileError& e);
 
     bool empty() const { return list_.empty(); }
     size_t size() const { return list_.size(); }
 
-    /// Wirft `CompileErrors` mit allen gesammelten Fehlern, falls es welche gibt.
+    /// Throws `CompileErrors` with all collected errors, if there are any.
     void raise_if_any() const;
 
 private:

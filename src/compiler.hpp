@@ -1,7 +1,7 @@
-// Öffentliche Schnittstelle: C++-Quelltext → C-Quelltext.
+// Public interface: C++ source → C source.
 //
-//   Quelltext ─► Präprozessor ─► Parser ─► Semantik ─► Codegenerierung ─► C11
-//                Tokens          AST       TIR
+//   Source ─► Preprocessor ─► Parser ─► Semantics ─► Code generation ─► C11
+//             Tokens          AST       TIR
 #pragma once
 
 #include <string>
@@ -13,19 +13,19 @@
 namespace cpp2c {
 
 struct CompileOptions {
-    /// Name der Hauptdatei (für Meldungen, `__FILE__` und `#include "..."`)
-    std::string file_name = "<eingabe>";
+    /// Name of the main file (for messages, `__FILE__` and `#include "..."`)
+    std::string file_name = "<input>";
     std::vector<std::string> include_dirs;                      // -I
-    std::vector<std::pair<std::string, std::string>> defines;  // -D NAME[=WERT]
-    /// Falls gesetzt, landen `#warning`-Meldungen hier.
+    std::vector<std::pair<std::string, std::string>> defines;  // -D NAME[=VALUE]
+    /// If set, `#warning` messages end up here.
     std::vector<std::string>* warnings = nullptr;
 };
 
-/// Übersetzt ein C++-Programm nach C. Wirft `CompileError`; stammt der Fehler
-/// aus einer eingebundenen Datei, kennt der Fehler deren Namen und Text.
+/// Translates a C++ program to C. Throws `CompileError`; if the error comes
+/// from an included file, the error knows its name and text.
 std::string compile(const std::string& src, const CompileOptions& opts = {});
 
-/// Nur den Präprozessor ausführen (`cpp2c -E`).
+/// Run only the preprocessor (`cpp2c -E`).
 std::string preprocess_only(const std::string& src, const CompileOptions& opts = {});
 
 }  // namespace cpp2c

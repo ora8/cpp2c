@@ -1,8 +1,8 @@
-// Ein Header mit klassischem Include-Guard.
+// A header with a classic include guard.
 #ifndef GEOMETRIE_H
 #define GEOMETRIE_H
 
-#include "konstanten.h"
+#include "constants.h"
 
 #define QUADRAT(x) ((x) * (x))
 

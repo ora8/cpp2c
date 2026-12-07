@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(cpp2c
     VERSION 0.1.0
-    DESCRIPTION "Übersetzt eine Teilmenge von C++ nach C"
+    DESCRIPTION "Translates a subset of C++ to C"
     LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -10,12 +10,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
-    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build-Typ" FORCE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
 add_compile_options(-Wall -Wextra -Wpedantic)
 
-# Der Compiler als Bibliothek – genutzt vom Programm und von den Tests
+# The compiler as a library – used by the program and by the tests
 add_library(cpp2c_lib STATIC
     src/error.cpp
     src/lexer.cpp
@@ -40,9 +40,9 @@ add_executable(unit_tests tests/unit_tests.cpp)
 target_link_libraries(unit_tests PRIVATE cpp2c_lib)
 add_test(NAME unit COMMAND unit_tests)
 
-add_executable(fehler_tests tests/fehler_tests.cpp)
-target_link_libraries(fehler_tests PRIVATE cpp2c_lib)
-add_test(NAME fehler COMMAND fehler_tests)
+add_executable(error_tests tests/error_tests.cpp)
+target_link_libraries(error_tests PRIVATE cpp2c_lib)
+add_test(NAME errors COMMAND error_tests)
 
 add_executable(integration_tests tests/integration_tests.cpp)
 target_link_libraries(integration_tests PRIVATE cpp2c_lib)

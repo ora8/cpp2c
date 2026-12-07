@@ -1,23 +1,23 @@
-// Arena-Allokator für die Knoten von AST und TIR.
+// Arena allocator for the nodes of the AST and TIR.
 //
-// Ein Compilerlauf legt hunderttausende kleine Knoten an und gibt sie alle
-// zusammen wieder frei. Statt jeden Knoten einzeln mit new/delete zu verwalten,
-// schiebt die Arena einen Zeiger durch grosse Blöcke weiter und gibt am Ende
-// die Blöcke frei. Die Destruktoren der Knoten (Strings, Vektoren darin) laufen
-// beim Abbau der Arena in umgekehrter Reihenfolge der Erzeugung.
+// A compiler run creates hundreds of thousands of small nodes and frees them all
+// together. Instead of managing every node individually with new/delete,
+// the arena bumps a pointer through large blocks and frees the blocks
+// at the end. The destructors of the nodes (strings, vectors inside them) run
+// when the arena is torn down, in reverse order of creation.
 //
-// Neue Knoten landen in der *aktuellen* Arena (`current_arena()`), die ein
-// `ArenaScope` setzt: parse() für den AST, Sema::run für TIR und die bei der
-// Template-Instanziierung erzeugten AST-Knoten. Ohne Scope gibt es eine
-// Rückfall-Arena, die bis zum Programmende lebt.
+// New nodes go into the *current* arena (`current_arena()`), which is set by an
+// `ArenaScope`: parse() for the AST, Sema::run for the TIR and the AST nodes
+// created during template instantiation. Without a scope there is a
+// fallback arena that lives until the end of the program.
 //
-// Besitz:
-//   arena_unique<T>  wie std::unique_ptr, aber der Deleter tut nichts: Den
-//                    Knoten besitzt die Arena. Verschieben wie gewohnt.
-//   arena_ptr<T>     einfacher, kopierbarer Zeiger ohne Referenzzähler
-//                    (für geteilte TIR-Knoten).
-// Wer einen solchen Zeiger hält, muss die Arena (`std::shared_ptr<Arena>`)
-// am Leben halten – das tun `ast::Program` und `TProgram`.
+// Ownership:
+//   arena_unique<T>  like std::unique_ptr, but the deleter does nothing: the
+//                    arena owns the node. Moves work as usual.
+//   arena_ptr<T>     simple, copyable pointer without reference count
+//                    (for shared TIR nodes).
+// Whoever holds such a pointer must keep the arena (`std::shared_ptr<Arena>`)
+// alive – `ast::Program` and `TProgram` do that.
 #pragma once
 
 #include <cstddef>
@@ -35,7 +35,7 @@ public:
     Arena(const Arena&) = delete;
     Arena& operator=(const Arena&) = delete;
     ~Arena() {
-        // Destruktoren in umgekehrter Reihenfolge, danach die Blöcke freigeben.
+        // Destructors in reverse order, then free the blocks.
         for (Dtor* d = dtors_; d; d = d->prev) d->destroy(d->object);
         for (Block* b = blocks_; b;) {
             Block* prev = b->prev;
@@ -44,29 +44,29 @@ public:
         }
     }
 
-    /// Legt ein T in der Arena an.
+    /// Creates a T in the arena.
     template <class T, class... A>
     T* make(A&&... args) {
         if constexpr (std::is_trivially_destructible_v<T>) {
             return ::new (allocate(sizeof(T), alignof(T))) T(std::forward<A>(args)...);
         } else {
-            // Der Eintrag für die Destruktorliste liegt direkt vor dem Objekt.
+            // The entry for the destructor list sits directly in front of the object.
             constexpr size_t align = alignof(T) > alignof(Dtor) ? alignof(T) : alignof(Dtor);
             constexpr size_t offset = (sizeof(Dtor) + align - 1) / align * align;
             char* p = static_cast<char*>(allocate(offset + sizeof(T), align));
-            T* obj = ::new (p + offset) T(std::forward<A>(args)...);  // wirft es, gibt es keinen Eintrag
+            T* obj = ::new (p + offset) T(std::forward<A>(args)...);  // if it throws, there is no entry
             dtors_ = ::new (p + offset - sizeof(Dtor)) Dtor{dtors_, obj, [](void* o) { static_cast<T*>(o)->~T(); }};
             return obj;
         }
     }
 
-    /// Belegter Speicher in Byte (für Messungen).
+    /// Allocated memory in bytes (for measurements).
     size_t bytes() const { return bytes_; }
 
 private:
     struct Block {
         Block* prev;
-        size_t size;  // nutzbare Grösse hinter dem Kopf
+        size_t size;  // usable size behind the header
     };
     struct Dtor {
         Dtor* prev;
@@ -108,18 +108,18 @@ private:
     }
 };
 
-/// Die Arena, in die neue Knoten kommen.
+/// The arena that new nodes go into.
 inline Arena*& current_arena_slot() {
     thread_local Arena* current = nullptr;
     return current;
 }
 inline Arena& current_arena() {
     if (Arena* a = current_arena_slot()) return *a;
-    static Arena fallback;  // ohne ArenaScope, z. B. in Tests: lebt bis Programmende
+    static Arena fallback;  // without an ArenaScope, e.g. in tests: lives until the end of the program
     return fallback;
 }
 
-/// Setzt für die Dauer des Gültigkeitsbereichs die aktuelle Arena.
+/// Sets the current arena for the duration of the scope.
 class ArenaScope {
 public:
     explicit ArenaScope(Arena& a) : prev_(std::exchange(current_arena_slot(), &a)) {}
@@ -131,7 +131,7 @@ private:
     Arena* prev_;
 };
 
-/// Deleter, der nichts tut: Den Knoten gibt die Arena frei.
+/// Deleter that does nothing: the arena frees the node.
 struct ArenaDelete {
     template <class T>
     void operator()(T*) const noexcept {}
@@ -145,7 +145,7 @@ arena_unique<T> make_arena_unique(A&&... args) {
     return arena_unique<T>(current_arena().make<T>(std::forward<A>(args)...));
 }
 
-/// Kopierbarer, nicht besitzender Zeiger auf einen Knoten in der Arena.
+/// Copyable, non-owning pointer to a node in the arena.
 template <class T>
 class arena_ptr {
 public:

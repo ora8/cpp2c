@@ -12,7 +12,7 @@ namespace cpp2c {
 namespace {
 
 struct KwEntry {
-    std::string_view name;  // Länge zur Compile-Zeit bekannt: Vergleich prüft zuerst die Länge, kein strlen
+    std::string_view name;  // length known at compile time: the comparison checks the length first, no strlen
     Kw kw;
 };
 
@@ -41,11 +41,11 @@ constexpr std::string_view UNSUPPORTED[] = {
 };
 
 struct PEntry {
-    std::string_view sym;  // wie KwEntry::name: Länge zur Compile-Zeit bekannt
+    std::string_view sym;  // like KwEntry::name: length known at compile time
     P p;
 };
 
-/// Längste Zeichenfolgen zuerst, damit gierig erkannt wird.
+/// Longest character sequences first, so that matching is greedy.
 constexpr PEntry PUNCT[] = {
     {"...", P::Ellipsis}, {"<<=", P::ShlEq}, {">>=", P::ShrEq}, {"::", P::ColonColon},
     {"->", P::Arrow}, {"++", P::PlusPlus}, {"--", P::MinusMinus}, {"<<", P::Shl},
@@ -60,12 +60,12 @@ constexpr PEntry PUNCT[] = {
     {"^", P::Caret}, {"=", P::Assign}, {"<", P::Lt}, {">", P::Gt}, {"#", P::Hash},
 };
 
-/// Index nach dem ersten Zeichen: Für jedes Zeichen die Positionen der
-/// Tabelleneinträge, die damit beginnen, in der Reihenfolge der Tabelle (bei
-/// PUNCT also weiterhin die längsten zuerst). Statt alle Einträge zu prüfen,
-/// prüft der Lexer nur die wenigen mit passendem Anfang.
+/// Index by first character: for each character the positions of the
+/// table entries that start with it, in table order (so for
+/// PUNCT still the longest first). Instead of checking all entries,
+/// the lexer checks only the few with a matching start.
 struct FirstCharIndex {
-    static constexpr size_t MAX = 8;  // höchstens so viele Einträge pro Anfangszeichen
+    static constexpr size_t MAX = 8;  // at most this many entries per start character
     std::array<std::array<uint8_t, MAX>, 256> at{};
     std::array<uint8_t, 256> count{};
 };
@@ -75,7 +75,7 @@ constexpr FirstCharIndex make_index(const Table& table, Name name) {
     FirstCharIndex ix;
     for (size_t i = 0; i < std::size(table); ++i) {
         auto c = static_cast<unsigned char>(name(table[i])[0]);
-        if (ix.count[c] == FirstCharIndex::MAX) throw "FirstCharIndex::MAX zu klein";  // bricht die Übersetzung ab
+        if (ix.count[c] == FirstCharIndex::MAX) throw "FirstCharIndex::MAX too small";  // aborts the translation
         ix.at[c][ix.count[c]++] = static_cast<uint8_t>(i);
     }
     return ix;
@@ -104,20 +104,20 @@ public:
 
     std::vector<Token> run() {
         std::vector<Token> tokens;
-        // Obergrenze grob geschätzt (ein Token mit Leerraum braucht meist mindestens zwei Zeichen).
-        // Reservieren belegt nur Adressraum; Speicher wird erst beim Füllen gebraucht. So
-        // muss der Vektor nicht wachsen und dabei kurzzeitig doppelt Platz belegen.
+        // rough upper bound (a token with whitespace usually needs at least two characters).
+        // Reserving only occupies address space; memory is only needed when filling. That way
+        // the vector does not have to grow and temporarily occupy twice the space.
         tokens.reserve(src_.size() / 2 + 16);
         for (;;) {
             try {
                 skip_trivia();
-            } catch (const CompileError& e) {  // nicht abgeschlossener Kommentar: steht am Dateiende
+            } catch (const CompileError& e) {  // unterminated comment: located at end of file
                 if (!diag_) throw;
                 diag_->add(e);
             }
             Span span = here();
-            // Das Token direkt im Vektor anlegen und füllen: kein Temporärobjekt, das
-            // zugewiesen und dann noch einmal verschoben werden muss.
+            // Create and fill the token directly in the vector: no temporary object that
+            // has to be assigned and then moved once more.
             Token& t = tokens.emplace_back();
             size_t start = pos_;
             if (at_end()) {
@@ -135,12 +135,12 @@ public:
                     t.kind = TokKind::Str;
                     size_t open = pos_;
                     std::string bytes = quoted('"');
-                    // Ohne Escapes stehen die Bytes wörtlich im Quelltext: dann genügt eine View.
+                    // Without escapes the bytes appear verbatim in the source: a view is enough then.
                     std::string_view inner = src_.substr(open + 1, pos_ - open - 2);
                     t.text = inner == bytes ? inner : store_.keep(std::move(bytes));
                 } else if (c == '\'') {
                     std::string bytes = quoted('\'');
-                    if (bytes.size() != 1) fail("Zeichenliteral muss genau ein Byte enthalten", span);
+                    if (bytes.size() != 1) fail("character literal must contain exactly one byte", span);
                     t.kind = TokKind::Char;
                     t.ival = static_cast<unsigned char>(bytes[0]);
                 } else {
@@ -149,8 +149,8 @@ public:
             } catch (const CompileError& e) {
                 if (!diag_) throw;
                 diag_->add(e);
-                tokens.pop_back();  // halb gefülltes Token verwerfen
-                // Weiter hinter der Fehlerstelle; ein kaputtes Literal reicht bis zum Zeilenende
+                tokens.pop_back();  // discard the half-filled token
+                // Continue after the error position; a broken literal extends to the end of the line
                 if (pos_ == start) bump();
                 if (c == '"' || c == '\'') {
                     while (!at_end() && peek() != '\n') bump();
@@ -162,7 +162,7 @@ public:
                 continue;
             }
             t.span = span;
-            t.raw = src_.substr(start, pos_ - start);  // View, keine Kopie
+            t.raw = src_.substr(start, pos_ - start);  // view, no copy
             t.bol = line_start_;
             t.space = had_space_ || line_start_;
             line_start_ = false;
@@ -192,12 +192,12 @@ private:
             col_ = 1;
             line_start_ = true;
         } else if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) {
-            ++col_;  // UTF-8-Folgebytes zählen nicht als eigene Spalte
+            ++col_;  // UTF-8 continuation bytes do not count as a column of their own
         }
         return c;
     }
 
-    /// `\` direkt vor dem Zeilenende verbindet zwei Zeilen.
+    /// `\` directly before the end of a line joins two lines.
     bool at_splice() const { return peek() == '\\' && (peek(1) == '\n' || (peek(1) == '\r' && peek(2) == '\n')); }
 
     void skip_splice() {
@@ -228,7 +228,7 @@ private:
                 bump();
                 bump();
                 for (;;) {
-                    if (at_end()) fail("nicht abgeschlossener Kommentar", start);
+                    if (at_end()) fail("unterminated comment", start);
                     if (peek() == '*' && peek(1) == '/') {
                         bump();
                         bump();
@@ -243,16 +243,16 @@ private:
         }
     }
 
-    /// Füllt `t` (schon im Token-Vektor angelegt) statt ein neues Token zurückzugeben.
+    /// Fills `t` (already created in the token vector) instead of returning a new token.
     void word(Token& t) {
-        // Ein Wort enthält nur ASCII-Buchstaben, Ziffern und `_`, also keinen
-        // Zeilenumbruch: Position und Spalte direkt weiterzählen statt bump().
+        // A word contains only ASCII letters, digits and `_`, so no
+        // line break: advance position and column directly instead of bump().
         size_t start = pos_;
         while (is_alnum(peek()) || peek() == '_') ++pos_;
         col_ += static_cast<int>(pos_ - start);
         std::string_view s(src_.data() + start, pos_ - start);
         t.kind = TokKind::Ident;
-        auto c0 = static_cast<unsigned char>(s[0]);  // ein Wort ist nie leer
+        auto c0 = static_cast<unsigned char>(s[0]);  // a word is never empty
         for (size_t i = 0; i < KEYWORD_INDEX.count[c0]; ++i) {
             const KwEntry& k = KEYWORDS[KEYWORD_INDEX.at[c0][i]];
             if (s == k.name) {
@@ -261,10 +261,10 @@ private:
                 break;
             }
         }
-        t.text = s;  // View in den Quelltext
+        t.text = s;  // view into the source text
     }
 
-    /// Füllt `t` (schon im Token-Vektor angelegt) statt ein neues Token zurückzugeben.
+    /// Fills `t` (already created in the token vector) instead of returning a new token.
     void number(Token& t) {
         Span span = here();
         int radix = 10;
@@ -302,23 +302,23 @@ private:
             }
             char* end = nullptr;
             t.fval = std::strtod(text.c_str(), &end);
-            if (end != text.c_str() + text.size()) fail("ungültige Gleitkommazahl", span);
-            if (!std::isfinite(t.fval)) fail("Gleitkommazahl ist zu gross", span);
+            if (end != text.c_str() + text.size()) fail("invalid floating-point number", span);
+            if (!std::isfinite(t.fval)) fail("floating-point number is too large", span);
             return;
         }
-        // Oktalzahlen wie in C: führende 0
+        // octal numbers as in C: leading 0
         std::string digits = text;
         if (radix == 10 && text.size() > 1 && text[0] == '0') {
             radix = 8;
             digits = text.substr(1);
         }
-        if (digits.empty()) fail("Ziffern erwartet", span);
+        if (digits.empty()) fail("digits expected", span);
         uint64_t v = 0;
         for (char c : digits) {
             int d = digit_value(c, radix);
-            if (d < 0) fail("ungültige Ziffer", span);
+            if (d < 0) fail("invalid digit", span);
             if (v > (UINT64_MAX - static_cast<uint64_t>(d)) / static_cast<uint64_t>(radix)) {
-                fail("Zahl ist zu gross", span);
+                fail("number is too large", span);
             }
             v = v * static_cast<uint64_t>(radix) + static_cast<uint64_t>(d);
         }
@@ -332,7 +332,7 @@ private:
             } else if ((c == 'l' || c == 'L') && t.suf.longs < 2) {
                 ++t.suf.longs;
             } else if (is_alnum(c) || c == '_') {
-                fail("ungültiges Zahlensuffix", span);
+                fail("invalid number suffix", span);
             } else {
                 break;
             }
@@ -340,7 +340,7 @@ private:
         }
     }
 
-    /// Zeichen- oder Zeichenkettenliteral mit C-Escapes; liefert die Bytes.
+    /// Character or string literal with C escapes; returns the bytes.
     std::string quoted(char quote) {
         Span start = here();
         bump();
@@ -350,7 +350,7 @@ private:
                 skip_splice();
                 continue;
             }
-            if (at_end() || peek() == '\n') fail("nicht abgeschlossenes Literal", start);
+            if (at_end() || peek() == '\n') fail("unterminated literal", start);
             Span esc = here();
             char c = bump();
             if (c == quote) return out;
@@ -358,7 +358,7 @@ private:
                 out += c;
                 continue;
             }
-            if (at_end()) fail("nicht abgeschlossenes Literal", start);
+            if (at_end()) fail("unterminated literal", start);
             char e = bump();
             switch (e) {
                 case 'n': out += '\n'; break;
@@ -381,24 +381,24 @@ private:
                         ++n;
                         if (v > 255) break;
                     }
-                    if (n == 0 || v > 255) fail("ungültige \\x-Sequenz", esc);
+                    if (n == 0 || v > 255) fail("invalid \\x sequence", esc);
                     out += static_cast<char>(v);
                     break;
                 }
-                default: fail(std::string("unbekannte Escape-Sequenz `\\") + e + "`", esc);
+                default: fail(std::string("unknown escape sequence `\\") + e + "`", esc);
             }
         }
     }
 
-    /// Füllt `t` (schon im Token-Vektor angelegt) statt ein neues Token zurückzugeben.
+    /// Fills `t` (already created in the token vector) instead of returning a new token.
     void punct(Token& t) {
         Span span = here();
         const auto c = static_cast<unsigned char>(peek());
         for (size_t i = 0; i < PUNCT_INDEX.count[c]; ++i) {
             const auto& [s, p] = PUNCT[PUNCT_INDEX.at[c][i]];
-            // compare() kürzt am Dateiende ab, ein zu kurzer Rest passt also nicht.
+            // compare() truncates at end of file, so a remainder that is too short does not match.
             if (src_.compare(pos_, s.size(), s) == 0) {
-                // Satzzeichen sind ASCII ohne Zeilenumbruch: direkt weiterzählen statt bump().
+                // punctuators are ASCII without line breaks: advance directly instead of bump().
                 pos_ += s.size();
                 col_ += static_cast<int>(s.size());
                 t.kind = TokKind::P;
@@ -419,13 +419,13 @@ private:
 
 const char* kw_name(Kw k) {
     for (const auto& e : KEYWORDS)
-        if (e.kw == k) return e.name.data();  // Literale sind nullterminiert
+        if (e.kw == k) return e.name.data();  // literals are null-terminated
     return "?";
 }
 
 const char* p_symbol(P p) {
     for (const auto& e : PUNCT)
-        if (e.p == p) return e.sym.data();  // Literale sind nullterminiert
+        if (e.p == p) return e.sym.data();  // literals are null-terminated
     return "?";
 }
 
@@ -439,21 +439,21 @@ bool is_unsupported_keyword(std::string_view word) {
 
 std::string Token::describe() const {
     switch (kind) {
-        case TokKind::Int: return "Zahl `" + std::to_string(ival) + "`";
-        case TokKind::Float: return "Zahl";
-        case TokKind::Char: return "Zeichenliteral";
-        case TokKind::Str: return "Zeichenkette";
-        case TokKind::Other: return "Zeichen `" + std::string(text) + "`";
-        case TokKind::Ident: return "Bezeichner `" + std::string(text) + "`";
+        case TokKind::Int: return "number `" + std::to_string(ival) + "`";
+        case TokKind::Float: return "number";
+        case TokKind::Char: return "character literal";
+        case TokKind::Str: return "string literal";
+        case TokKind::Other: return "character `" + std::string(text) + "`";
+        case TokKind::Ident: return "identifier `" + std::string(text) + "`";
         case TokKind::Kw: return std::string("`") + kw_name(kw) + "`";
         case TokKind::P: return std::string("`") + p_symbol(p) + "`";
-        case TokKind::Eof: return "Dateiende";
+        case TokKind::Eof: return "end of file";
     }
     return "?";
 }
 
 std::vector<Token> lex(std::string_view src, int file, Diagnostics* diag, StringStore* store) {
-    static StringStore fallback;  // ohne eigenen Store, z. B. in Tests
+    static StringStore fallback;  // without a store of its own, e.g. in tests
     return Lexer(src, file, diag, store ? *store : fallback).run();
 }
 

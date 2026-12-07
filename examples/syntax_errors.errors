@@ -1,0 +1,37 @@
+error: `;` expected, found `}`
+  --> syntax_errors.cpp:13:31
+   |
+13 |     int x() const { return x_ }           // (1) `;` missing before `}`
+   |                               ^
+
+error: `;` expected, found `int`
+  --> syntax_errors.cpp:19:1
+   |
+19 | int laenge(const Punkt& p) {
+   | ^
+
+error: `;` expected, found `int`
+  --> syntax_errors.cpp:26:5
+   |
+26 |     int b = (a + 1;                       // (4) `)` missing
+   |     ^
+
+error: `)` expected, found `;`
+  --> syntax_errors.cpp:26:19
+   |
+26 |     int b = (a + 1;                       // (4) `)` missing
+   |                   ^
+
+error: `)` expected, found `{`
+  --> syntax_errors.cpp:27:32
+   |
+27 |     for (int i = 0; i < 3; i++ {          // (5) `)` missing – the whole block is skipped
+   |                                ^
+
+error: `;` expected, found `else`
+  --> syntax_errors.cpp:31:5
+   |
+31 |     else cout << "klein" << endl;
+   |     ^
+
+6 errors found.

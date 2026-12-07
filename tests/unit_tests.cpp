@@ -1,4 +1,4 @@
-// Unit-Tests für Lexer, Parser, Typen und Codegenerierung.
+// Unit tests for lexer, parser, types and code generation.
 
 #include "codegen.hpp"
 #include "compiler.hpp"
@@ -22,7 +22,7 @@ bool throws(const std::function<void()>& f) {
     return false;
 }
 
-/// Ausdruck vollständig geklammert ausgeben.
+/// Print an expression fully parenthesized.
 std::string show(const Expr& e) {
     switch (e.kind) {
         case EK::Int: return std::to_string(e.ival);
@@ -93,11 +93,11 @@ TEST(lexer_literale_und_zeilenanfang) {
 TEST(lexer_zeilenfortsetzung) {
     auto t = lex("#define A 1 + \\\n 2\nx");
     CHECK(t[4].raw == "+");
-    CHECK(t[5].raw == "2" && !t[5].bol);  // gehört noch zur Direktive
+    CHECK(t[5].raw == "2" && !t[5].bol);  // still belongs to the directive
     CHECK(t[6].is_ident("x") && t[6].bol);
 }
 
-// ----- Präprozessor ----------------------------------------------------------
+// ----- Preprocessor ----------------------------------------------------------
 
 namespace {
 std::string pp(const std::string& src) {
@@ -113,10 +113,10 @@ TEST(praeprozessor_makros) {
     CHECK_EQ(pp("#define S(x) #x\nS(a + \"b\")"), "\"a + \\\"b\\\"\"");
     CHECK_EQ(pp("#define C(a, b) a##b\nC(x, 1) C(, y)"), "x1 y");
     CHECK_EQ(pp("#define V(fmt, ...) f(fmt, __VA_ARGS__)\nV(1, 2, 3)"), "f(1, 2, 3)");
-    // Rekursion wird durch Hide-Sets verhindert
+    // recursion is prevented by hide sets
     CHECK_EQ(pp("#define x x + 1\nx"), "x + 1");
     CHECK_EQ(pp("#define F(a) a\n#define G F(G)\nG"), "G");
-    // Funktionsmakro ohne Klammern bleibt stehen
+    // a function-like macro without parentheses stays as is
     CHECK_EQ(pp("#define F(a) a\nint F;"), "int F;");
     CHECK_EQ(pp("__LINE__\n__LINE__"), "1\n2");
 }
@@ -126,7 +126,7 @@ TEST(praeprozessor_bedingungen) {
     CHECK_EQ(pp("#define X\n#ifdef X\na\n#elif 1\nb\n#endif"), "a");
     CHECK_EQ(pp("#if 0\n#if 1\nx\n#endif\n#elif 2 > 1\ny\n#else\nz\n#endif"), "y");
     CHECK_EQ(pp("#if UNBEKANNT\na\n#endif\nb"), "b");
-    CHECK_EQ(pp("#if 0 && 1 / 0\n#endif\nok"), "ok");  // kein Fehler im nicht ausgewerteten Teil
+    CHECK_EQ(pp("#if 0 && 1 / 0\n#endif\nok"), "ok");  // no error in the unevaluated part
     CHECK_EQ(pp("#if __cplusplus >= 201103L\nmodern\n#endif"), "modern");
     CHECK(throws([] { pp("#if 1\nx"); }));
     CHECK(throws([] { pp("#else"); }));
@@ -143,7 +143,7 @@ TEST(lexer_positionen_zaehlen_zeichen) {
 
 TEST(parser_rangfolge_wie_in_cpp) {
     CHECK_EQ(expr_of("a + b * c"), "(a + (b * c))");
-    CHECK_EQ(expr_of("a & b == c"), "(a & (b == c))");  // `==` bindet stärker als `&`
+    CHECK_EQ(expr_of("a & b == c"), "(a & (b == c))");  // `==` binds more tightly than `&`
     CHECK_EQ(expr_of("cout << a + 1 << b"), "((cout << (a + 1)) << b)");
     CHECK_EQ(expr_of("x = y = 3"), "(x = (y = 3))");
     CHECK_EQ(expr_of("p->f(1).g"), "p->f(1).g");
@@ -197,12 +197,12 @@ TEST(parser_templates) {
     CHECK(p.items[1].is_template && p.items[1].kind == IK::Function);
     CHECK(p.items[2].kind == IK::OutOfLine && p.items[2].class_name == "Feld");
     const auto& stmts = p.items[3].func.body->stmts;
-    // `>>` wurde in zwei `>` geteilt
+    // `>>` was split into two `>`
     CHECK(stmts[0]->decls[0].ty.kind == AType::TemplateId);
     CHECK(stmts[0]->decls[0].ty.targs[0].type.kind == AType::TemplateId);
     CHECK(stmts[1]->decls[0].init.expr->kind == EK::Call);
     CHECK(stmts[1]->decls[0].init.expr->a->has_targs);
-    CHECK(stmts[2]->decls[0].init.expr->kind == EK::Binary);  // `1 > 2` ist ein Vergleich
+    CHECK(stmts[2]->decls[0].init.expr->kind == EK::Binary);  // `1 > 2` is a comparison
 }
 
 TEST(parser_variadisch) {
@@ -238,14 +238,14 @@ TEST(parser_member_templates) {
     const ClassDecl& a = p.items[0].cls;
     CHECK_EQ(a.members[0].tparams.size(), 1u);
     CHECK(a.members[2].kind == MK::Ctor && a.members[2].tparams.size() == 1);
-    // `g<T>(x)` im Rumpf von f, obwohl g erst danach deklariert ist
+    // `g<T>(x)` in the body of f, although g is declared only afterwards
     CHECK(a.members[0].func.body->stmts[0]->e->a->has_targs);
     CHECK(p.items[1].kind == IK::OutOfLine && p.items[1].oo == OOK::Ctor && p.items[1].is_template);
     CHECK(p.items[3].kind == IK::OutOfLine && p.items[3].member_tparams.size() == 1 && p.items[3].tparams.size() == 1);
     const auto& m = p.items[4].func.body->stmts;
     CHECK(m[1]->e->a->kind == EK::Member && m[1]->e->a->has_targs);
     CHECK(m[2]->e->a->has_targs);
-    CHECK(m[3]->decls[0].init.expr->kind == EK::Binary);  // `a.x < 3` bleibt ein Vergleich
+    CHECK(m[3]->decls[0].init.expr->kind == EK::Binary);  // `a.x < 3` remains a comparison
 }
 
 TEST(parser_verschachtelte_klassen) {
@@ -274,13 +274,13 @@ TEST(parser_fehler) {
     CHECK(throws([] { parse("int main() { std::string s; }"); }));
 }
 
-// ----- Typen -----------------------------------------------------------------
+// ----- Types -----------------------------------------------------------------
 
 TEST(types_arithmetische_konvertierungen) {
     CHECK(common(Prim::Char, Prim::Short) == Prim::Int);
     CHECK(common(Prim::Int, Prim::UInt) == Prim::UInt);
     CHECK(common(Prim::Long, Prim::UInt) == Prim::Long);
-    // LP64: long long kann nicht alle unsigned-long-Werte darstellen
+    // LP64: long long cannot represent all unsigned long values
     CHECK(common(Prim::LLong, Prim::ULong) == Prim::ULLong);
     CHECK(common(Prim::Int, Prim::Float) == Prim::Float);
     CHECK(promotes_to(Prim::Char, Prim::Int));
@@ -289,7 +289,7 @@ TEST(types_arithmetische_konvertierungen) {
     CHECK(!(Type::ptr(Type::of(Prim::Int), true) == Type::ptr(Type::of(Prim::Int), false)));
 }
 
-// ----- Codegenerierung ---------------------------------------------------------
+// ----- Code generation ---------------------------------------------------------
 
 TEST(codegen_literale) {
     CHECK_EQ(c_string("a\"b\n??"), "\"a\\\"b\\n?\\?\"");

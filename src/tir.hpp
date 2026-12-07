@@ -1,12 +1,12 @@
-// Typisierte Zwischendarstellung (TIR).
+// Typed intermediate representation (TIR).
 //
-// Die Semantikanalyse löst alle C++-Konzepte auf: Namen, Überladungen,
-// implizites `this`, Referenzen (werden zu Zeigern), virtuelle Aufrufe,
-// Konstruktor- und Destruktoraufrufe. Übrig bleibt etwas, das nahe an C ist;
-// die Codegenerierung muss nur noch die Lebensdauer von Objekten verwalten.
+// Semantic analysis resolves all C++ concepts: names, overloads,
+// implicit `this`, references (become pointers), virtual calls,
+// constructor and destructor calls. What remains is close to C;
+// code generation only has to manage the lifetime of objects.
 //
-// Alle Typen in der TIR sind "abgesenkt": Es gibt keine Referenztypen mehr.
-// Knoten sind unveränderlich und werden über `shared_ptr` geteilt.
+// All types in the TIR are "lowered": there are no reference types anymore.
+// Nodes are immutable and are shared via `shared_ptr`.
 #pragma once
 
 #include <memory>
@@ -21,18 +21,18 @@
 namespace cpp2c {
 
 struct TExpr;
-// TIR-Knoten liegen in der Arena von TProgram (arena.hpp). Mehrere Stellen
-// dürfen auf denselben Knoten zeigen; ein Referenzzähler ist nicht nötig.
+// TIR nodes live in the arena of TProgram (arena.hpp). Several places
+// may point to the same node; no reference count is needed.
 using TExprP = arena_ptr<TExpr>;
 struct VarInit;
 using VarInitP = arena_ptr<VarInit>;
 
-/// Wie ein Argument übergeben wird.
+/// How an argument is passed.
 enum class ArgK {
-    Val,       // Skalar oder Zeiger als Wert
-    ClassVal,  // Klasse als Wert: Aufrufer legt eine Kopie an, übergibt deren Adresse
-    Ref,       // Referenz: Adresse des Objekts (temporäre Klassenobjekte werden angelegt)
-    RefTemp,   // `const T&` auf einen Skalar, der erst umgewandelt werden muss
+    Val,       // scalar or pointer by value
+    ClassVal,  // class by value: the caller creates a copy and passes its address
+    Ref,       // reference: address of the object (temporary class objects are created)
+    RefTemp,   // `const T&` to a scalar that must be converted first
 };
 
 struct TArg {
@@ -43,27 +43,27 @@ struct TArg {
 };
 
 enum class TKind {
-    Lit,          // s = C-Text
-    Var,          // s = Name
+    Lit,          // s = C text
+    Var,          // s = name
     Deref,        // *a
-    AddrOf,       // &a (temporäre Klassenobjekte werden angelegt)
-    Field,        // a.s (s = C-Pfad, z. B. `_base.x`)
+    AddrOf,       // &a (temporary class objects are created)
+    Field,        // a.s (s = C path, e.g. `_base.x`)
     Index,        // a[b]
     Unary,        // s a
     Postfix,      // a s
     Binary,       // a s b
-    Logical,      // a && b (flag) bzw. a || b
-    Assign,       // a s= b (s leer bei `=`)
+    Logical,      // a && b (flag) or a || b
+    Assign,       // a s= b (s empty for `=`)
     Cond,         // a ? b : c
     Cast,         // (ty) a
-    Call,         // s(this = a, args); flag = Klassenrückgabe über `_ret`
-    VCall,        // virtuell: Objektzeiger a, Slot s, cls = statische Klasse, cls2 = this-Klasse
-    Construct,    // temporäres Objekt der Klasse cls, init
-    New,          // new (Typ = ty.elem()), init
-    Delete,       // delete a; del = Art, s = Destruktor/Slot, cls/cls2 wie bei VCall
-    Print,        // Stream a << ...; print = Art, s = Format/Text, b = Wert
-    ClassAssign,  // a = b (implizit erzeugter Operator der Klasse cls)
-    Comma,        // a, b (aus Fold-Ausdrücken)
+    Call,         // s(this = a, args); flag = class return via `_ret`
+    VCall,        // virtual: object pointer a, slot s, cls = static class, cls2 = this class
+    Construct,    // temporary object of class cls, init
+    New,          // new (type = ty.elem()), init
+    Delete,       // delete a; del = kind, s = destructor/slot, cls/cls2 as for VCall
+    Print,        // stream a << ...; print = kind, s = format/text, b = value
+    ClassAssign,  // a = b (implicitly generated operator of class cls)
+    Comma,        // a, b (from fold expressions)
 };
 
 enum class PrintK { Fmt, Str, Endl };
@@ -73,7 +73,7 @@ struct TExpr {
     TKind kind = TKind::Lit;
     Type ty;
     bool lvalue = false;
-    bool konst = false;  // nur für die Semantikanalyse: Objekt ist `const`
+    bool konst = false;  // only for semantic analysis: object is `const`
     std::string s;
     TExprP a, b, c;
     bool flag = false;
@@ -84,18 +84,18 @@ struct TExpr {
     DeleteK del = DeleteK::Plain;
 };
 
-/// Wie ein Objekt initialisiert wird.
+/// How an object is initialized.
 enum class VIK {
-    None,       // uninitialisiert bzw. trivialer Standardkonstruktor
-    Expr,       // Skalar: Zuweisung; Klasse: aus dem Ausdruck konstruieren
-    Ctor,       // func(&ziel, args...)
-    Aggregate,  // feldweise
-    Zero,       // mit Nullen füllen (Wert-Initialisierung)
-    Array,      // Skalar-Array aus Initialisierungsliste
-    Seq,        // mehrere Schritte nacheinander
-    Each,       // Objekt-Array: jedes Element mit seq[0] initialisieren
-    Elements,   // Objekt-Array: Element k mit seq[k] initialisieren
-    AssignFrom, // Zuweisung (keine Konstruktion) aus e – für Arrays in `operator=`
+    None,       // uninitialized or trivial default constructor
+    Expr,       // scalar: assignment; class: construct from the expression
+    Ctor,       // func(&target, args...)
+    Aggregate,  // member-wise
+    Zero,       // fill with zeros (value initialization)
+    Array,      // scalar array from an initializer list
+    Seq,        // several steps in sequence
+    Each,       // object array: initialize every element with seq[0]
+    Elements,   // object array: initialize element k with seq[k]
+    AssignFrom, // assignment (no construction) from e – for arrays in `operator=`
 };
 
 struct AggField {
@@ -117,18 +117,18 @@ struct VarInit {
 enum class TSK {
     Expr,         // e
     Decl,         // name, ty, init, destroy
-    Init,         // e = Ziel, ty, init (Basis/Feld im Konstruktor)
-    SetVptr,      // e = Objekt, cls
-    Destroy,      // e = Objekt, cls
+    Init,         // e = target, ty, init (base/field in the constructor)
+    SetVptr,      // e = object, cls
+    Destroy,      // e = object, cls
     If,           // e, body, els (has_else)
     While,        // e, body
     DoWhile,      // body, e
-    For,          // init_stmts, e (kann fehlen), step, body
+    For,          // init_stmts, e (may be missing), step, body
     Block,        // body
     Break,
     Continue,
-    Return,       // e (kann fehlen)
-    ReturnClass,  // e wird nach `*_ret` konstruiert
+    Return,       // e (may be missing)
+    ReturnClass,  // e is constructed into `*_ret`
 };
 
 struct TStmt {
@@ -144,11 +144,11 @@ struct TStmt {
 };
 
 struct VSlot {
-    std::string field;          // Feldname in der vtable-Struktur
+    std::string field;          // field name in the vtable struct
     Type ret;
-    std::vector<Type> params;   // nach `this` (inkl. `_ret` bei Klassenrückgabe)
-    ClassId self_class = 0;     // Klasse des `this`-Zeigers
-    std::optional<std::string> imp;  // fehlt bei rein virtuellen Methoden
+    std::vector<Type> params;   // after `this` (incl. `_ret` for class return)
+    ClassId self_class = 0;     // class of the `this` pointer
+    std::optional<std::string> imp;  // missing for pure virtual methods
 };
 
 struct ClassLayout {
@@ -157,16 +157,16 @@ struct ClassLayout {
     bool owns_vptr = false;
     std::vector<std::pair<std::string, Type>> fields;
     std::optional<std::vector<VSlot>> vtable;
-    std::optional<std::string> copy;    // fehlt = trivial (Strukturzuweisung)
-    std::optional<std::string> assign;  // implizite Zuweisung; fehlt = trivial
-    std::optional<std::string> assign_any;  // irgendeine Zuweisung `T& operator=(const T&)`; fehlt = trivial
-    std::optional<std::pair<std::string, ClassId>> dtor;  // fehlt = trivial
+    std::optional<std::string> copy;    // missing = trivial (struct assignment)
+    std::optional<std::string> assign;  // implicit assignment; missing = trivial
+    std::optional<std::string> assign_any;  // any assignment `T& operator=(const T&)`; missing = trivial
+    std::optional<std::pair<std::string, ClassId>> dtor;  // missing = trivial
 };
 
 struct TGlobal {
     std::string c_name;
     Type ty;
-    TExprP init;  // kann fehlen
+    TExprP init;  // may be missing
 };
 
 struct TFunction {
@@ -175,20 +175,20 @@ struct TFunction {
     std::vector<std::pair<std::string, Type>> params;
     std::optional<ClassId> downcast_this;
     std::vector<TStmt> body;
-    std::vector<TStmt> epilogue;  // läuft nach dem Rumpf, auch bei `return`
+    std::vector<TStmt> epilogue;  // runs after the body, also on `return`
     bool sret = false;
     bool is_main = false;
 };
 
 struct TProgram {
-    std::shared_ptr<Arena> arena;       // besitzt alle TExpr- und VarInit-Knoten; zuerst, damit zuletzt zerstört
-    std::vector<ClassLayout> classes;   // indiziert mit ClassId
-    std::vector<ClassId> class_order;   // Definitionsreihenfolge
+    std::shared_ptr<Arena> arena;       // owns all TExpr and VarInit nodes; first, so that it is destroyed last
+    std::vector<ClassLayout> classes;   // indexed by ClassId
+    std::vector<ClassId> class_order;   // definition order
     std::vector<TGlobal> globals;
     std::vector<TFunction> functions;
 };
 
-// ----- Bausteine -------------------------------------------------------------
+// ----- Building blocks --------------------------------------------------------
 
 inline TExprP mk(TKind k, Type ty) {
     auto e = make_arena_ptr<TExpr>();

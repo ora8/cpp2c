@@ -1,16 +1,16 @@
-// Semantikanalyse: Namensauflösung, Klassenlayout, vtables, Überladung,
-// Typprüfung und Absenkung in die TIR.
+// Semantic analysis: name resolution, class layout, vtables, overloading,
+// type checking and lowering into the TIR.
 //
-// Ablauf:
-//  1. alle Klassennamen registrieren,
-//  2. Deklarationen in Quelltextreihenfolge verarbeiten (Klassen mit Feldern,
-//     Methoden und vtable; freie Funktionen; Definitionen ausserhalb der
-//     Klasse an ihre Deklaration hängen),
-//  3. C-Namen vergeben (Name-Mangling bei Überladung),
-//  4. alle Funktionsrümpfe prüfen und in TIR übersetzen.
+// Steps:
+//  1. register all class names,
+//  2. process declarations in source order (classes with fields,
+//     methods and vtable; free functions; attach out-of-class
+//     definitions to their declaration),
+//  3. assign C names (name mangling for overloads),
+//  4. check all function bodies and translate them into TIR.
 //
-// Die Implementierung ist auf sema.cpp (Deklarationen), sema_expr.cpp
-// (Ausdrücke, Überladung) und sema_stmt.cpp (Anweisungen, Rümpfe) verteilt.
+// The implementation is split into sema.cpp (declarations), sema_expr.cpp
+// (expressions, overloading) and sema_stmt.cpp (statements, bodies).
 #pragma once
 
 #include <deque>
@@ -29,7 +29,7 @@
 
 namespace cpp2c {
 
-/// Führt die ganze Semantikanalyse durch. Wirft `CompileError`.
+/// Runs the complete semantic analysis. Throws `CompileError`.
 TProgram analyze(const ast::Program& program);
 
 namespace sema {
@@ -37,7 +37,7 @@ namespace sema {
 using ast::Access;
 using FnId = std::size_t;
 
-/// Macht einen C++-Bezeichner als C-Bezeichner sicher.
+/// Makes a C++ identifier safe to use as a C identifier.
 std::string c_safe(const std::string& name);
 std::string op_word(const std::string& sym, bool unary);
 
@@ -46,7 +46,7 @@ struct FieldInfo {
     Type ty;
     bool konst = false;
     Access access = Access::Public;
-    const ast::Init* init = nullptr;  // Standard-Initialisierer im Klassenrumpf
+    const ast::Init* init = nullptr;  // default member initializer in the class body
     Span span;
 };
 
@@ -71,16 +71,16 @@ struct Slot {
     bool is_dtor = false;
 };
 
-/// Wert eines Template-Arguments.
+/// Value of a template argument.
 struct TemplateValue {
     bool is_type = true;
     Type type;
     int64_t value = 0;
-    bool is_pack = false;               // Parameterpack: `elems` enthält die Werte
+    bool is_pack = false;               // parameter pack: `elems` holds the values
     std::vector<TemplateValue> elems;
 };
 
-/// Packs am Ende einer Argumentliste auflösen: `<int, Pack{double, char}>` → `<int, double, char>`.
+/// Expand packs at the end of an argument list: `<int, Pack{double, char}>` → `<int, double, char>`.
 inline std::vector<TemplateValue> flatten(const std::vector<TemplateValue>& vals) {
     std::vector<TemplateValue> out;
     for (const auto& v : vals) {
@@ -91,15 +91,15 @@ inline std::vector<TemplateValue> flatten(const std::vector<TemplateValue>& vals
 }
 
 struct PartialSpec {
-    const ast::ClassDecl* decl = nullptr;                     // mit `spec_args` als Muster
-    const std::vector<ast::TemplateParam>* params = nullptr;  // eigene Parameter
+    const ast::ClassDecl* decl = nullptr;                     // with `spec_args` as pattern
+    const std::vector<ast::TemplateParam>* params = nullptr;  // own parameters
 };
 
 struct ClassTemplate {
-    const ast::ClassDecl* decl = nullptr;  // primäres Template
+    const ast::ClassDecl* decl = nullptr;  // primary template
     const std::vector<ast::TemplateParam>* params = nullptr;
-    std::vector<const ast::Item*> members;     // Definitionen ausserhalb der Klasse
-    std::map<std::string, ClassId> instances;  // Schlüssel: kodierte Argumente
+    std::vector<const ast::Item*> members;     // out-of-class definitions
+    std::map<std::string, ClassId> instances;  // key: encoded arguments
     std::vector<PartialSpec> partials;                          // `template <class T> class K<T*>`
     std::map<std::string, const ast::ClassDecl*> explicit_specs;  // `template <> class K<int>`
     std::vector<std::pair<std::string, const ast::Item*>> member_specs;  // `template <> void K<int>::f()`
@@ -112,15 +112,15 @@ struct FuncTemplate {
     std::map<std::string, const ast::FuncDecl*> explicit_specs;  // `template <> f<int>(...)`
 };
 
-/// Member-Template einer Klasse (Methode oder Konstruktor).
+/// Member template of a class (method or constructor).
 struct MemberTemplate {
-    std::string name;  // Methodenname bzw. Klassenname bei Konstruktoren
+    std::string name;  // method name, or class name for constructors
     bool is_ctor = false;
     Access access = Access::Public;
-    const ast::FuncDecl* func = nullptr;   // Deklaration (Methode)
-    const ast::CtorDecl* ctor = nullptr;   // Deklaration (Konstruktor)
+    const ast::FuncDecl* func = nullptr;   // declaration (method)
+    const ast::CtorDecl* ctor = nullptr;   // declaration (constructor)
     const std::vector<ast::TemplateParam>* params = nullptr;
-    // Definition ausserhalb der Klasse (eigene Parameternamen)
+    // out-of-class definition (own parameter names)
     const ast::FuncDecl* def_func = nullptr;
     const ast::CtorDecl* def_ctor = nullptr;
     const std::vector<ast::TemplateParam>* def_params = nullptr;
@@ -128,15 +128,15 @@ struct MemberTemplate {
 };
 
 struct Class {
-    std::string name;    // für Meldungen, bei Instanzen z. B. `Stapel<int>`
-    std::string c_name;  // Name in C, z. B. `Stapel_i`
-    std::string key;     // Schlüssel in `class_ids_`, z. B. `Aussen::Innen` oder `Liste_i::Knoten`
-    std::optional<ClassId> outer;       // verschachtelt in dieser Klasse
+    std::string name;    // for messages, for instances e.g. `Stapel<int>`
+    std::string c_name;  // name in C, e.g. `Stapel_i`
+    std::string key;     // key in `class_ids_`, e.g. `Aussen::Innen` or `Liste_i::Knoten`
+    std::optional<ClassId> outer;       // nested in this class
     Access member_access = Access::Public;
-    std::optional<std::string> tmpl;   // Instanz dieses Klassentemplates
+    std::optional<std::string> tmpl;   // instance of this class template
     std::vector<TemplateValue> targs;
-    bool from_primary = true;          // aus dem primären Template (nicht aus einer Spezialisierung)
-    bool explicit_spec = false;        // aus einer expliziten Spezialisierung
+    bool from_primary = true;          // from the primary template (not from a specialization)
+    bool explicit_spec = false;        // from an explicit specialization
     bool defined = false;
     Span span;
     std::optional<ClassId> base;
@@ -157,7 +157,7 @@ enum class FnKind { Free, Method, Ctor, Dtor };
 enum class Implicit { DefaultCtor, CopyCtor, Assign, Dtor };
 
 struct Body {
-    const std::vector<ast::MemInit>* inits = nullptr;  // nur Konstruktoren
+    const std::vector<ast::MemInit>* inits = nullptr;  // constructors only
     const ast::Block* block = nullptr;
 };
 
@@ -170,11 +170,11 @@ struct Param {
 };
 
 struct Func {
-    std::string name;  // Name im Quelltext: `flaeche`, `operator+`, `Punkt`, `~Punkt`
+    std::string name;  // name in the source: `flaeche`, `operator+`, `Punkt`, `~Punkt`
     std::string c_name;
     FnKind kind = FnKind::Free;
     std::optional<ClassId> cls;
-    std::optional<ClassId> self_class;  // Klasse des C-`this` (bei virtuellen: einführende Klasse)
+    std::optional<ClassId> self_class;  // class of the C `this` (for virtual ones: the introducing class)
     std::vector<Param> params;
     Type ret;
     bool is_static = false, is_const = false, is_virtual = false, is_pure = false,
@@ -184,13 +184,13 @@ struct Func {
     std::optional<Body> body;
     std::optional<Implicit> implicit;
     bool builtin = false, variadic = false;
-    bool from_template = false;  // Instanz eines Funktionstemplates
-    bool from_variadic = false;  // ... eines variadischen Funktionstemplates
-    bool auto_ret = false;       // Rückgabetyp `auto`: wird aus dem ersten `return` abgeleitet
+    bool from_template = false;  // instance of a function template
+    bool from_variadic = false;  // ... of a variadic function template
+    bool auto_ret = false;       // return type `auto`: deduced from the first `return`
     bool ret_deducing = false;
-    bool lazy = false;           // nur übersetzen, wenn benutzt (Template-Instanzen)
+    bool lazy = false;           // translate only if used (template instances)
     bool used = false;
-    std::string context;         // Zusatz für Fehlermeldungen, z. B. "bei der Instanziierung von ..."
+    std::string context;         // suffix for error messages, e.g. "in the instantiation of ..."
     Span span;
 
     std::vector<Type> param_types() const {
@@ -209,10 +209,10 @@ struct GlobalVar {
     Span span;
 };
 
-/// Wie eine lokale Variable im C-Code abgelegt ist.
+/// How a local variable is stored in the C code.
 enum class LocalMode {
-    Direct,  // direkt
-    Deref,   // als Zeiger (Referenzen, Klassenparameter als Wert)
+    Direct,  // directly
+    Deref,   // as a pointer (references, class parameters by value)
 };
 
 struct Local {
@@ -222,10 +222,10 @@ struct Local {
     LocalMode mode = LocalMode::Direct;
 };
 
-/// Kontext der gerade geprüften Funktion.
+/// Context of the function currently being checked.
 struct Ctx {
-    std::optional<size_t> fid;  // geprüfte Funktion
-    bool auto_ret = false;      // Rückgabetyp wird beim ersten `return` festgelegt
+    std::optional<size_t> fid;  // function being checked
+    bool auto_ret = false;      // return type is fixed at the first `return`
     std::optional<ClassId> cls;
     bool has_this = false;
     bool this_const = false;
@@ -235,7 +235,7 @@ struct Ctx {
     std::string fn_name;
 };
 
-/// Ergebnis der Überladungsbewertung: Funktion und Rang je Argument.
+/// Result of overload ranking: function and rank per argument.
 struct Scored {
     FnId f;
     std::vector<int> ranks;
@@ -257,22 +257,22 @@ private:
     int tmp_counter_ = 0;
     std::map<std::string, ClassTemplate> class_templates_;
     std::map<std::string, std::vector<FuncTemplate>> fn_templates_;
-    std::deque<std::unique_ptr<ast::Item>> owned_;  // instanziierte Syntaxbäume
-    /// Methodenrümpfe von Klasseninstanzen, die noch nicht kopiert sind: Platzhalter-Block
-    /// → Kopiervorgang. check_function füllt einen Rumpf erst, wenn er gebraucht wird.
+    std::deque<std::unique_ptr<ast::Item>> owned_;  // instantiated syntax trees
+    /// Method bodies of class instances that have not been copied yet: placeholder block
+    /// → copy job. check_function fills a body only when it is needed.
     std::unordered_map<const ast::Block*, std::function<void()>> pending_bodies_;
     void fill_body(const ast::Block* b);
     bool declarations_done_ = false;
 
-    // ----- Fehlererholung -----
+    // ----- Error recovery -----
     Diagnostics diag_;
-    /// Namen, deren Deklaration fehlschlug: Meldungen, die sie nennen, wären Folgefehler.
+    /// Names whose declaration failed: messages that mention them would be follow-up errors.
     std::set<std::string> poisoned_;
-    /// Zusatz für Meldungen aus der gerade geprüften Funktion, z. B. „bei der Instanziierung von …“.
+    /// Suffix for messages from the function currently being checked, e.g. "in the instantiation of …".
     std::string err_context_;
-    /// Fehler merken statt abbrechen (Folgefehler werden verworfen).
+    /// Record errors instead of aborting (follow-up errors are discarded).
     void report(const CompileError& e);
-    /// Führt `f` aus; ein Fehler wird gemeldet und `false` geliefert.
+    /// Runs `f`; an error is reported and `false` is returned.
     template <class F>
     bool guarded(F&& f) {
         try {
@@ -285,10 +285,10 @@ private:
     }
     void poison_item(const ast::Item& item);
 
-    // ----- sema_template.cpp: Templates --------------------------------------
+    // ----- sema_template.cpp: templates --------------------------------------
     int const_depth_ = 0;
-    /// Schon berechnete statische Konstanten `K::wert`, Schlüssel (Besitzer, Feldname).
-    /// Ohne den Cache wird `Fib<N - 1>::wert + Fib<N - 2>::wert` exponentiell oft ausgewertet.
+    /// Already computed static constants `K::wert`, key (owner, field name).
+    /// Without the cache `Fib<N - 1>::wert + Fib<N - 2>::wert` is evaluated exponentially often.
     std::map<std::pair<ClassId, std::string>, int64_t> static_values_;
     int64_t const_value(const ast::Expr& e);
     void declare_template_item(const ast::Item& item);
@@ -316,7 +316,7 @@ private:
                                                           const std::vector<TExprP>& args, Span span);
     FnId instantiate_member_template(ClassId c, size_t k, const std::vector<TemplateValue>& vals, Span span);
     void attach_member_template_def(ClassId c, const ast::Item& item, const std::vector<ast::TemplateParam>& params);
-    /// Methoden und Methoden-Instanzen mit diesem Namen (Namensverdeckung wie bei `find_methods`).
+    /// Methods and method instances with this name (name hiding as in `find_methods`).
     std::optional<std::vector<FnId>> method_candidates(ClassId cls, const std::string& name,
                                                        const std::vector<TExprP>& args, bool has_targs,
                                                        const std::vector<ast::TemplateArg>& targs, Span span);
@@ -332,7 +332,7 @@ private:
     void check_class_complete(ClassId id) const;
     ClassId scoped_class(const ast::Expr& e);
 
-    // ----- sema.cpp: Deklarationen -------------------------------------------
+    // ----- sema.cpp: declarations --------------------------------------------
     void add_builtins();
     Type resolve_type(const ast::AType& t, Span span);
     void require_complete(const Type& t, Span span) const;
@@ -366,7 +366,7 @@ public:
     int64_t const_value_public(const ast::Expr& e) { return const_value(e); }
 
 private:
-    // ----- sema_expr.cpp: Ausdrücke ----------------------------------------
+    // ----- sema_expr.cpp: expressions --------------------------------------
     const Local* lookup_local(const std::string& name) const;
     static TExprP local_expr(const Local& l);
     TExprP this_obj() const;
@@ -409,7 +409,7 @@ private:
     TExprP builtin_binary(ast::BinOp op, const TExprP& l, const TExprP& r, Span span);
     TExprP assign(const ast::Expr& e);
 
-    // ----- sema_stmt.cpp: Anweisungen und Rümpfe ---------------------------
+    // ----- sema_stmt.cpp: statements and bodies ----------------------------
     std::string declare_local(const std::string& name, Type ty, bool konst, LocalMode mode, Span span);
     std::string fresh_temp();
     std::vector<TStmt> block(const std::vector<ast::StmtP>& stmts);
@@ -421,7 +421,7 @@ private:
     void var_decl(const ast::VarDecl& d, std::vector<TStmt>& out);
     void ref_decl(const ast::VarDecl& d, const Type& t, bool c, std::vector<TStmt>& out);
     TFunction check_function(FnId fid);
-    std::map<FnId, TFunction> prechecked_;  // für `auto`-Rückgabe vorab geprüfte Funktionen
+    std::map<FnId, TFunction> prechecked_;  // functions checked in advance for `auto` return
     void ensure_return_type(FnId f, Span span);
     TExprP this_part(const std::string& path, const Type& ty) const;
     std::vector<TStmt> ctor_prologue(ClassId c, const std::vector<ast::MemInit>& inits, Span span);

@@ -1,5 +1,5 @@
-// Semantik, Teil 3: Anweisungen, Funktionsrümpfe und implizit erzeugte
-// Elementfunktionen (Konstruktor-Prolog, Destruktor-Epilog, Kopie, Zuweisung).
+// Semantics, part 3: statements, function bodies and implicitly generated
+// member functions (constructor prologue, destructor epilogue, copy, assignment).
 
 #include <algorithm>
 
@@ -46,7 +46,7 @@ TExprP addr_of(TExprP x, Type ptr_ty) {
     return e;
 }
 
-/// Hilfsklasse: Gültigkeitsbereich für die Dauer eines Blocks.
+/// Helper class: scope for the duration of a block.
 struct ScopeGuard {
     Ctx& cx;
     explicit ScopeGuard(Ctx& c) : cx(c) { cx.scopes.emplace_back(); }
@@ -57,7 +57,7 @@ struct ScopeGuard {
 
 std::string Sema::declare_local(const std::string& name, Type ty, bool konst, LocalMode mode, Span span) {
     auto& scope = cx_.scopes.back();
-    if (scope.count(name)) fail("`" + name + "` ist in diesem Block schon deklariert", span);
+    if (scope.count(name)) fail("`" + name + "` is already declared in this block", span);
     std::string c = c_safe(name);
     scope[name] = Local{std::move(ty), konst, c, mode};
     return c;
@@ -70,9 +70,9 @@ std::vector<TStmt> Sema::block(const std::vector<ast::StmtP>& stmts) {
     std::vector<TStmt> out;
     std::vector<std::string> poisoned_here;
     for (const auto& s : stmts) {
-        // Fehler pro Anweisung melden und mit der nächsten weitermachen. Scheitert
-        // eine Deklaration, wären spätere Meldungen zu ihren Namen nur Folgefehler –
-        // bis zum Ende dieses Blocks, wo der Name ohnehin nicht mehr gilt.
+        // Report errors per statement and continue with the next one. If
+        // a declaration fails, later messages about its names would only be follow-up errors –
+        // until the end of this block, where the name is no longer valid anyway.
         if (!guarded([&] { stmt(*s, out); }) && s->kind == SK::Decl) {
             for (const auto& d : s->decls)
                 if (poisoned_.insert(d.name).second) poisoned_here.push_back(d.name);
@@ -148,7 +148,7 @@ void Sema::stmt(const ast::Stmt& s, std::vector<TStmt>& out) {
         }
         case SK::Break:
         case SK::Continue:
-            if (cx_.loops == 0) fail("`break`/`continue` ausserhalb einer Schleife", s.span);
+            if (cx_.loops == 0) fail("`break`/`continue` outside of a loop", s.span);
             out.push_back(stmt_of(s.kind == SK::Break ? TSK::Break : TSK::Continue));
             return;
         case SK::Return: return_stmt(s, out);
@@ -158,11 +158,11 @@ void Sema::stmt(const ast::Stmt& s, std::vector<TStmt>& out) {
 
 void Sema::return_stmt(const ast::Stmt& s, std::vector<TStmt>& out) {
     if (cx_.auto_ret && s.e) {
-        // `auto`: das erste `return` legt den Typ fest (Wert ohne Referenz, Array → Zeiger)
+        // `auto`: the first `return` fixes the type (value without reference, array → pointer)
         TExprP probe = expr(*s.e);
         Type t = probe->ty;
         if (t.is(TypeKind::Array)) t = Type::ptr(t.elem(), probe->konst);
-        if (t.is(TypeKind::NullPtr) || t.is(TypeKind::Ostream)) fail("Rückgabetyp kann nicht abgeleitet werden", s.span);
+        if (t.is(TypeKind::NullPtr) || t.is(TypeKind::Ostream)) fail("return type cannot be deduced", s.span);
         cx_.ret = t;
         cx_.auto_ret = false;
     } else if (cx_.auto_ret) {
@@ -172,14 +172,14 @@ void Sema::return_stmt(const ast::Stmt& s, std::vector<TStmt>& out) {
     const Type ret = cx_.ret;
     TStmt r = stmt_of(TSK::Return);
     if (!s.e) {
-        if (!ret.is_void()) fail("`return` ohne Wert in einer Funktion mit Rückgabewert", s.span);
+        if (!ret.is_void()) fail("`return` without a value in a function with a return value", s.span);
         out.push_back(r);
         return;
     }
     const ast::Expr& e = *s.e;
     TExprP v = expr(e);
     if (ret.is_void()) {
-        if (!v->ty.is_void()) fail("`void`-Funktion kann keinen Wert zurückgeben", e.span);
+        if (!v->ty.is_void()) fail("`void` function cannot return a value", e.span);
         out.push_back(expr_stmt(v));
         out.push_back(r);
         return;
@@ -187,16 +187,16 @@ void Sema::return_stmt(const ast::Stmt& s, std::vector<TStmt>& out) {
     if (ret.is(TypeKind::Ref)) {
         const Type& t = ret.elem();
         if (t.is(TypeKind::Ostream)) {
-            if (!v->ty.is(TypeKind::Ostream)) fail("hier wird ein Stream zurückgegeben", e.span);
+            if (!v->ty.is(TypeKind::Ostream)) fail("a stream is returned here", e.span);
             r.e = v;
             out.push_back(r);
             return;
         }
-        if (!v->lvalue || (v->konst && !ret.konst)) fail("Referenz-Rückgabe braucht ein (veränderbares) Objekt", e.span);
+        if (!v->lvalue || (v->konst && !ret.konst)) fail("reference return needs a (modifiable) object", e.span);
         TExprP target;
         if (t.is_class() && v->ty.is_class()) target = class_value(v, t.cls, e.span);
         else if (t == v->ty) target = v;
-        else fail("`" + type_name(v->ty) + "` passt nicht zum Rückgabetyp `" + type_name(ret) + "`", e.span);
+        else fail("`" + type_name(v->ty) + "` does not match the return type `" + type_name(ret) + "`", e.span);
         r.e = addr_of(target, Type::ptr(target->ty, false));
         out.push_back(r);
         return;
@@ -233,13 +233,13 @@ void Sema::var_decl(const ast::VarDecl& d, std::vector<TStmt>& out) {
         if ((d.init.kind == ast::Init::Paren || d.init.kind == ast::Init::Brace) && d.init.list.size() == 1) {
             return *d.init.list[0];
         }
-        fail(std::string(what) + " braucht genau einen Initialisierer", span);
+        fail(std::string(what) + " needs exactly one initializer", span);
     };
     if (d.ty.kind == ast::AType::Auto) {
         TExprP v = expr(single("`auto`"));
         Type ty = v->ty;
         if (ty.is_void() || ty.is(TypeKind::NullPtr) || ty.is(TypeKind::Ostream)) {
-            fail("Typ kann hier nicht abgeleitet werden", span);
+            fail("type cannot be deduced here", span);
         }
         if (ty.is(TypeKind::Array)) ty = Type::ptr(ty.elem(), v->konst);
         if (ty.is_class()) require_concrete(ty.cls, span);
@@ -255,7 +255,7 @@ void Sema::var_decl(const ast::VarDecl& d, std::vector<TStmt>& out) {
         return;
     }
     if (ty.is_void() || ty.is(TypeKind::Ostream) || ty.is(TypeKind::NullPtr)) {
-        fail("Variable vom Typ `" + type_name(ty) + "` ist nicht erlaubt", span);
+        fail("variable of type `" + type_name(ty) + "` is not allowed", span);
     }
     if (ty.is_class()) {
         require_complete(ty, span);
@@ -263,12 +263,12 @@ void Sema::var_decl(const ast::VarDecl& d, std::vector<TStmt>& out) {
     }
     if (ty.is(TypeKind::Array) && ty.len == 0) {
         if (d.init.kind != ast::Init::Brace || d.init.list.empty()) {
-            fail("Array ohne Länge braucht eine Initialisierungsliste", span);
+            fail("array without a length needs an initializer list", span);
         }
         ty = Type::array(ty.elem(), d.init.list.size());
     }
     if (d.konst && d.init.kind == ast::Init::None && !ty.is_class()) {
-        fail("`const`-Variable `" + d.name + "` muss initialisiert werden", span);
+        fail("`const` variable `" + d.name + "` must be initialized", span);
     }
     VarInitP init = init_for(ty, d.init, span);
     auto destroy = destroy_of(ty);
@@ -276,18 +276,18 @@ void Sema::var_decl(const ast::VarDecl& d, std::vector<TStmt>& out) {
     out.push_back(decl_stmt(name, ty, init, destroy));
 }
 
-/// `T& r = x;` wird zu `T* r = &x;` – bei `const T&` auf einen temporären
-/// Wert wird dieser in einer versteckten Variable verlängert.
+/// `T& r = x;` becomes `T* r = &x;` – for `const T&` to a temporary
+/// value, the value's lifetime is extended in a hidden variable.
 void Sema::ref_decl(const ast::VarDecl& d, const Type& t, bool c, std::vector<TStmt>& out) {
     Span span = d.span;
     const ast::Expr* e = nullptr;
     if (d.init.kind == ast::Init::Assign) e = d.init.expr.get();
     else if ((d.init.kind == ast::Init::Paren || d.init.kind == ast::Init::Brace) && d.init.list.size() == 1)
         e = d.init.list[0].get();
-    else fail("eine Referenz braucht genau einen Initialisierer", span);
+    else fail("a reference needs exactly one initializer", span);
     TExprP v = expr(*e);
     if (t.is(TypeKind::Ostream)) {
-        if (!v->ty.is(TypeKind::Ostream)) fail("hier wird ein Stream erwartet", e->span);
+        if (!v->ty.is(TypeKind::Ostream)) fail("a stream is expected here", e->span);
         std::string name = declare_local(d.name, Type::ostream(), false, LocalMode::Direct, span);
         out.push_back(decl_stmt(name, Type::ostream(), vi_expr(v), std::nullopt));
         return;
@@ -299,24 +299,24 @@ void Sema::ref_decl(const ast::VarDecl& d, const Type& t, bool c, std::vector<TS
     } else if (t == v->ty && bindable) {
         target = v;
     } else if (c) {
-        // Lebensdauerverlängerung eines temporären Werts
+        // lifetime extension of a temporary value
         std::string tmp = fresh_temp();
         VarInitP init;
         if (t.is_class()) init = vi_expr(class_value(v, t.cls, e->span));
         else if (t.is_scalar()) init = vi_expr(convert(v, t, e->span));
-        else fail("ungültige Referenz", span);
+        else fail("invalid reference", span);
         out.push_back(decl_stmt(tmp, t, init, destroy_of(t)));
         target = mk_lv(TKind::Var, t, true);
         target->s = tmp;
     } else {
-        fail("`" + type_name(v->ty) + "` kann nicht an `" + type_name(t) + "&` gebunden werden", e->span);
+        fail("`" + type_name(v->ty) + "` cannot be bound to `" + type_name(t) + "&`", e->span);
     }
     Type pty = Type::ptr(t, false);
     std::string name = declare_local(d.name, t, c, LocalMode::Deref, span);
     out.push_back(decl_stmt(name, pty, vi_expr(addr_of(target, pty)), std::nullopt));
 }
 
-// ----- Funktionen ------------------------------------------------------------
+// ----- Functions -------------------------------------------------------------
 
 TFunction Sema::check_function(FnId fid) {
     const Func f = funcs_[fid];
@@ -363,7 +363,7 @@ TFunction Sema::check_function(FnId fid) {
             lty = p.ty;
         }
         std::string cname;
-        if (f.implicit) cname = "other";  // implizite Kopierfunktionen sprechen ihn so an
+        if (f.implicit) cname = "other";  // implicit copy functions refer to it this way
         else if (p.name) cname = declare_local(*p.name, lty, konst, mode, p.span);
         else cname = "_p" + std::to_string(i);
         tf.params.emplace_back(cname, cty);
@@ -384,7 +384,7 @@ TFunction Sema::check_function(FnId fid) {
         return tf;
     }
     const Body& b = *f.body;
-    fill_body(b.block);  // aufgeschobener Rumpf einer Template-Instanz
+    fill_body(b.block);  // deferred body of a template instance
     if (f.kind == FnKind::Ctor) {
         static const std::vector<ast::MemInit> none;
         tf.body = ctor_prologue(*f.cls, b.inits ? *b.inits : none, f.span);
@@ -397,7 +397,7 @@ TFunction Sema::check_function(FnId fid) {
         tf.body = block(b.block->stmts);
     }
     if (f.auto_ret) {
-        // Rückgabetyp steht jetzt fest (ohne `return`: void)
+        // the return type is now fixed (without `return`: void)
         Type ret = cx_.ret;
         Func& g = funcs_[fid];
         g.ret = ret;
@@ -415,7 +415,7 @@ TFunction Sema::check_function(FnId fid) {
 void Sema::ensure_return_type(FnId f, Span span) {
     if (!funcs_[f].auto_ret) return;
     if (funcs_[f].ret_deducing) {
-        fail("Rückgabetyp von `" + funcs_[f].name + "` ist noch nicht bekannt (Aufruf vor dem ersten `return`)", span);
+        fail("return type of `" + funcs_[f].name + "` is not known yet (call before the first `return`)", span);
     }
     funcs_[f].ret_deducing = true;
     Ctx saved = cx_;
@@ -426,10 +426,10 @@ void Sema::ensure_return_type(FnId f, Span span) {
     cx_ = saved;
     err_context_ = saved_context;
     funcs_[f].ret_deducing = false;
-    // Rückgabetyp unsicher: Aufrufe der Funktion nicht weiter beanstanden
+    // return type uncertain: do not complain further about calls to the function
     if (!ok || diag_.size() != errors) {
         poisoned_.insert(funcs_[f].name);
-        fail("Rückgabetyp von `" + funcs_[f].name + "` unbekannt", span);
+        fail("return type of `" + funcs_[f].name + "` unknown", span);
     }
 }
 
@@ -440,24 +440,24 @@ TExprP Sema::this_part(const std::string& path, const Type& ty) const {
     return e;
 }
 
-/// Basis, vtable-Zeiger und Felder initialisieren – in der
-/// Deklarationsreihenfolge, wie es C++ vorschreibt.
+/// Initialize base, vtable pointer and fields – in
+/// declaration order, as C++ requires.
 std::vector<TStmt> Sema::ctor_prologue(ClassId c, const std::vector<ast::MemInit>& inits, Span span) {
     const Class cls = classes_[c];
     std::optional<std::string> base_name;
     if (cls.base) base_name = short_name(*cls.base);
     for (size_t i = 0; i < inits.size(); ++i) {
         const ast::MemInit& mi = inits[i];
-        // `Tupel<Rest...>(r...)` in `Tupel<T, Rest...>`: gleicher Templatename, aber die Basis
+        // `Tupel<Rest...>(r...)` in `Tupel<T, Rest...>`: same template name, but the base
         if (mi.name == short_name(c) && mi.name != base_name) {
-            fail("delegierende Konstruktoren werden nicht unterstützt", mi.span);
+            fail("delegating constructors are not supported", mi.span);
         }
         bool is_field = std::any_of(cls.fields.begin(), cls.fields.end(), [&](const FieldInfo& f) { return f.name == mi.name; });
         if (mi.name != base_name && !is_field) {
-            fail("`" + mi.name + "` ist weder Basisklasse noch Feld von `" + cls.name + "`", mi.span);
+            fail("`" + mi.name + "` is neither a base class nor a field of `" + cls.name + "`", mi.span);
         }
         for (size_t j = 0; j < i; ++j)
-            if (inits[j].name == mi.name) fail("`" + mi.name + "` wird doppelt initialisiert", mi.span);
+            if (inits[j].name == mi.name) fail("`" + mi.name + "` is initialized twice", mi.span);
     }
     auto find = [&](const std::string& name) -> const ast::MemInit* {
         for (const auto& m : inits)
@@ -484,13 +484,13 @@ std::vector<TStmt> Sema::ctor_prologue(ClassId c, const std::vector<ast::MemInit
             if (f.ty.is_class()) {
                 init = ctor_init(f.ty.cls, exprs(mi->args), false, mi->span);
             } else if (f.ty.is(TypeKind::Array)) {
-                fail("Array-Felder können nicht in der Initialisierungsliste stehen", mi->span);
+                fail("array fields cannot appear in the initializer list", mi->span);
             } else if (mi->args.empty()) {
                 init = vi(VIK::Zero);
             } else if (mi->args.size() == 1) {
                 init = vi_expr(convert(expr(*mi->args[0]), f.ty, mi->args[0]->span));
             } else {
-                fail("zu viele Initialisierer", mi->span);
+                fail("too many initializers", mi->span);
             }
         } else if (f.init) {
             init = init_for(f.ty, *f.init, f.span);
@@ -517,7 +517,7 @@ TExprP Sema::other_part(ClassId c, const std::string& path, const Type& ty) cons
     return e;
 }
 
-/// Implizit erzeugter Kopierkonstruktor: elementweise kopieren.
+/// Implicitly generated copy constructor: copy member-wise.
 std::vector<TStmt> Sema::implicit_copy(ClassId c) const {
     const Class& cls = classes_[c];
     std::vector<TStmt> out;
@@ -537,7 +537,7 @@ std::vector<TStmt> Sema::implicit_copy(ClassId c) const {
     return out;
 }
 
-/// Implizit erzeugter Zuweisungsoperator: elementweise zuweisen.
+/// Implicitly generated assignment operator: assign member-wise.
 std::vector<TStmt> Sema::implicit_assign(ClassId c, Span span) {
     const Class cls = classes_[c];
     std::vector<std::pair<std::string, Type>> parts;
@@ -577,7 +577,7 @@ std::vector<TStmt> Sema::vptr_reset(ClassId c) const {
     return out;
 }
 
-/// Nach dem Destruktorrumpf: Felder rückwärts, dann die Basis zerstören.
+/// After the destructor body: destroy the fields backwards, then the base.
 std::vector<TStmt> Sema::dtor_epilogue(ClassId c) const {
     const Class& cls = classes_[c];
     std::vector<TStmt> out;

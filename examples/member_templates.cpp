@@ -1,8 +1,8 @@
-// Member-Templates: Methoden- und Konstruktor-Templates in Klassen und Klassentemplates.
+// Member templates: method and constructor templates in classes and class templates.
 #include <iostream>
 using namespace std;
 
-// --- Member-Templates in einer gewöhnlichen Klasse
+// --- Member templates in an ordinary class
 class Protokoll {
 public:
     Protokoll(const char* name) : name_(name), zeilen_(0) {}
@@ -12,12 +12,12 @@ public:
         cout << name_ << "[" << ++zeilen_ << "]: " << wert << endl;
     }
 
-    void schreibe(bool b) {                       // gewöhnliche Methode hat Vorrang
+    void schreibe(bool b) {                       // the ordinary method takes precedence
         cout << name_ << "[" << ++zeilen_ << "]: " << (b ? "ja" : "nein") << endl;
     }
 
     template <typename T, typename... Rest>
-    void alle(const T& erstes, const Rest&... rest);   // Definition ausserhalb
+    void alle(const T& erstes, const Rest&... rest);   // definition outside the class
 
     template <typename T>
     static T doppelt(T x) { return x + x; }
@@ -39,14 +39,14 @@ void Protokoll::alle(const T& erstes, const Rest&... rest) {
     alle(rest...);
 }
 
-// --- Member-Templates in einem Klassentemplate
+// --- Member templates in a class template
 template <typename T>
 class Box {
 public:
     Box(T w) : wert_(w) {}
 
     template <typename U>
-    Box(const Box<U>& andere) : wert_(static_cast<T>(andere.wert())) {    // umwandelnder Konstruktor
+    Box(const Box<U>& andere) : wert_(static_cast<T>(andere.wert())) {    // converting constructor
         cout << "(umgewandelt) ";
     }
 

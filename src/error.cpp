@@ -9,7 +9,7 @@ namespace cpp2c {
 std::string CompileError::render(const std::string& main_src, const std::string& main_file) const {
     const std::string& src = origin_ ? origin_->text : main_src;
     const std::string& file = origin_ ? origin_->path : main_file;
-    // Zeile heraussuchen
+    // find the line
     std::string line_text;
     int line = 1;
     size_t start = 0;
@@ -23,19 +23,19 @@ std::string CompileError::render(const std::string& main_src, const std::string&
             start = i + 1;
         }
     }
-    // Markierung: so viele Zeichen (nicht Bytes) wie bis zur Spalte
+    // marker: as many characters (not bytes) as up to the column
     std::string marker;
     int chars = 0;
     for (unsigned char c : line_text) {
         if (chars >= span_.col - 1) break;
-        if ((c & 0xC0) == 0x80) continue;  // UTF-8-Folgebyte
+        if ((c & 0xC0) == 0x80) continue;  // UTF-8 continuation byte
         marker += (c == '\t') ? '\t' : ' ';
         ++chars;
     }
     std::string num = std::to_string(span_.line);
     std::string pad(num.size(), ' ');
     std::ostringstream os;
-    os << "fehler: " << msg_ << "\n"
+    os << "error: " << msg_ << "\n"
        << pad << "--> " << file << ":" << span_.line << ":" << span_.col << "\n"
        << pad << " |\n"
        << num << " | " << line_text << "\n"
@@ -49,7 +49,7 @@ std::string CompileErrors::render(const std::string& main_src, const std::string
         if (i) out += "\n";
         out += list_[i].render(main_src, main_file);
     }
-    if (list_.size() > 1) out += "\n" + std::to_string(list_.size()) + " Fehler gefunden.\n";
+    if (list_.size() > 1) out += "\n" + std::to_string(list_.size()) + " errors found.\n";
     return out;
 }
 
@@ -66,13 +66,13 @@ void Diagnostics::add(const CompileError& e) {
 
 void Diagnostics::raise_if_any() const {
     if (list_.empty()) return;
-    // In Quelltext-Reihenfolge (Hauptdatei zuerst, dann eingebundene Dateien)
+    // in source order (main file first, then included files)
     std::vector<CompileError> all = list_;
     std::stable_sort(all.begin(), all.end(), [](const CompileError& a, const CompileError& b) {
         auto key = [](const Span& s) { return std::tuple(s.file, s.line, s.col); };
         return key(a.span()) < key(b.span());
     });
-    if (limit_) all.emplace_back("zu viele Fehler, Übersetzung abgebrochen", all.back().span());
+    if (limit_) all.emplace_back("too many errors, translation aborted", all.back().span());
     if (all.size() == 1) throw all.front();
     throw CompileErrors(std::move(all));
 }

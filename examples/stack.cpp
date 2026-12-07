@@ -1,4 +1,4 @@
-// Ein Stapel mit festem Array, Operatorüberladung und Kopien.
+// A stack with a fixed array, operator overloading and copies.
 #include <cstdio>
 
 class Stapel {

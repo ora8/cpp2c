@@ -1,17 +1,17 @@
-// ref_count_ptr: geteilter Besitz mit einfachem, NICHT atomarem Referenzzähler.
+// ref_count_ptr: shared ownership with a simple, NON-atomic reference count.
 //
-// Gegenstück zu Rusts `Rc<T>` (std::shared_ptr entspricht eher `Arc<T>`).
-// Nicht threadsicher: Ein ref_count_ptr und alle seine Kopien dürfen nur
-// von einem Thread benutzt werden.
+// Counterpart to Rust's `Rc<T>` (std::shared_ptr corresponds more to `Arc<T>`).
+// Not thread-safe: a ref_count_ptr and all its copies may only be used
+// by one thread.
 //
-// Bewusst weggelassen (im Gegensatz zu std::shared_ptr):
-//   - weak_ptr, eigene Deleter, Aliasing-Konstruktor
-//   - Umwandlung ref_count_ptr<Abgeleitet> → ref_count_ptr<Basis>
-// Dafür liegen Zähler und Objekt in EINER Allokation (wie bei make_shared),
-// und ein ref_count_ptr ist nur einen Zeiger gross (std::shared_ptr: zwei).
+// Deliberately omitted (compared to std::shared_ptr):
+//   - weak_ptr, custom deleters, aliasing constructor
+//   - conversion ref_count_ptr<Derived> → ref_count_ptr<Base>
+// In exchange, counter and object live in ONE allocation (as with make_shared),
+// and a ref_count_ptr is only one pointer in size (std::shared_ptr: two).
 //
-// T darf bei der Deklaration unvollständig sein (`struct X { ref_count_ptr<X> next; }`),
-// erst Erzeugen und Zerstören brauchen den vollständigen Typ.
+// T may be incomplete at declaration (`struct X { ref_count_ptr<X> next; }`),
+// only creation and destruction need the complete type.
 #pragma once
 
 #include <cstddef>
@@ -40,8 +40,8 @@ class ref_count_ptr {
     static void release(Block* b) noexcept {
         if (b && --b->count == 0) delete b;
     }
-    // Erst umhängen, dann das alte Objekt freigeben: Dessen Destruktor darf
-    // so auch die Quelle der Zuweisung zerstören (`p = p->next`).
+    // Rewire first, then release the old object: its destructor may thus
+    // also destroy the source of the assignment (`p = p->next`).
     void replace(Block* n) noexcept { release(std::exchange(b_, n)); }
 
     template <class U, class... A>
@@ -54,7 +54,7 @@ public:
     ref_count_ptr(const ref_count_ptr& o) noexcept : b_(o.b_) { inc(); }
     ref_count_ptr(ref_count_ptr&& o) noexcept : b_(std::exchange(o.b_, nullptr)) {}
 
-    // Korrekt auch bei Selbstzuweisung (p = p, p = std::move(p)).
+    // Correct also for self-assignment (p = p, p = std::move(p)).
     ref_count_ptr& operator=(const ref_count_ptr& o) noexcept {
         o.inc();
         replace(o.b_);
@@ -80,7 +80,7 @@ public:
     friend bool operator==(const ref_count_ptr& x, std::nullptr_t) noexcept { return x.b_ == nullptr; }
 };
 
-/// Erzeugt das Objekt zusammen mit dem Zähler in einer einzigen Allokation.
+/// Creates the object together with the counter in a single allocation.
 template <class T, class... A>
 ref_count_ptr<T> make_ref_count_ptr(A&&... a) {
     return ref_count_ptr<T>(new typename ref_count_ptr<T>::Block(std::forward<A>(a)...));

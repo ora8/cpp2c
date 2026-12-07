@@ -1,8 +1,8 @@
-// Rundgang durch weitere Sprachmittel.
+// A tour of further language features.
 #include <iostream>
 using namespace std;
 
-struct Vektor {            // Aggregat: alles öffentlich, kein Konstruktor
+struct Vektor {            // aggregate: everything public, no constructor
     double x;
     double y;
 };
@@ -30,7 +30,7 @@ private:
 
 Text erzeuge(const char* s) {
     Text t(s);
-    return t;                // benannter Wert: Kopie (ohne NRVO)
+    return t;                // named value: copy (without NRVO)
 }
 
 class Zaehler {

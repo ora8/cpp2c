@@ -1,4 +1,4 @@
-// Codegenerierung: TIR → C11.
+// Code generation: TIR → C11.
 #pragma once
 
 #include <string>
@@ -7,12 +7,12 @@
 
 namespace cpp2c {
 
-/// Erzeugt das vollständige C-Programm.
+/// Generates the complete C program.
 std::string generate(const TProgram& program);
 
-/// C-Zeichenkettenliteral (UTF-8 bleibt lesbar erhalten).
+/// C string literal (UTF-8 is kept readable).
 std::string c_string(const std::string& bytes);
-/// C-Zeichenliteral.
+/// C character literal.
 std::string c_char(unsigned char b);
 
 }  // namespace cpp2c

@@ -1,4 +1,4 @@
-// Polymorphie: abstrakte Basisklasse, virtuelle Methoden, virtueller Destruktor.
+// Polymorphism: abstract base class, virtual methods, virtual destructor.
 #include <iostream>
 using namespace std;
 

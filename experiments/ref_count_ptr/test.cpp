@@ -1,5 +1,5 @@
-// Korrektheitstests für ref_count_ptr. Mit -fsanitize=address,undefined übersetzen,
-// dann fallen Lecks, doppelte Freigaben und Zugriffe auf Freigegebenes auf.
+// Correctness tests for ref_count_ptr. Compile with -fsanitize=address,undefined,
+// then leaks, double frees and use-after-free are detected.
 #include "../../src/ref_count_ptr.hpp"
 
 #include <cassert>
@@ -11,7 +11,7 @@
 using cpp2c::make_ref_count_ptr;
 using cpp2c::ref_count_ptr;
 
-static int lebend = 0;  // wie viele Zaehler-Objekte gerade existieren
+static int lebend = 0;  // how many Zaehler (counter) objects exist right now
 
 struct Zaehler {
     int wert;
@@ -20,7 +20,7 @@ struct Zaehler {
 };
 
 int main() {
-    {  // Erzeugen, Kopieren, Zerstören
+    {  // create, copy, destroy
         auto a = make_ref_count_ptr<Zaehler>(42);
         assert(a.use_count() == 1 && a->wert == 42 && lebend == 1);
         {
@@ -31,28 +31,33 @@ int main() {
     }
     assert(lebend == 0);
 
-    {  // Verschieben fasst den Zähler nicht an
+    {  // moving does not touch the counter
         auto a = make_ref_count_ptr<Zaehler>(1);
         ref_count_ptr<Zaehler> b = std::move(a);
         assert(a == nullptr && !a && b.use_count() == 1);
     }
     assert(lebend == 0);
 
-    {  // Zuweisung, auch an sich selbst
+    {  // assignment, also to itself
         auto a = make_ref_count_ptr<Zaehler>(1);
         auto b = make_ref_count_ptr<Zaehler>(2);
-        b = a;  // altes Objekt 2 wird freigegeben
+        b = a;  // old object 2 is released
         assert(lebend == 1 && a.use_count() == 2 && b->wert == 1);
-        b = b;
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpragmas"
+#pragma GCC diagnostic ignored "-Wself-assign-overloaded"
+#pragma GCC diagnostic ignored "-Wself-move"
+        b = b;  // intentional self-assignment
         assert(b.use_count() == 2);
-        b = std::move(b);
+        b = std::move(b);  // intentional self-move
+#pragma GCC diagnostic pop
         assert(lebend == 1);
         a.reset();
         assert(b.use_count() == 1 && b->wert == 1);
     }
     assert(lebend == 0);
 
-    {  // In Containern
+    {  // in containers
         auto a = make_ref_count_ptr<Zaehler>(7);
         std::vector<ref_count_ptr<Zaehler>> v(1000, a);
         assert(a.use_count() == 1001);
@@ -63,7 +68,7 @@ int main() {
     }
     assert(lebend == 0);
 
-    {  // Mit const T, wie das HideSet in cpp2c
+    {  // with const T, like the HideSet in cpp2c
         using Hide = ref_count_ptr<const std::set<std::string>>;
         Hide h = make_ref_count_ptr<const std::set<std::string>>(std::set<std::string>{"A", "B"});
         Hide k = h;
@@ -72,18 +77,18 @@ int main() {
         assert(leer.get() == nullptr && leer.use_count() == 0);
     }
 
-    {  // Zuweisung, die ihre eigene Quelle freigibt; unvollständiger Typ
+    {  // assignment that releases its own source; incomplete type
         struct Knoten {
             int wert;
             ref_count_ptr<Knoten> next;
         };
         auto p = make_ref_count_ptr<Knoten>(Knoten{1, make_ref_count_ptr<Knoten>(Knoten{2, nullptr})});
-        p = p->next;  // Knoten 1 stirbt, mit ihm die Quelle `p->next`
+        p = p->next;  // node 1 dies, and with it the source `p->next`
         assert(p->wert == 2 && p.use_count() == 1);
         p = std::move(p->next);
         assert(!p);
     }
 
     static_assert(sizeof(ref_count_ptr<int>) == sizeof(void*));
-    std::puts("Alle ref_count_ptr-Tests bestanden.");
+    std::puts("All ref_count_ptr tests passed.");
 }

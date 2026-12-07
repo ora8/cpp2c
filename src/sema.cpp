@@ -1,5 +1,5 @@
-// Semantik, Teil 1: Deklarationen, Klassen, vtables, implizite Elemente,
-// C-Namen und das Zusammensetzen des Ergebnisses.
+// Semantics, part 1: declarations, classes, vtables, implicit members,
+// C names and assembling the result.
 
 #include <algorithm>
 #include <functional>
@@ -15,9 +15,9 @@ namespace sema {
 
 namespace {
 
-/// Namen, die im erzeugten C-Code schon vergeben sind (Schlüsselwörter von C,
-/// Funktionen und Makros aus stdio.h, stdlib.h, string.h, math.h).
-constexpr std::string_view C_RESERVED[] = {  // string_view: Vergleich ohne strlen
+/// Names that are already taken in the generated C code (keywords of C,
+/// functions and macros from stdio.h, stdlib.h, string.h, math.h).
+constexpr std::string_view C_RESERVED[] = {  // string_view: comparison without strlen
     "restrict", "_Bool", "_Noreturn", "NULL", "EOF", "stdin", "stdout", "stderr", "errno",
     "assert", "printf", "fprintf", "sprintf", "snprintf", "puts", "fputs", "putchar", "fputc",
     "getchar", "fflush", "fopen", "fclose", "remove", "rename", "malloc", "calloc", "realloc",
@@ -32,7 +32,7 @@ bool starts_with(const std::string& s, const std::string& p) { return s.rfind(p,
 }  // namespace
 
 std::string c_safe(const std::string& name) {
-    // Hash-Menge statt linearer Suche: c_safe läuft für jeden lokalen Namen und jedes Feld.
+    // hash set instead of linear search: c_safe runs for every local name and every field.
     static const std::unordered_set<std::string_view> reserved_names(std::begin(C_RESERVED), std::end(C_RESERVED));
     bool reserved = reserved_names.count(name) > 0;
     if (reserved || (!name.empty() && name[0] == '_')) return name + "_";
@@ -53,11 +53,11 @@ std::string op_word(const std::string& sym, bool unary) {
     return "op";
 }
 
-// ----- Einstieg ------------------------------------------------------------------
+// ----- Entry point ---------------------------------------------------------------
 
 TProgram Sema::run(const ast::Program& program) {
-    // TIR-Knoten und die bei der Instanziierung erzeugten AST-Knoten kommen in
-    // diese Arena; das Ergebnis hält sie am Leben.
+    // TIR nodes and the AST nodes created during instantiation go into
+    // this arena; the result keeps it alive.
     auto arena = std::make_shared<Arena>();
     ArenaScope scope(*arena);
     add_builtins();
@@ -95,8 +95,8 @@ void Sema::report(const CompileError& e) {
     } else {
         diag_.add(e);
     }
-    // Endlosrekursion: jede schon erzeugte Instanz würde sie von neuem auslösen
-    if (e.msg().find("zu tief verschachtelt") != std::string::npos) throw Diagnostics::Fatal{};
+    // endless recursion: every instance already created would trigger it again
+    if (e.msg().find("nested too deeply") != std::string::npos) throw Diagnostics::Fatal{};
 }
 
 void Sema::poison_item(const ast::Item& item) {
@@ -147,19 +147,19 @@ void Sema::add_builtins() {
     }
 }
 
-// ----- Typen -----------------------------------------------------------------
+// ----- Types -----------------------------------------------------------------
 
 Type Sema::resolve_type(const ast::AType& t, Span span) {
     switch (t.kind) {
         case ast::AType::Void: return Type::void_();
         case ast::AType::PrimT: return Type::of(t.prim);
         case ast::AType::Ostream: return Type::ostream();
-        case ast::AType::Auto: fail("`auto` ist hier nicht erlaubt", span);
+        case ast::AType::Auto: fail("`auto` is not allowed here", span);
         case ast::AType::Class: {
             auto it = class_ids_.find(t.name);
-            if (it == class_ids_.end()) fail("unbekannte Klasse `" + t.name + "`", span);
+            if (it == class_ids_.end()) fail("unknown class `" + t.name + "`", span);
             const Class& c = classes_[it->second];
-            // private verschachtelte Klasse ausserhalb benutzt?
+            // private nested class used from outside?
             if (c.outer && c.member_access != Access::Public && cx_.fid) {
                 check_access(*c.outer, c.member_access, t.name.substr(t.name.rfind("::") + 2), span);
             }
@@ -168,34 +168,34 @@ Type Sema::resolve_type(const ast::AType& t, Span span) {
         case ast::AType::Nested: {
             ClassId o = resolve_type(*t.inner, span).cls;
             auto it = class_ids_.find(classes_[o].key + "::" + t.name);
-            if (it == class_ids_.end()) fail("`" + classes_[o].name + "` hat keine verschachtelte Klasse `" + t.name + "`", span);
+            if (it == class_ids_.end()) fail("`" + classes_[o].name + "` has no nested class `" + t.name + "`", span);
             return Type::class_(it->second);
         }
         case ast::AType::TemplateId: return Type::class_(instantiate_class(t.name, t.targs, span));
         case ast::AType::Resolved: return *t.resolved;
-        case ast::AType::TParam: fail("Template-Parameter `" + t.name + "` ausserhalb einer Instanziierung", span);
+        case ast::AType::TParam: fail("template parameter `" + t.name + "` outside of an instantiation", span);
         case ast::AType::Ptr: {
             Type it = resolve_type(*t.inner, span);
-            if (it.is(TypeKind::Ref)) fail("Zeiger auf Referenzen gibt es nicht", span);
+            if (it.is(TypeKind::Ref)) fail("pointers to references do not exist", span);
             return Type::ptr(it, t.konst);
         }
         case ast::AType::Ref: {
             Type it = resolve_type(*t.inner, span);
-            if (it.is(TypeKind::Ref) || it.is_void()) fail("ungültiger Referenztyp", span);
+            if (it.is(TypeKind::Ref) || it.is_void()) fail("invalid reference type", span);
             return Type::ref(it, t.konst);
         }
         case ast::AType::Array: {
             Type it = resolve_type(*t.inner, span);
-            if (!it.is_scalar() && !it.is_class()) fail("Arrays sind nur aus Zahlen, Zeigern und Objekten erlaubt", span);
+            if (!it.is_scalar() && !it.is_class()) fail("arrays are only allowed of numbers, pointers and objects", span);
             if (t.len_expr) {
                 int64_t n = const_value(*t.len_expr);
-                if (n <= 0) fail("Array-Länge muss positiv sein (ist " + std::to_string(n) + ")", span);
+                if (n <= 0) fail("array length must be positive (is " + std::to_string(n) + ")", span);
                 return Type::array(it, static_cast<uint64_t>(n));
             }
             return Type::array(it, t.len.value_or(0));
         }
     }
-    fail("unbekannter Typ", span);
+    fail("unknown type", span);
 }
 
 std::string Sema::type_name(const Type& t) const {
@@ -214,7 +214,7 @@ std::string Sema::type_name(const Type& t) const {
 
 void Sema::require_complete(const Type& t, Span span) const {
     if (t.is_class() && !classes_[t.cls].defined) {
-        fail("Klasse `" + classes_[t.cls].name + "` ist an dieser Stelle noch unvollständig", span);
+        fail("class `" + classes_[t.cls].name + "` is still incomplete at this point", span);
     }
 }
 
@@ -223,7 +223,7 @@ std::optional<std::string> Sema::base_path(ClassId d, ClassId b) const {
     ClassId c = d;
     for (;;) {
         if (c == b) {
-            if (!path.empty()) path.pop_back();  // letzter Punkt
+            if (!path.empty()) path.pop_back();  // last dot
             return path;
         }
         if (!classes_[c].base) return std::nullopt;
@@ -237,10 +237,10 @@ std::vector<Param> Sema::resolve_params(const std::vector<ast::ParamDecl>& param
     for (const auto& p : params) {
         Param q;
         q.ty = resolve_type(p.ty, p.span);
-        if (q.ty.is_void()) fail("Parameter vom Typ `void`", p.span);
+        if (q.ty.is_void()) fail("parameter of type `void`", p.span);
         if (p.name) {
             for (const auto& o : out)
-                if (o.name == p.name) fail("Parameter `" + *p.name + "` ist doppelt", p.span);
+                if (o.name == p.name) fail("parameter `" + *p.name + "` is duplicated", p.span);
         }
         q.name = p.name;
         q.konst = p.konst;
@@ -256,20 +256,20 @@ FnId Sema::add_func(Func f) {
     return funcs_.size() - 1;
 }
 
-// ----- Deklarationen -----------------------------------------------------------
+// ----- Declarations ------------------------------------------------------------
 
 void Sema::declare_item(const ast::Item& item) {
     if (item.is_template) return declare_template_item(item);
-    // Member-Template einer Template-Instanz, ausserhalb definiert (Kopie mit eingesetzten Klassenparametern)
+    // member template of a template instance, defined outside (copy with the class parameters substituted)
     if (!item.member_tparams.empty()) {
         return attach_member_template_def(class_ids_.at(item.class_name), item, item.member_tparams);
     }
-    // Methode einer expliziten Spezialisierung, ausserhalb definiert: `void K<int>::f() {...}`
+    // method of an explicit specialization, defined outside: `void K<int>::f() {...}`
     if ((item.kind == ast::IK::OutOfLine || item.kind == ast::IK::StaticFieldDef) &&
         class_templates_.count(item.class_name)) {
         ClassId id = instantiate_class(item.class_name, item.class_targs, item.span);
         if (!classes_[id].explicit_spec) {
-            fail("`" + classes_[id].name + "` ist keine explizite Spezialisierung – die Definition braucht `template <...>`",
+            fail("`" + classes_[id].name + "` is not an explicit specialization – the definition needs `template <...>`",
                  item.span);
         }
         apply_member_spec(item, id);
@@ -285,10 +285,10 @@ void Sema::declare_item(const ast::Item& item) {
             StaticInfo* st = nullptr;
             for (auto& s : classes_[cid].statics)
                 if (s.name == item.name) st = &s;
-            if (!st) fail("`" + item.class_name + "` hat kein statisches Feld `" + item.name + "`", item.span);
-            if (st->defined) fail("`" + item.class_name + "::" + item.name + "` ist mehrfach definiert", item.span);
+            if (!st) fail("`" + item.class_name + "` has no static field `" + item.name + "`", item.span);
+            if (st->defined) fail("`" + item.class_name + "::" + item.name + "` is defined more than once", item.span);
             if (!(st->ty == t)) {
-                fail("Typ von `" + item.class_name + "::" + item.name + "` stimmt nicht mit der Deklaration überein", item.span);
+                fail("type of `" + item.class_name + "::" + item.name + "` does not match the declaration", item.span);
             }
             st->defined = true;
             st->init = item.init.kind == ast::Init::None ? nullptr : &item.init;
@@ -298,9 +298,9 @@ void Sema::declare_item(const ast::Item& item) {
             for (const auto& d : item.globals) {
                 Type ty = resolve_type(d.ty, d.span);
                 if (!(ty.is_scalar() || (ty.is(TypeKind::Array) && ty.elem().is_scalar()))) {
-                    fail("globale Variablen sind nur für Zahlen, Zeiger und Arrays davon erlaubt", d.span);
+                    fail("global variables are only allowed for numbers, pointers and arrays of them", d.span);
                 }
-                if (globals_.count(d.name)) fail("`" + d.name + "` ist mehrfach definiert", d.span);
+                if (globals_.count(d.name)) fail("`" + d.name + "` is defined more than once", d.span);
                 globals_[d.name] = GlobalVar{c_safe(d.name), ty, d.konst, &d.init, d.span};
                 global_order_.push_back(d.name);
             }
@@ -313,26 +313,26 @@ FnId Sema::declare_free(const ast::FuncDecl& f) {
     std::vector<Param> params = resolve_params(f.params);
     bool auto_ret = f.ret.kind == ast::AType::Auto;
     Type ret = auto_ret ? Type::void_() : resolve_type(f.ret, f.span);
-    if (ret.is(TypeKind::Array)) fail("Funktionen können keine Arrays zurückgeben", f.span);
-    if (f.is_static) fail("`static` bei freien Funktionen wird nicht unterstützt", f.span);
+    if (ret.is(TypeKind::Array)) fail("functions cannot return arrays", f.span);
+    if (f.is_static) fail("`static` on free functions is not supported", f.span);
     if (f.name.is_operator) {
         const std::string& op = f.name.name;
         bool ok = op == "!" ? params.size() == 1
                   : (op == "-" || op == "+") ? (params.size() == 1 || params.size() == 2)
                   : (op == "=" || op == "[]") ? false
                                               : params.size() == 2;
-        if (!ok) fail("`operator" + op + "` hat als freie Funktion die falsche Anzahl Parameter", f.span);
+        if (!ok) fail("`operator" + op + "` has the wrong number of parameters as a free function", f.span);
         bool has_class = std::any_of(params.begin(), params.end(), [](const Param& p) {
             return p.ty.unref().is_class() || p.ty.unref().is(TypeKind::Ostream);
         });
-        if (!has_class) fail("ein überladener Operator braucht einen Klassenparameter", f.span);
+        if (!has_class) fail("an overloaded operator needs a class parameter", f.span);
     }
     if (name == "main") {
         Type argv = Type::ptr(Type::ptr(Type::of(Prim::Char), false), false);
         bool ok_params = params.empty() ||
                          (params.size() == 2 && params[0].ty == Type::of(Prim::Int) && params[1].ty == argv);
         if (!(ret == Type::of(Prim::Int)) || !ok_params) {
-            fail("`main` muss `int main()` oder `int main(int, char**)` sein", f.span);
+            fail("`main` must be `int main()` or `int main(int, char**)`", f.span);
         }
     }
     std::vector<Type> types;
@@ -343,20 +343,20 @@ FnId Sema::declare_free(const ast::FuncDecl& f) {
     for (FnId existing : entry) {
         Func& e = funcs_[existing];
         if (e.param_types() != types) continue;
-        if (!(e.ret == ret)) fail("`" + name + "` wurde mit anderem Rückgabetyp deklariert", f.span);
+        if (!(e.ret == ret)) fail("`" + name + "` was declared with a different return type", f.span);
         if (f.body) {
-            if (e.body) fail("`" + name + "` ist mehrfach definiert", f.span);
+            if (e.body) fail("`" + name + "` is defined more than once", f.span);
             e.body = Body{nullptr, f.body.get()};
         }
         bool new_defaults = std::any_of(params.begin(), params.end(), [](const Param& p) { return p.def; });
         if (new_defaults) {
             bool old_defaults = std::any_of(e.params.begin(), e.params.end(), [](const Param& p) { return p.def; });
-            if (old_defaults) fail("Standardargumente dürfen nur einmal angegeben werden", f.span);
+            if (old_defaults) fail("default arguments may only be given once", f.span);
             e.params = params;
         }
         return existing;
     }
-    if (name == "main" && !entry.empty()) fail("`main` kann nicht überladen werden", f.span);
+    if (name == "main" && !entry.empty()) fail("`main` cannot be overloaded", f.span);
     Func func;
     func.name = name;
     func.kind = FnKind::Free;
@@ -367,13 +367,13 @@ FnId Sema::declare_free(const ast::FuncDecl& f) {
     if (f.body) func.body = Body{nullptr, f.body.get()};
     FnId id = add_func(std::move(func));
     free_fns_[name].push_back(id);
-    if (declarations_done_) name_late_free(id);  // z. B. `friend` in einer späten Template-Instanz
+    if (declarations_done_) name_late_free(id);  // e.g. `friend` in a late template instance
     return id;
 }
 
 ClassId Sema::register_nested(ClassId outer, const ast::ClassDecl& decl, Access access) {
     auto it = class_ids_.find(decl.name);
-    if (it != class_ids_.end()) return it->second;  // schon vorwärts deklariert
+    if (it != class_ids_.end()) return it->second;  // already forward-declared
     const std::string simple = decl.name.substr(decl.name.rfind("::") + 2);
     Class c;
     c.name = classes_[outer].name + "::" + simple;
@@ -397,27 +397,27 @@ bool Sema::is_nested_in(std::optional<ClassId> inner, ClassId outer) const {
 void Sema::declare_class(const ast::ClassDecl& decl) {
     ClassId id = class_ids_.at(decl.name);
     if (decl.forward) return;
-    // Eine Instanziierung kann mitten in einer Funktion ausgelöst werden; die
-    // Deklaration der Klasse gehört aber nicht zu deren Kontext.
+    // An instantiation may be triggered in the middle of a function; the
+    // declaration of the class does not belong to that function's context, though.
     struct CtxGuard {
         Ctx& ref;
         Ctx saved;
         ~CtxGuard() { ref = std::move(saved); }
     } guard{cx_, std::move(cx_)};
     cx_ = Ctx{};
-    if (classes_[id].defined) fail("Klasse `" + decl.name + "` ist mehrfach definiert", decl.span);
+    if (classes_[id].defined) fail("class `" + decl.name + "` is defined more than once", decl.span);
     if (decl.base) {
         if (decl.base->access != Access::Public) {
-            fail("nur `public`-Vererbung wird unterstützt (`class B : public A`)", decl.base->span);
+            fail("only `public` inheritance is supported (`class B : public A`)", decl.base->span);
         }
         ClassId bid = resolve_type(decl.base->type, decl.base->span).cls;
         if (bid == id || !classes_[bid].defined) {
-            fail("Basisklasse `" + decl.base->name + "` ist an dieser Stelle unvollständig", decl.base->span);
+            fail("base class `" + decl.base->name + "` is incomplete at this point", decl.base->span);
         }
         classes_[id].base = bid;
     }
     classes_[id].span = decl.span;
-    // Verschachtelte Klassen zuerst: Felder und Methoden der äusseren Klasse dürfen sie benutzen.
+    // Nested classes first: fields and methods of the outer class may use them.
     for (const auto& m : decl.members)
         if (m.kind == ast::MK::Nested) register_nested(id, *m.nested, m.access);
     for (const auto& m : decl.members)
@@ -431,13 +431,13 @@ void Sema::declare_class(const ast::ClassDecl& decl) {
             mt.func = mt.is_ctor ? nullptr : &m.func;
             mt.ctor = mt.is_ctor ? &m.ctor : nullptr;
             mt.params = &m.tparams;
-            if (!mt.is_ctor && m.func.is_static && m.func.is_const) fail("statische Methoden können nicht `const` sein", m.span);
-            if (mt.is_ctor) classes_[id].has_user_ctor = true;  // unterdrückt den impliziten Standardkonstruktor
+            if (!mt.is_ctor && m.func.is_static && m.func.is_const) fail("static methods cannot be `const`", m.span);
+            if (mt.is_ctor) classes_[id].has_user_ctor = true;  // suppresses the implicit default constructor
             classes_[id].member_templates.push_back(std::move(mt));
             continue;
         }
         switch (m.kind) {
-            case ast::MK::Nested: break;  // schon oben deklariert
+            case ast::MK::Nested: break;  // already declared above
             case ast::MK::Field: declare_field(id, m.decl, m.is_static, m.access); break;
             case ast::MK::Method: {
                 FnId fid = declare_method(id, m.func, m.access);
@@ -446,7 +446,7 @@ void Sema::declare_class(const ast::ClassDecl& decl) {
             }
             case ast::MK::Ctor: declare_ctor(id, m.ctor, m.access); break;
             case ast::MK::Dtor: {
-                if (classes_[id].dtor) fail("mehrere Destruktoren", m.dtor.span);
+                if (classes_[id].dtor) fail("more than one destructor", m.dtor.span);
                 Func f;
                 f.name = "~" + short_name(id);
                 f.kind = FnKind::Dtor;
@@ -476,18 +476,18 @@ void Sema::declare_class(const ast::ClassDecl& decl) {
 
 void Sema::declare_field(ClassId id, const ast::VarDecl& v, bool is_static, Access access) {
     Type ty = resolve_type(v.ty, v.span);
-    if (ty.is(TypeKind::Ref)) fail("Referenzen als Felder werden nicht unterstützt", v.span);
-    if (ty.is_void() || ty.is(TypeKind::Ostream)) fail("ungültiger Feldtyp", v.span);
-    if (ty.is(TypeKind::Array) && ty.len == 0) fail("Array-Feld braucht eine Länge", v.span);
+    if (ty.is(TypeKind::Ref)) fail("references as fields are not supported", v.span);
+    if (ty.is_void() || ty.is(TypeKind::Ostream)) fail("invalid field type", v.span);
+    if (ty.is(TypeKind::Array) && ty.len == 0) fail("array field needs a length", v.span);
     Class& c = classes_[id];
     for (const auto& f : c.fields)
-        if (f.name == v.name) fail("Feld `" + v.name + "` ist mehrfach deklariert", v.span);
+        if (f.name == v.name) fail("field `" + v.name + "` is declared more than once", v.span);
     for (const auto& f : c.statics)
-        if (f.name == v.name) fail("Feld `" + v.name + "` ist mehrfach deklariert", v.span);
+        if (f.name == v.name) fail("field `" + v.name + "` is declared more than once", v.span);
     const ast::Init* init = v.init.kind == ast::Init::None ? nullptr : &v.init;
     if (is_static) {
         if (!ty.is_scalar() && !(ty.is(TypeKind::Array) && ty.elem().is_scalar())) {
-            fail("statische Felder sind nur für Zahlen, Zeiger und Arrays davon erlaubt", v.span);
+            fail("static fields are only allowed for numbers, pointers and arrays of them", v.span);
         }
         StaticInfo s;
         s.name = v.name;
@@ -502,7 +502,7 @@ void Sema::declare_field(ClassId id, const ast::VarDecl& v, bool is_static, Acce
         return;
     }
     const Type& base_ty = ty.is(TypeKind::Array) ? ty.elem() : ty;
-    if (base_ty == Type::class_(id)) fail("eine Klasse kann sich nicht selbst als Feld enthalten", v.span);
+    if (base_ty == Type::class_(id)) fail("a class cannot contain itself as a field", v.span);
     require_complete(base_ty, v.span);
     FieldInfo f;
     f.name = v.name;
@@ -520,25 +520,25 @@ FnId Sema::declare_method(ClassId id, const ast::FuncDecl& f, Access access) {
     std::vector<Param> params = resolve_params(f.params);
     bool auto_ret = f.ret.kind == ast::AType::Auto;
     Type ret = auto_ret ? Type::void_() : resolve_type(f.ret, f.span);
-    if (ret.is(TypeKind::Array)) fail("Methoden können keine Arrays zurückgeben", f.span);
+    if (ret.is(TypeKind::Array)) fail("methods cannot return arrays", f.span);
     if (f.is_static && (f.is_virtual || f.is_const)) {
-        fail("statische Methoden können nicht `virtual` oder `const` sein", f.span);
+        fail("static methods cannot be `virtual` or `const`", f.span);
     }
     if (f.name.is_operator) {
         const std::string& op = f.name.name;
         bool ok = op == "!" ? params.empty() : (op == "-" || op == "+") ? params.size() <= 1 : params.size() == 1;
-        if (!ok || f.is_static) fail("`operator" + op + "` hat als Methode die falsche Anzahl Parameter", f.span);
+        if (!ok || f.is_static) fail("`operator" + op + "` has the wrong number of parameters as a method", f.span);
     }
     std::vector<Type> types;
     for (const auto& p : params) types.push_back(p.ty);
     for (FnId m : classes_[id].methods) {
         const Func& g = funcs_[m];
         if (g.name == name && g.param_types() == types && g.is_const == f.is_const) {
-            fail("`" + name + "` ist mehrfach deklariert", f.span);
+            fail("`" + name + "` is declared more than once", f.span);
         }
     }
     for (const auto& x : classes_[id].fields)
-        if (x.name == name) fail("`" + name + "` ist schon ein Feld", f.span);
+        if (x.name == name) fail("`" + name + "` is already a field", f.span);
     Func func;
     func.name = name;
     func.kind = FnKind::Method;
@@ -563,11 +563,11 @@ void Sema::declare_ctor(ClassId id, const ast::CtorDecl& c, Access access) {
     std::vector<Type> types;
     for (const auto& p : params) types.push_back(p.ty);
     for (FnId f : classes_[id].ctors) {
-        if (funcs_[f].param_types() == types) fail("Konstruktor mit diesen Parametern ist mehrfach deklariert", c.span);
+        if (funcs_[f].param_types() == types) fail("constructor with these parameters is declared more than once", c.span);
     }
     bool is_copy = types.size() == 1 && types[0].is(TypeKind::Ref) && types[0].elem() == Type::class_(id);
     if (types.size() == 1 && types[0] == Type::class_(id)) {
-        fail("Kopierkonstruktor muss eine Referenz nehmen: `T(const T&)`", c.span);
+        fail("copy constructor must take a reference: `T(const T&)`", c.span);
     }
     bool is_default = std::all_of(params.begin(), params.end(), [](const Param& p) { return p.def; });
     Func f;
@@ -581,7 +581,7 @@ void Sema::declare_ctor(ClassId id, const ast::CtorDecl& c, Access access) {
     if (c.is_default) {
         if (types.empty()) f.implicit = Implicit::DefaultCtor;
         else if (is_copy) f.implicit = Implicit::CopyCtor;
-        else fail("`= default` nur für Standard- und Kopierkonstruktor", c.span);
+        else fail("`= default` only for default and copy constructors", c.span);
     } else if (c.body) {
         f.body = Body{&c.inits, c.body.get()};
     }
@@ -681,7 +681,7 @@ void Sema::build_vtable(ClassId id) {
         if (found) {
             size_t i = *found;
             if (!(vt[i].ret == f.ret)) {
-                fail("`" + f.name + "` überschreibt eine virtuelle Methode mit anderem Rückgabetyp", f.span);
+                fail("`" + f.name + "` overrides a virtual method with a different return type", f.span);
             }
             vt[i].imp = f.is_pure ? std::nullopt : std::optional<FnId>(fid);
             Func& g = funcs_[fid];
@@ -703,7 +703,7 @@ void Sema::build_vtable(ClassId id) {
             vt.push_back(std::move(s));
             funcs_[fid].slot = vt.size() - 1;
         } else if (f.is_override) {
-            fail("`" + f.name + "` ist mit `override` markiert, überschreibt aber keine virtuelle Methode", f.span);
+            fail("`" + f.name + "` is marked `override` but does not override a virtual method", f.span);
         }
     }
     FnId dtor = *classes_[id].dtor;
@@ -768,18 +768,18 @@ void Sema::attach_out_of_line(const ast::Item& item, bool replace) {
     const std::string& cname = item.class_name;
     ClassId id = class_ids_.at(cname);
     Span span = item.span;
-    if (!classes_[id].defined) fail("Klasse `" + cname + "` ist noch nicht definiert", span);
+    if (!classes_[id].defined) fail("class `" + cname + "` is not defined yet", span);
     auto copy_names = [](std::vector<Param>& to, const std::vector<Param>& from) {
         for (size_t i = 0; i < to.size() && i < from.size(); ++i) to[i].name = from[i].name;
     };
     switch (item.oo) {
         case ast::OOK::Method: {
             const ast::FuncDecl& f = item.func;
-            if (f.is_static || f.is_virtual) fail("`static`/`virtual` stehen nur in der Klassendefinition", span);
+            if (f.is_static || f.is_virtual) fail("`static`/`virtual` belong only in the class definition", span);
             std::string name = f.name.display();
             std::vector<Param> params = resolve_params(f.params);
             for (const auto& p : params)
-                if (p.def) fail("Standardargumente gehören in die Deklaration in der Klasse", span);
+                if (p.def) fail("default arguments belong in the declaration inside the class", span);
             std::vector<Type> types;
             for (const auto& p : params) types.push_back(p.ty);
             Type ret = resolve_type(f.ret, span);
@@ -788,10 +788,10 @@ void Sema::attach_out_of_line(const ast::Item& item, bool replace) {
                 const Func& g = funcs_[m];
                 if (g.name == name && g.param_types() == types && g.is_const == f.is_const && !g.implicit) found = m;
             }
-            if (!found) fail("keine passende Deklaration von `" + cname + "::" + name + "` in der Klasse", span);
+            if (!found) fail("no matching declaration of `" + cname + "::" + name + "` in the class", span);
             Func& g = funcs_[*found];
-            if (!(g.ret == ret)) fail("Rückgabetyp von `" + cname + "::" + name + "` weicht von der Deklaration ab", span);
-            if ((g.body && !replace) || g.is_pure) fail("`" + cname + "::" + name + "` ist schon definiert", span);
+            if (!(g.ret == ret)) fail("return type of `" + cname + "::" + name + "` differs from the declaration", span);
+            if ((g.body && !replace) || g.is_pure) fail("`" + cname + "::" + name + "` is already defined", span);
             copy_names(g.params, params);
             if (f.body) g.body = Body{nullptr, f.body.get()};
             return;
@@ -803,25 +803,25 @@ void Sema::attach_out_of_line(const ast::Item& item, bool replace) {
             std::optional<FnId> found;
             for (FnId f : classes_[id].ctors)
                 if (funcs_[f].param_types() == types && !funcs_[f].implicit) found = f;
-            if (!found) fail("kein passender Konstruktor in `" + cname + "` deklariert", span);
+            if (!found) fail("no matching constructor declared in `" + cname + "`", span);
             Func& g = funcs_[*found];
-            if (g.body && !replace) fail("Konstruktor ist schon definiert", span);
-            if (!item.ctor.body) fail("Konstruktor ohne Rumpf", span);
+            if (g.body && !replace) fail("constructor is already defined", span);
+            if (!item.ctor.body) fail("constructor without a body", span);
             copy_names(g.params, params);
             g.body = Body{&item.ctor.inits, item.ctor.body.get()};
             return;
         }
         case ast::OOK::Dtor: {
             Func& g = funcs_[*classes_[id].dtor];
-            if (g.implicit) fail("`~" + cname + "` ist in der Klasse nicht deklariert", span);
-            if (g.body && !replace) fail("Destruktor ist schon definiert", span);
+            if (g.implicit) fail("`~" + cname + "` is not declared in the class", span);
+            if (g.body && !replace) fail("destructor is already defined", span);
             if (item.dtor.body) g.body = Body{nullptr, item.dtor.body.get()};
             return;
         }
     }
 }
 
-// ----- C-Namen -------------------------------------------------------------------
+// ----- C names -------------------------------------------------------------------
 
 std::string Sema::type_code(const Type& t) const {
     switch (t.kind) {
@@ -893,18 +893,18 @@ void Sema::finish_declarations() {
     auto it = free_fns_.find("main");
     bool has_main = it != free_fns_.end() &&
                     std::any_of(it->second.begin(), it->second.end(), [&](FnId f) { return funcs_[f].body.has_value(); });
-    if (!has_main) report(CompileError("keine Funktion `main` gefunden", Span{1, 1}));
+    if (!has_main) report(CompileError("no function `main` found", Span{1, 1}));
     declarations_done_ = true;
 }
 
-// ----- Ergebnis ------------------------------------------------------------------
+// ----- Result --------------------------------------------------------------------
 
 TProgram Sema::check_all() {
     TProgram prog;
-    // Arbeitsliste: Template-Methoden werden erst übersetzt, wenn ein anderer
-    // Rumpf sie benutzt. Auch statische Konstanten können beim Auswerten neue
-    // Instanzen erzeugen (`Fak<N - 1>::wert`) – darum so lange wiederholen,
-    // bis nichts mehr dazukommt.
+    // Work list: template methods are only translated once another
+    // body uses them. Static constants can also create new instances when
+    // evaluated (`Fak<N - 1>::wert`) – so repeat until
+    // nothing new is added.
     std::vector<bool> done;
     size_t classes_done = 0;
     bool globals_done = false;
@@ -939,7 +939,7 @@ TProgram Sema::check_all() {
             });
             err_context_.clear();
         }
-        // Globale Variablen und statische Felder
+        // global variables and static fields
         cx_ = Ctx{};
         if (!globals_done) {
             globals_done = true;
@@ -970,21 +970,21 @@ TProgram Sema::check_all() {
 TExprP Sema::constant_init(const Type& ty, const ast::Init* init, bool konst, Span span) {
     const ast::Expr* e = nullptr;
     if (!init || init->kind == ast::Init::None) {
-        if (konst) fail("`const`-Variable muss initialisiert werden", span);
+        if (konst) fail("`const` variable must be initialized", span);
         return nullptr;
     }
     if (init->kind == ast::Init::Assign) e = init->expr.get();
     else if (init->list.size() == 1) e = init->list[0].get();
-    else fail("globale Variablen brauchen einen einzelnen konstanten Wert", span);
-    if (ty.is(TypeKind::Array)) fail("globale Arrays können nicht initialisiert werden", span);
+    else fail("global variables need a single constant value", span);
+    if (ty.is(TypeKind::Array)) fail("global arrays cannot be initialized", span);
     if (konst && ty.is_integer()) {
-        // Konstante zur Übersetzungszeit, z. B. `static const int wert = N * Fak<N - 1>::wert;`
+        // compile-time constant, e.g. `static const int wert = N * Fak<N - 1>::wert;`
         bool constant = true;
         int64_t v = 0;
         try {
             v = const_value(*e);
         } catch (const CompileError& err) {
-            if (err.msg().find("zu tief verschachtelt") != std::string::npos) throw;
+            if (err.msg().find("nested too deeply") != std::string::npos) throw;
             constant = false;
         }
         if (constant) {
@@ -1004,7 +1004,7 @@ TExprP Sema::constant_init(const Type& ty, const ast::Init* init, bool konst, Sp
             default: return false;
         }
     };
-    if (!is_const(te)) fail("hier ist ein konstanter Ausdruck nötig", e->span);
+    if (!is_const(te)) fail("a constant expression is required here", e->span);
     return te;
 }
 

@@ -1,6 +1,6 @@
-// Integrationstests: übersetzt C++ mit cpp2c, dann mit dem C-Compiler
-// (Warnungen sind Fehler), führt das Programm aus und vergleicht die Ausgabe
-// mit `*.erwartet` bzw. mit dem Ergebnis von g++.
+// Integration tests: translate C++ with cpp2c, then with the C compiler
+// (warnings are errors), run the program and compare the output
+// with `*.expected` or with the result of g++.
 
 #include <sys/wait.h>
 
@@ -42,7 +42,7 @@ std::string quote(const std::string& s) {
     return out + "'";
 }
 
-/// Führt einen Shell-Befehl aus und liefert Exit-Code und Standardausgabe.
+/// Runs a shell command and returns the exit code and standard output.
 RunResult run(const std::string& cmd) {
     RunResult r{1, ""};
     FILE* p = popen(cmd.c_str(), "r");
@@ -67,39 +67,39 @@ std::string cc() {
     return c ? c : "cc";
 }
 
-/// cpp2c + C-Compiler; liefert die Ausgabe des Programms.
+/// cpp2c + C compiler; returns the output of the program.
 std::string stdout_of(const std::string& name, const std::string& src, const cpp2c::CompileOptions& opts = {}) {
     std::string c_code;
     try {
         c_code = cpp2c::compile(src, opts);
     } catch (const cpp2c::CompileError& e) {
-        throw test::Failure{"  cpp2c meldet für " + name + ":\n" + e.render(src, name)};
+        throw test::Failure{"  cpp2c reports for " + name + ":\n" + e.render(src, name)};
     }
     fs::path d = work_dir(name);
     write_file(d / "prog.c", c_code);
     RunResult build = run(quote(cc()) + " -std=c11 -Wall -Wextra -Wno-unused-parameter -Werror -o " +
                           quote((d / "prog").string()) + " " + quote((d / "prog.c").string()) + " -lm 2>&1");
-    if (build.code != 0) throw test::Failure{"  C-Compiler meldet für " + name + ":\n" + build.out};
+    if (build.code != 0) throw test::Failure{"  C compiler reports for " + name + ":\n" + build.out};
     RunResult r = run(quote((d / "prog").string()));
-    if (r.code != 0) throw test::Failure{"  " + name + " endete mit Code " + std::to_string(r.code)};
+    if (r.code != 0) throw test::Failure{"  " + name + " exited with code " + std::to_string(r.code)};
     return r.out;
 }
 
 bool have_gpp() { return run("g++ --version >/dev/null 2>&1").code == 0; }
 
-/// Dasselbe Programm mit g++ (ohne optionale Kopier-Elision, wie cpp2c).
+/// The same program with g++ (without optional copy elision, like cpp2c).
 std::string gpp_stdout(const std::string& name, const std::string& src, const std::string& include_dir = "") {
     fs::path d = work_dir("gpp-" + name);
     write_file(d / "prog.cpp", src);
     std::string inc = include_dir.empty() ? "" : " -I " + quote(include_dir);
     RunResult build = run("g++ -std=c++17 -fno-elide-constructors -w" + inc + " -o " + quote((d / "prog").string()) +
                           " " + quote((d / "prog.cpp").string()) + " 2>&1");
-    if (build.code != 0) throw test::Failure{"  g++ lehnt " + name + " ab:\n" + build.out};
+    if (build.code != 0) throw test::Failure{"  g++ rejects " + name + ":\n" + build.out};
     return run(quote((d / "prog").string())).out;
 }
 
-/// Prüft, dass cpp2c und g++ dieselbe Ausgabe liefern; gibt sie zurück.
-/// `dir`: Ordner der Quelldatei (für `#include "..."`).
+/// Checks that cpp2c and g++ produce the same output; returns it.
+/// `dir`: folder of the source file (for `#include "..."`).
 std::string wie_gpp(const std::string& name, const std::string& src, const std::string& dir = "") {
     cpp2c::CompileOptions opts;
     if (!dir.empty()) {
@@ -110,15 +110,15 @@ std::string wie_gpp(const std::string& name, const std::string& src, const std::
     if (have_gpp()) {
         std::string want = gpp_stdout(name, src, dir);
         if (got != want) {
-            throw test::Failure{"  Ausgabe von " + name + " weicht von g++ ab\n  cpp2c:\n" + got + "\n  g++:\n" + want};
+            throw test::Failure{"  output of " + name + " differs from g++\n  cpp2c:\n" + got + "\n  g++:\n" + want};
         }
     }
     return got;
 }
 
-std::vector<fs::path> beispiele() {
+std::vector<fs::path> examples() {
     std::vector<fs::path> v;
-    for (const auto& e : fs::directory_iterator(fs::path(CPP2C_SOURCE_DIR) / "beispiele"))
+    for (const auto& e : fs::directory_iterator(fs::path(CPP2C_SOURCE_DIR) / "examples"))
         if (e.path().extension() == ".cpp") v.push_back(e.path());
     std::sort(v.begin(), v.end());
     return v;
@@ -126,18 +126,18 @@ std::vector<fs::path> beispiele() {
 
 }  // namespace
 
-// ----- Beispielprogramme -------------------------------------------------------
+// ----- Example programs --------------------------------------------------------
 
-/// Beispiele mit `.fehler`-Datei sind absichtlich fehlerhaft: Dort steht die
-/// erwartete Fehlerausgabe (mit dem blossen Dateinamen in den `-->`-Zeilen).
+/// Examples with a `.errors` file are intentionally faulty: it contains the
+/// expected error output (with the bare file name in the `-->` lines).
 bool absichtlich_fehlerhaft(const fs::path& f) {
     fs::path p = f;
-    return fs::exists(p.replace_extension(".fehler"));
+    return fs::exists(p.replace_extension(".errors"));
 }
 
-TEST(beispiele_mit_fehlern) {
+TEST(examples_with_errors) {
     int anzahl = 0;
-    for (const auto& f : beispiele()) {
+    for (const auto& f : examples()) {
         if (!absichtlich_fehlerhaft(f)) continue;
         ++anzahl;
         std::string src = read_file(f);
@@ -150,17 +150,17 @@ TEST(beispiele_mit_fehlern) {
             got = e.render(src, f.filename().string());
         }
         fs::path erw = f;
-        erw.replace_extension(".fehler");
-        if (got.empty()) throw test::Failure{"  " + f.string() + " hätte fehlschlagen sollen"};
+        erw.replace_extension(".errors");
+        if (got.empty()) throw test::Failure{"  " + f.string() + " should have failed"};
         if (got != read_file(erw)) {
-            throw test::Failure{"  Fehlerausgabe von " + f.string() + " weicht von " + erw.string() + " ab:\n" + got};
+            throw test::Failure{"  error output of " + f.string() + " differs from " + erw.string() + ":\n" + got};
         }
     }
     CHECK(anzahl > 0);
 }
 
-TEST(beispiele_wie_erwartet) {
-    auto files = beispiele();
+TEST(examples_as_expected) {
+    auto files = examples();
     CHECK(!files.empty());
     for (const auto& f : files) {
         if (absichtlich_fehlerhaft(f)) continue;
@@ -169,18 +169,18 @@ TEST(beispiele_wie_erwartet) {
         opts.file_name = f.string();
         std::string got = stdout_of(name, read_file(f), opts);
         fs::path erw = f;
-        erw.replace_extension(".erwartet");
+        erw.replace_extension(".expected");
         CHECK(fs::exists(erw));
-        if (got != read_file(erw)) throw test::Failure{"  Ausgabe von " + name + " weicht von " + erw.string() + " ab"};
+        if (got != read_file(erw)) throw test::Failure{"  output of " + name + " differs from " + erw.string()};
     }
 }
 
-TEST(beispiele_wie_gpp) {
-    for (const auto& f : beispiele())
+TEST(examples_like_gpp) {
+    for (const auto& f : examples())
         if (!absichtlich_fehlerhaft(f)) wie_gpp(f.stem().string(), read_file(f), f.parent_path().string());
 }
 
-// ----- Klassensemantik -----------------------------------------------------------
+// ----- Class semantics -----------------------------------------------------------
 
 TEST(reihenfolge_von_konstruktion_und_zerstoerung) {
     CHECK_EQ(wie_gpp("reihenfolge", R"(#include <iostream>
@@ -562,7 +562,7 @@ int main() {
 )");
 }
 
-// ----- Präprozessor ---------------------------------------------------------------
+// ----- Preprocessor ---------------------------------------------------------------
 
 TEST(praeprozessor_include_pfade) {
     fs::path d = work_dir("include");

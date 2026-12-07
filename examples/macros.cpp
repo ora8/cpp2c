@@ -1,8 +1,8 @@
-// Präprozessor: #include, Makros, bedingte Übersetzung.
+// Preprocessor: #include, macros, conditional compilation.
 #include <iostream>
-#include "include/geometrie.h"
-#include "include/konstanten.h"   // #pragma once: wird übersprungen
-#include "include/geometrie.h"    // Include-Guard: wird übersprungen
+#include "include/geometry.h"
+#include "include/constants.h"   // #pragma once: is skipped
+#include "include/geometry.h"    // include guard: is skipped
 
 #define DEBUG 1
 #define STR(x) #x
@@ -28,7 +28,7 @@
 Das hier wird komplett überlesen, auch "ungültiger Code" wie class {{{
 #endif
 
-int VERBINDE(zaehler, _a) = 5;   // wird zu zaehler_a
+int VERBINDE(zaehler, _a) = 5;   // becomes zaehler_a
 
 int main() {
     ZEIGE(QUADRAT(3 + 1));

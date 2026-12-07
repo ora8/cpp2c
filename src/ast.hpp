@@ -1,8 +1,8 @@
-// Syntaxbaum, wie ihn der Parser liefert (Namen noch nicht aufgelöst).
+// Syntax tree as delivered by the parser (names not yet resolved).
 //
-// Die Knoten sind bewusst "breit" gehalten: ein Knotentyp mit Art-Feld und
-// den Feldern aller Varianten. Welche Felder belegt sind, steht jeweils am
-// Aufzählungswert.
+// The nodes are deliberately kept "wide": one node type with a kind field and
+// the fields of all variants. Which fields are used is documented at each
+// enumerator.
 #pragma once
 
 #include <memory>
@@ -21,28 +21,28 @@ namespace cpp2c::ast {
 struct TemplateArg;
 struct Expr;
 
-/// Typ in Quelltextform.
-// Felder nach Grösse geordnet, die kleinen am Ende: so entstehen kaum Füllbytes.
+/// Type in source form.
+// Fields ordered by size, small ones last: this avoids most padding bytes.
 struct AType {
     enum Kind : uint8_t {
         Void, PrimT, Class, Auto, Ostream, Ptr, Ref, Array,
-        TParam,      // Template-Typparameter `T` (name)
+        TParam,      // template type parameter `T` (name)
         TemplateId,  // `Name<args>` (name, targs)
-        Resolved,    // bei der Instanziierung eingesetzter Typ (resolved)
-        Nested,      // verschachtelte Klasse eines Klassentemplates: `inner::name`, z. B. `Liste<T>::Knoten`
+        Resolved,    // type substituted during instantiation (resolved)
+        Nested,      // nested class of a class template: `inner::name`, e.g. `Liste<T>::Knoten`
     };
     std::string name;                     // Class, TParam, TemplateId
-    std::string len_param;                // Array mit Länge aus Template-Parameter `T a[N]`
+    std::string len_param;                // array whose length is a template parameter `T a[N]`
     std::vector<TemplateArg> targs;       // TemplateId
-    std::optional<uint64_t> len;          // Array (fehlt bei `int a[] = {...}`)
+    std::optional<uint64_t> len;          // Array (missing for `int a[] = {...}`)
     ref_count_ptr<const AType> inner;     // Ptr, Ref, Array
-    ref_count_ptr<const Expr> len_expr;   // Array mit konstantem Ausdruck als Länge `T a[N + 1]`
+    ref_count_ptr<const Expr> len_expr;   // array with a constant expression as length `T a[N + 1]`
     ref_count_ptr<const Type> resolved;   // Resolved
     Kind kind = Void;
     Prim prim = Prim::Int;                // PrimT
-    bool konst = false;                   // Ptr/Ref: Ziel ist `const`
+    bool konst = false;                   // Ptr/Ref: target is `const`
 
-    // Definitionen weiter unten – `TemplateArg` muss dafür vollständig sein.
+    // Definitions further below – `TemplateArg` must be complete for them.
     AType();
     AType(const AType&);
     AType(AType&&) noexcept;
@@ -55,10 +55,10 @@ struct AType {
 
 struct Expr;
 
-/// Template-Argument: Typ oder konstanter Ausdruck.
+/// Template argument: type or constant expression.
 struct TemplateArg {
     bool is_type = true;
-    bool pack_expand = false;  // `Ts...` bzw. `Muster...`
+    bool pack_expand = false;  // `Ts...` or `pattern...`
     AType type;
     ref_count_ptr<const Expr> value;
 };
@@ -84,13 +84,13 @@ inline AType AType::wrap(Kind k, AType inner, bool konst) {
     return t;
 }
 
-/// Template-Parameter: `typename T`, `class T = int`, `int N = 3`.
+/// Template parameter: `typename T`, `class T = int`, `int N = 3`.
 struct TemplateParam {
     std::string name;
     bool is_type = true;
     bool is_pack = false;             // `typename... Ts`, `int... Ns`
-    AType value_type;                 // bei Wertparametern, z. B. `int`
-    std::optional<TemplateArg> def;   // Standardwert
+    AType value_type;                 // for value parameters, e.g. `int`
+    std::optional<TemplateArg> def;   // default value
     Span span;
 };
 
@@ -106,40 +106,40 @@ const char* binop_symbol(BinOp op);
 bool is_comparison(BinOp op);
 
 struct Expr;
-using ExprP = arena_unique<Expr>;  // Knoten gehören der Arena (arena.hpp)
+using ExprP = arena_unique<Expr>;  // nodes are owned by the arena (arena.hpp)
 
 enum class EK : uint8_t {
     Int,        // ival, suf
-    Float,      // fval, flag = f-Suffix
+    Float,      // fval, flag = f suffix
     Char,       // ival
-    Str,        // s1 = Bytes
+    Str,        // s1 = bytes
     Bool,       // flag
     Null,
     This,
-    Name,       // s1, optional mit Template-Argumenten (has_targs, targs)
-    Scoped,     // s1::s2; bei Klassentemplates steht die Template-ID in `type`
-    Construct,  // type(args), flag = geschweifte Klammern
+    Name,       // s1, optionally with template arguments (has_targs, targs)
+    Scoped,     // s1::s2; for class templates the template ID is in `type`
+    Construct,  // type(args), flag = curly braces
     Call,       // a(args)
-    Member,     // a.s1 bzw. a->s1 (flag = Pfeil)
+    Member,     // a.s1 or a->s1 (flag = arrow)
     Index,      // a[b]
     Unary,      // uop a
     Binary,     // a bop b
-    Assign,     // a = b bzw. a bop= b (has_bop)
+    Assign,     // a = b or a bop= b (has_bop)
     Cond,       // a ? b : c
     Cast,       // (type) a
-    New,        // new type, flag = mit Argumenten (args)
+    New,        // new type, flag = with arguments (args)
     Delete,     // delete a
-    PackExpand, // Muster `a...` in einer Liste (Argumente, Initialisierer)
-    Fold,       // Fold-Ausdruck; ival: 0 = (a op ...), 1 = (... op a), 2 = (a op ... op b);
-                // bop bzw. flag = Komma-Operator
+    PackExpand, // pattern `a...` in a list (arguments, initializers)
+    Fold,       // fold expression; ival: 0 = (a op ...), 1 = (... op a), 2 = (a op ... op b);
+                // bop, or flag = comma operator
     SizeofPack, // sizeof...(s1)
-    Comma,      // a, b (nur aus Fold-Ausdrücken)
+    Comma,      // a, b (only from fold expressions)
 };
 
-/// Felder nach Grösse geordnet, die kleinen am Ende: so entstehen kaum Füllbytes.
+/// Fields ordered by size, small ones last: this avoids most padding bytes.
 struct Expr {
-    /// Typ in Quelltextform (Construct, Cast, New, Template-ID bei Scoped). Ausgelagert,
-    /// weil ein AType 136 Byte gross ist und die meisten Ausdrücke keinen haben.
+    /// Type in source form (Construct, Cast, New, template ID for Scoped). Stored separately,
+    /// because an AType is 136 bytes and most expressions don't have one.
     std::unique_ptr<AType> type_;
     std::string s1, s2;
     std::vector<ExprP> args;
@@ -156,7 +156,7 @@ struct Expr {
     bool has_bop = false;
     bool has_targs = false;
 
-    /// Der Typ, oder ein leerer AType (`Void`), wenn keiner gesetzt ist.
+    /// The type, or an empty AType (`Void`) if none is set.
     const AType& type() const {
         static const AType none;
         return type_ ? *type_ : none;
@@ -167,9 +167,9 @@ struct Expr {
     }
 };
 
-/// Macht aus einem eigenen Ausdruck einen geteilten (für Template-Argumente
-/// und Array-Längen, die beim Kopieren von Typen mitwandern). Der Knoten wird
-/// verschoben, seine Kinder behalten ihre Adressen.
+/// Turns an owned expression into a shared one (for template arguments
+/// and array lengths that travel along when types are copied). The node is
+/// moved, its children keep their addresses.
 inline ref_count_ptr<const Expr> share(ExprP e) { return make_ref_count_ptr<const Expr>(std::move(*e)); }
 
 struct Init {
@@ -204,7 +204,7 @@ enum class SK {
     Block,     // block
     Break,
     Continue,
-    Return,    // e (kann fehlen)
+    Return,    // e (may be missing)
     Empty,
 };
 
@@ -219,7 +219,7 @@ struct Stmt {
 
 struct FnName {
     bool is_operator = false;
-    std::string name;  // Bezeichner bzw. Operatorsymbol
+    std::string name;  // identifier or operator symbol
     std::string display() const { return is_operator ? "operator" + name : name; }
 };
 
@@ -234,7 +234,7 @@ struct ParamDecl {
 
 struct FuncDecl {
     FnName name;
-    bool has_spec_args = false;            // `name<args>(...)` bei expliziter Spezialisierung
+    bool has_spec_args = false;            // `name<args>(...)` for an explicit specialization
     std::vector<TemplateArg> spec_args;
     std::vector<ParamDecl> params;
     AType ret;
@@ -271,7 +271,7 @@ struct ClassDecl;
 
 struct Member {
     MK kind = MK::Field;
-    std::vector<TemplateParam> tparams;  // Member-Template (Methode oder Konstruktor)
+    std::vector<TemplateParam> tparams;  // member template (method or constructor)
     Access access = Access::Public;
     VarDecl decl;       // Field
     bool is_static = false;
@@ -279,20 +279,20 @@ struct Member {
     CtorDecl ctor;      // Ctor
     DtorDecl dtor;      // Dtor
     std::string name;   // FriendClass
-    ref_count_ptr<ClassDecl> nested;  // Nested: verschachtelte Klasse
+    ref_count_ptr<ClassDecl> nested;  // Nested: nested class
     Span span;
 };
 
 struct BaseSpec {
-    std::string name;  // Klassen- bzw. Templatename
-    AType type;        // Class oder TemplateId
+    std::string name;  // class or template name
+    AType type;        // Class or TemplateId
     Access access;
     Span span;
 };
 
 struct ClassDecl {
     std::string name;
-    bool has_spec_args = false;            // `class Name<args>`: (partielle) Spezialisierung
+    bool has_spec_args = false;            // `class Name<args>`: (partial) specialization
     std::vector<TemplateArg> spec_args;
     bool is_struct = false;
     bool forward = false;
@@ -304,7 +304,7 @@ struct ClassDecl {
 enum class IK {
     Class,           // cls
     Function,        // func
-    OutOfLine,       // class_name::(func | ctor | dtor), je nach oo
+    OutOfLine,       // class_name::(func | ctor | dtor), depending on oo
     Globals,         // globals
     StaticFieldDef,  // ty class_name::name init
 };
@@ -315,8 +315,8 @@ struct Item {
     IK kind = IK::Class;
     bool is_template = false;
     std::vector<TemplateParam> tparams;   // `template <...>`
-    std::vector<TemplateArg> class_targs; // OutOfLine/StaticFieldDef eines Klassentemplates: `K<T>::`
-    std::vector<TemplateParam> member_tparams;  // zweiter Kopf: `template <class T> template <class U> ...`
+    std::vector<TemplateArg> class_targs; // OutOfLine/StaticFieldDef of a class template: `K<T>::`
+    std::vector<TemplateParam> member_tparams;  // second header: `template <class T> template <class U> ...`
     ClassDecl cls;
     FuncDecl func;
     std::string class_name;
@@ -331,7 +331,7 @@ struct Item {
 };
 
 struct Program {
-    std::shared_ptr<Arena> arena;  // besitzt die Expr- und Stmt-Knoten; muss zuerst stehen (wird zuletzt zerstört)
+    std::shared_ptr<Arena> arena;  // owns the Expr and Stmt nodes; must come first (is destroyed last)
     std::vector<Item> items;
 };
 

@@ -1,9 +1,9 @@
-// Minimale Testumgebung ohne externe Abhängigkeiten.
+// Minimal test framework without external dependencies.
 //
-//   TEST(name) { CHECK(bedingung); CHECK_EQ(a, b); }
+//   TEST(name) { CHECK(condition); CHECK_EQ(a, b); }
 //
-// Das Testprogramm führt alle registrierten Tests aus; mit einem Argument nur
-// die Tests, deren Name es enthält.
+// The test program runs all registered tests; with an argument only
+// the tests whose name contains it.
 #pragma once
 
 #include <functional>
@@ -50,13 +50,13 @@ inline int run_all(int argc, char** argv) {
             std::cout << "ok     " << c.name << "\n";
         } catch (const Failure& f) {
             ++failed;
-            std::cout << "FEHLER " << c.name << "\n" << f.msg << "\n";
+            std::cout << "FAILED " << c.name << "\n" << f.msg << "\n";
         } catch (const std::exception& e) {
             ++failed;
-            std::cout << "FEHLER " << c.name << "\n  unerwartete Ausnahme: " << e.what() << "\n";
+            std::cout << "FAILED " << c.name << "\n  unexpected exception: " << e.what() << "\n";
         }
     }
-    std::cout << "\n" << run - failed << " von " << run << " Tests bestanden\n";
+    std::cout << "\n" << run - failed << " of " << run << " tests passed\n";
     return failed == 0 ? 0 : 1;
 }
 
@@ -73,7 +73,7 @@ inline int run_all(int argc, char** argv) {
     do {                                                                                     \
         if (!(cond))                                                                         \
             throw test::Failure{std::string("  ") + __FILE__ + ":" + std::to_string(__LINE__) + \
-                                ": CHECK(" #cond ") fehlgeschlagen"};                        \
+                                ": CHECK(" #cond ") failed"};                        \
     } while (0)
 
 #define CHECK_EQ(a, b)                                                                               \
@@ -82,8 +82,8 @@ inline int run_all(int argc, char** argv) {
         const auto& vb_ = (b);                                                                       \
         if (!(va_ == vb_))                                                                           \
             throw test::Failure{std::string("  ") + __FILE__ + ":" + std::to_string(__LINE__) +        \
-                                ": " #a " == " #b "\n    links:  " + test::show(va_) +                 \
-                                "\n    rechts: " + test::show(vb_)};                                 \
+                                ": " #a " == " #b "\n    left:   " + test::show(va_) +                 \
+                                "\n    right:  " + test::show(vb_)};                                 \
     } while (0)
 
 #define TEST_MAIN \

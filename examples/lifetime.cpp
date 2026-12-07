@@ -1,4 +1,4 @@
-// RAII: Konstruktoren und Destruktoren in der richtigen Reihenfolge.
+// RAII: constructors and destructors in the right order.
 #include <iostream>
 using namespace std;
 

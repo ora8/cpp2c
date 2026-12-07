@@ -1,0 +1,79 @@
+error: Header "konfiguration.hpp" not found
+ --> preprocessor_errors.cpp:8:2
+  |
+8 | #include "konfiguration.hpp"          // (1) header does not exist
+  |  ^
+
+error: macro parameter expected, found `)`
+  --> preprocessor_errors.cpp:11:18
+   |
+11 | #define SUMME(a, ) ((a) + (b))        // (2) parameter name missing
+   |                  ^
+
+error: macro `GROESSE` is already defined differently (use `#undef GROESSE` first)
+  --> preprocessor_errors.cpp:13:9
+   |
+13 | #define GROESSE 200                   // (3) redefined differently
+   |         ^
+
+error: `)` expected in `#if`
+  --> preprocessor_errors.cpp:15:2
+   |
+15 | #if GROESSE > (10                     // (4) `)` missing – the block counts as inactive
+   |  ^
+
+error: `#elif` without a condition
+  --> preprocessor_errors.cpp:17:2
+   |
+17 | #elif                                 // (5) condition missing
+   |  ^
+
+error: macro name expected
+  --> preprocessor_errors.cpp:21:2
+   |
+21 | #ifdef                                // (6) macro name missing
+   |  ^
+
+error: unknown preprocessor directive `#inklude`
+  --> preprocessor_errors.cpp:23:2
+   |
+23 | #inklude <cmath>                      // (7) typo in the directive
+   |  ^
+
+error: #error Version 1 wird nicht mehr unterstuetzt
+  --> preprocessor_errors.cpp:24:1
+   |
+24 | #error Version 1 wird nicht mehr unterstuetzt   // (8)
+   | ^
+
+error: #error Bitte KONFIGURATION setzen
+  --> preprocessor_errors.cpp:25:1
+   |
+25 | #error Bitte KONFIGURATION setzen     // (9) both #error are reported
+   | ^
+
+error: macro `QUADRAT` expects 1 argument(s), got 2
+  --> preprocessor_errors.cpp:28:13
+   |
+28 |     int q = QUADRAT(3, 4);            // (10) two arguments instead of one
+   |             ^
+
+error: unterminated literal
+  --> preprocessor_errors.cpp:29:25
+   |
+29 |     const char* gruss = "Hallo;       // (11) Zeichenkette nicht abgeschlossen
+   |                         ^
+
+error: character literal must contain exactly one byte
+  --> preprocessor_errors.cpp:30:14
+   |
+30 |     char c = 'ab';                    // (12) two characters in the character literal
+   |              ^
+
+error: `#if` without `#endif`
+  --> preprocessor_errors.cpp:34:2
+   |
+34 | #if 1                                 // (13) `#endif` missing
+   |  ^
+
+13 errors found.

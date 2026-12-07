@@ -1,10 +1,10 @@
-// Laufzeitvergleich ref_count_ptr ↔ std::shared_ptr.
+// Runtime comparison ref_count_ptr ↔ std::shared_ptr.
 //
-// std::shared_ptr wird zweimal gemessen: zuerst, solange das Programm nur
-// einen Thread hat, dann nachdem einmal ein std::thread gestartet wurde.
-// libstdc++ prüft nämlich `__libc_single_threaded` und zählt in einem
-// einfädigen Programm ohne atomare Befehle. Nach dem ersten Thread bleibt
-// die Variable für immer `false`.
+// std::shared_ptr is measured twice: first while the program has only
+// one thread, then after a std::thread has been started once.
+// The reason: libstdc++ checks `__libc_single_threaded` and counts without
+// atomic instructions in a single-threaded program. After the first thread
+// the variable stays `false` forever.
 #include "../../src/ref_count_ptr.hpp"
 
 #include <algorithm>
@@ -22,12 +22,12 @@ struct Obj {
 };
 
 template <class T>
-inline void keep(T const& v) {  // verhindert, dass der Optimierer Arbeit weglässt
+inline void keep(T const& v) {  // prevents the optimizer from omitting work
     asm volatile("" : : "r,m"(v) : "memory");
 }
 
 template <class F>
-double best_ns(long ops, F f) {  // bestes von 7 Läufen, in ns pro Operation
+double best_ns(long ops, F f) {  // best of 7 runs, in ns per operation
     double best = 1e300;
     for (int r = 0; r < 7; ++r) {
         auto t0 = std::chrono::steady_clock::now();
@@ -39,12 +39,12 @@ double best_ns(long ops, F f) {  // bestes von 7 Läufen, in ns pro Operation
 }
 
 template <class P>
-[[gnu::noinline]] void by_value(P p) {  // Kopie hinein, Zerstörung am Ende
+[[gnu::noinline]] void by_value(P p) {  // copy in, destruction at the end
     keep(p);
 }
 
 template <class P>
-struct Token {  // wie cpp2c::Token mit HideSet, stark vereinfacht
+struct Token {  // like cpp2c::Token with HideSet, heavily simplified
     int kind;
     P hide;
 };
@@ -59,7 +59,7 @@ Results run(Make make) {
     Results r{};
     P p = make();
 
-    // 1. Erzeugen und Freigeben (Allokation + Zähler)
+    // 1. create and release (allocation + counter)
     r.make = best_ns(N / 10, [&] {
         for (long i = 0; i < N / 10; ++i) {
             P q = make();
@@ -67,12 +67,12 @@ Results run(Make make) {
         }
     });
 
-    // 2. Kopie als Funktionsargument: ein Inkrement, ein Dekrement
+    // 2. copy as a function argument: one increment, one decrement
     r.call = best_ns(N, [&] {
         for (long i = 0; i < N; ++i) by_value<P>(p);
     });
 
-    // 3. Viele Kopien in einen Vektor und wieder weg
+    // 3. many copies into a vector and gone again
     std::vector<P> v;
     v.reserve(1000);
     r.vec = best_ns(N, [&] {
@@ -83,7 +83,7 @@ Results run(Make make) {
         }
     });
 
-    // 4. Token-Folge kopieren, wie der Präprozessor bei der Makroexpansion
+    // 4. copy a token sequence, as the preprocessor does during macro expansion
     std::vector<Token<P>> toks(1000, Token<P>{0, p});
     r.tokens = best_ns(N, [&] {
         for (long i = 0; i < N / 1000; ++i) {
@@ -100,18 +100,18 @@ int main() {
 
     Results rc = run<ref_count_ptr<Obj>>(neu_rc);
     Results sp1 = run<std::shared_ptr<Obj>>(neu_sp);
-    std::thread([] {}).join();  // ab jetzt gilt das Programm als mehrfädig
+    std::thread([] {}).join();  // from now on the program counts as multi-threaded
     Results sp2 = run<std::shared_ptr<Obj>>(neu_sp);
 
-    std::printf("ns pro Operation (kleiner ist besser)\n\n");
+    std::printf("ns per operation (lower is better)\n\n");
     std::printf("%-28s %14s %14s %14s\n", "", "ref_count_ptr", "shared_ptr", "shared_ptr");
-    std::printf("%-28s %14s %14s %14s\n", "", "", "(1 Thread)", "(mehrfädig)");
+    std::printf("%-28s %14s %14s %14s\n", "", "", "(1 thread)", "(multi-thread)");
     auto row = [](const char* name, double a, double b, double c) {
         std::printf("%-28s %14.2f %14.2f %14.2f\n", name, a, b, c);
     };
-    row("Erzeugen + Freigeben", rc.make, sp1.make, sp2.make);
-    row("Kopie als Argument", rc.call, sp1.call, sp2.call);
-    row("Kopien im Vektor", rc.vec, sp1.vec, sp2.vec);
-    row("Token-Vektor kopieren", rc.tokens, sp1.tokens, sp2.tokens);
-    std::printf("\nsizeof: ref_count_ptr %zu, shared_ptr %zu Bytes\n", sizeof(ref_count_ptr<Obj>), sizeof(std::shared_ptr<Obj>));
+    row("create + release", rc.make, sp1.make, sp2.make);
+    row("copy as argument", rc.call, sp1.call, sp2.call);
+    row("copies in a vector", rc.vec, sp1.vec, sp2.vec);
+    row("copy token vector", rc.tokens, sp1.tokens, sp2.tokens);
+    std::printf("\nsizeof: ref_count_ptr %zu, shared_ptr %zu bytes\n", sizeof(ref_count_ptr<Obj>), sizeof(std::shared_ptr<Obj>));
 }

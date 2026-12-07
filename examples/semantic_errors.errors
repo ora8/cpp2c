@@ -1,0 +1,37 @@
+error: operator is not applicable to `int`
+  --> semantic_errors.cpp:19:17
+   |
+19 |     int s = a + * b;          // (1) `*` applied to an int
+   |                 ^
+
+error: no matching overload of `buche` for (const char*)
+  --> semantic_errors.cpp:25:12
+   |
+25 |     k.buche("zehn");          // (2) text instead of a number
+   |            ^
+
+error: `Konto::saldo_` is private
+  --> semantic_errors.cpp:26:6
+   |
+26 |     k.saldo_ = 5;             // (3) private field
+   |      ^
+
+error: no matching overload of `Konto` for (const char*)
+  --> semantic_errors.cpp:27:5
+   |
+27 |     Konto z("hundert");       // (4) no matching constructor
+   |     ^
+
+error: `Konto` has no method `gibtsnicht`
+  --> semantic_errors.cpp:30:25
+   |
+30 |     int x = k.gibtsnicht();   // (5) method does not exist
+   |                         ^
+
+error: unknown name `y`
+  --> semantic_errors.cpp:32:13
+   |
+32 |     cout << y << endl;        // (6) y never declared
+   |             ^
+
+6 errors found.

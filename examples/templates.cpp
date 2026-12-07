@@ -1,4 +1,4 @@
-// Templates: Funktions- und Klassentemplates, Deduktion, Wertparameter.
+// Templates: function and class templates, deduction, value parameters.
 #include <iostream>
 using namespace std;
 

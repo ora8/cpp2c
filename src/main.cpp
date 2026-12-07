@@ -1,4 +1,4 @@
-// Kommandozeilenprogramm `cpp2c`.
+// Command-line program `cpp2c`.
 
 #include <sys/wait.h>
 #include <unistd.h>
@@ -19,19 +19,19 @@ namespace fs = std::filesystem;
 
 namespace {
 
-const char* const USAGE = R"(Verwendung: cpp2c <datei.cpp> [Optionen]
+const char* const USAGE = R"(Usage: cpp2c <file.cpp> [options]
 
-Übersetzt eine Teilmenge von C++ nach C.
+Translates a subset of C++ to C.
 
-Optionen:
-  -o <datei>     C-Ausgabe in <datei> schreiben (`-` = Standardausgabe).
-                 Standard: <datei>.c neben der Quelldatei
-  -r, --run      Ergebnis mit dem C-Compiler übersetzen und sofort ausführen
-      --cc <cc>  zu verwendender C-Compiler (Standard: $CC oder `cc`)
-  -I <ordner>    Suchpfad für `#include` (mehrfach möglich, auch `-Iordner`)
-  -D <name>[=<wert>]  Makro definieren (auch `-Dname=wert`)
-  -E             nur den Präprozessor ausführen und das Ergebnis ausgeben
-  -h, --help     diese Hilfe anzeigen
+Options:
+  -o <file>      write the C output to <file> (`-` = standard output).
+                 Default: <file>.c next to the source file
+  -r, --run      compile the result with the C compiler and run it right away
+      --cc <cc>  C compiler to use (default: $CC or `cc`)
+  -I <dir>       search path for `#include` (may be repeated, also `-Idir`)
+  -D <name>[=<value>]  define a macro (also `-Dname=value`)
+  -E             run only the preprocessor and print the result
+  -h, --help     show this help
 )";
 
 struct Options {
@@ -44,7 +44,7 @@ struct Options {
     std::string cc = "cc";
 };
 
-/// Setzt ein Argument für die Shell in einfache Anführungszeichen.
+/// Puts an argument in single quotes for the shell.
 std::string quote(const std::string& s) {
     std::string out = "'";
     for (char c : s) {
@@ -64,7 +64,7 @@ bool write_file(const fs::path& path, const std::string& text) {
     std::ofstream f(path, std::ios::binary);
     f << text;
     if (!f) {
-        std::cerr << "fehler: `" << path.string() << "` kann nicht geschrieben werden\n";
+        std::cerr << "error: `" << path.string() << "` cannot be written\n";
         return false;
     }
     return true;
@@ -99,10 +99,10 @@ int main(int argc, char** argv) {
             if (eq == std::string::npos) opts.defines.emplace_back(d, "");
             else opts.defines.emplace_back(d.substr(0, eq), d.substr(eq + 1));
         } else if (!a.empty() && a[0] == '-') {
-            std::cerr << "fehler: unbekannte oder unvollständige Option `" << a << "`\n\n" << USAGE;
+            std::cerr << "error: unknown or incomplete option `" << a << "`\n\n" << USAGE;
             return 2;
         } else if (have_input) {
-            std::cerr << "fehler: es kann nur eine Quelldatei angegeben werden\n\n" << USAGE;
+            std::cerr << "error: only one source file can be given\n\n" << USAGE;
             return 2;
         } else {
             opts.input = a;
@@ -110,13 +110,13 @@ int main(int argc, char** argv) {
         }
     }
     if (!have_input) {
-        std::cerr << "fehler: keine Quelldatei angegeben\n\n" << USAGE;
+        std::cerr << "error: no source file given\n\n" << USAGE;
         return 2;
     }
 
     std::ifstream in(opts.input, std::ios::binary);
     if (!in) {
-        std::cerr << "fehler: `" << opts.input.string() << "` kann nicht gelesen werden\n";
+        std::cerr << "error: `" << opts.input.string() << "` cannot be read\n";
         return 1;
     }
     std::stringstream buf;
@@ -157,21 +157,21 @@ int main(int argc, char** argv) {
     }
     if (!opts.run) return 0;
 
-    // Übersetzen und ausführen in einem temporären Verzeichnis
+    // compile and run in a temporary directory
     fs::path dir = fs::temp_directory_path() / ("cpp2c-" + std::to_string(getpid()));
     std::error_code ec;
     fs::create_directories(dir, ec);
     if (ec) {
-        std::cerr << "fehler: temporäres Verzeichnis: " << ec.message() << "\n";
+        std::cerr << "error: temporary directory: " << ec.message() << "\n";
         return 1;
     }
-    fs::path c_file = written ? *written : dir / "programm.c";
+    fs::path c_file = written ? *written : dir / "program.c";
     if (!written && !write_file(c_file, c_code)) return 1;
-    fs::path exe = dir / "programm";
+    fs::path exe = dir / "program";
     std::string cmd = quote(opts.cc) + " -std=c11 -O2 -o " + quote(exe.string()) + " " + quote(c_file.string()) + " -lm";
     int code;
     if (exit_code(std::system(cmd.c_str())) != 0) {
-        std::cerr << "fehler: C-Compiler `" << opts.cc << "` ist fehlgeschlagen\n";
+        std::cerr << "error: C compiler `" << opts.cc << "` failed\n";
         code = 1;
     } else {
         std::cout.flush();

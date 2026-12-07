@@ -1,24 +1,24 @@
 # cpp2c
 
-Ein Compiler, **geschrieben in C++20**, der eine **Teilmenge von C++ nach C11** übersetzt.
-Der Schwerpunkt liegt auf **Klassen** und **Templates**, dazu kommt ein vollständiger
-**Präprozessor**. Er zeigt konkret, was ein C++-Compiler hinter den Kulissen tut:
-- aus Klassen werden `struct`s und aus Methoden Funktionen mit `this`-Zeiger,
-- aus virtuellen Methoden werden vtables,
-- Konstruktoren und Destruktoren werden zu genau den richtigen Zeitpunkten aufgerufen,
-- jede Template-Instanz wird eine eigene Klasse bzw. Funktion (`Stapel<int>` → `struct Stapel_i`).
+A compiler **written in C++20** that translates a **subset of C++ to C11**.
+The focus is on **classes** and **templates**, plus a complete
+**preprocessor**. It shows concretely what a C++ compiler does behind the scenes:
+- classes become `struct`s and methods become functions with a `this` pointer,
+- virtual methods become vtables,
+- constructors and destructors are called at exactly the right moments,
+- every template instance becomes a class or function of its own (`Stapel<int>` → `struct Stapel_i`).
 
-Keine externen Abhängigkeiten, nur ein C++20-Compiler und CMake.
+No external dependencies, only a C++20 compiler and CMake.
 
-Es gibt eine ältere Version desselben Projekts in Rust: [`../rust-cpp2c`](../rust-cpp2c)
-(gleiche Architektur, aber ohne Präprozessor und Templates).
+There is an older version of the same project in Rust: [`../rust-cpp2c`](../rust-cpp2c)
+(same architecture, but without preprocessor and templates).
 
 ```text
-Quelltext ─► Lexer ─► Präprozessor ─► Parser ─► Semantik ─► Codegenerierung ─► C-Code ─► cc
-             Tokens   Tokens          AST       TIR (typisiert, „abgesenkt“)
+Source ─► Lexer ─► Preprocessor ─► Parser ─► Semantics ─► Code generation ─► C code ─► cc
+          Tokens   Tokens          AST       TIR (typed, "lowered")
 ```
 
-## Bauen
+## Building
 
 ```bash
 cmake -S . -B build -G Ninja
@@ -28,44 +28,44 @@ cmake -S . -B build -G Ninja
 cmake --build build
 ```
 
-Ohne Ninja einfach `-G Ninja` weglassen. Standard ist ein Release-Build.
+Without Ninja simply leave out `-G Ninja`. The default is a Release build.
 
-## Benutzen
+## Usage
 
-Übersetzen und direkt ausführen:
-
-```bash
-./build/cpp2c beispiele/formen.cpp --run
-```
-
-Nur den C-Code erzeugen (schreibt `beispiele/formen.c`):
+Translate and run directly:
 
 ```bash
-./build/cpp2c beispiele/formen.cpp
+./build/cpp2c examples/shapes.cpp --run
 ```
 
-C-Code auf die Standardausgabe:
+Generate only the C code (writes `examples/shapes.c`):
 
 ```bash
-./build/cpp2c beispiele/punkt.cpp -o -
+./build/cpp2c examples/shapes.cpp
 ```
 
-| Option        | Bedeutung                                                              |
-|---------------|------------------------------------------------------------------------|
-| `-o <datei>`  | C-Ausgabe in `<datei>` (`-` = Standardausgabe), Standard: `<quelle>.c` |
-| `-r`, `--run` | mit dem C-Compiler übersetzen (`-lm`) und sofort ausführen             |
-| `--cc <cc>`   | C-Compiler wählen (Standard: `$CC`, sonst `cc`)                        |
-| `-I <ordner>` | Suchpfad für `#include` (mehrfach, auch `-Iordner`)                    |
-| `-D NAME[=W]` | Makro definieren (auch `-DNAME=W`)                                     |
-| `-E`          | nur den Präprozessor ausführen und das Ergebnis ausgeben               |
-
-Nur vorverarbeiten, etwa um Makros zu verstehen:
+C code to standard output:
 
 ```bash
-./build/cpp2c -E beispiele/makros.cpp
+./build/cpp2c examples/point.cpp -o -
 ```
 
-## Beispiel
+| Option        | Meaning                                                                  |
+|---------------|--------------------------------------------------------------------------|
+| `-o <file>`   | C output to `<file>` (`-` = standard output), default: `<source>.c`      |
+| `-r`, `--run` | compile with the C compiler (`-lm`) and run right away                   |
+| `--cc <cc>`   | choose the C compiler (default: `$CC`, otherwise `cc`)                   |
+| `-I <dir>`    | search path for `#include` (repeatable, also `-Idir`)                    |
+| `-D NAME[=V]` | define a macro (also `-DNAME=V`)                                         |
+| `-E`          | run only the preprocessor and print the result                           |
+
+Preprocess only, e.g. to understand macros:
+
+```bash
+./build/cpp2c -E examples/macros.cpp
+```
+
+## Example
 
 ```cpp
 class Tier {
@@ -86,7 +86,7 @@ int main() {
 }
 ```
 
-wird zu (gekürzt):
+becomes (abridged):
 
 ```c
 struct Tier {
@@ -99,7 +99,7 @@ struct Tier_vt {
 };
 
 struct Hund {
-    struct Tier _base;          /* Basisklasse als erstes Feld */
+    struct Tier _base;          /* base class as the first field */
 };
 
 static struct Hund_vt Hund_vtable = {
@@ -113,8 +113,8 @@ static char *Hund_laut(struct Tier *_self) {
 }
 
 static void Hund_ctor(struct Hund *this) {
-    Tier_ctor(&this->_base);                               /* erst die Basis */
-    this->_base._vptr = (struct Tier_vt *)&Hund_vtable;    /* dann die eigene vtable */
+    Tier_ctor(&this->_base);                               /* first the base */
+    this->_base._vptr = (struct Tier_vt *)&Hund_vtable;    /* then its own vtable */
 }
 
 int main(void) {
@@ -122,37 +122,37 @@ int main(void) {
     memset(_n1, 0, sizeof(*_n1));
     Hund_ctor(_n1);
     struct Tier *t = ((struct Tier *)_n1);
-    fprintf(stdout, "%s", t->_vptr->laut(t));            /* virtueller Aufruf */
+    fprintf(stdout, "%s", t->_vptr->laut(t));            /* virtual call */
     ...
-    _d2->_vptr->_dtor(_d2);                                /* virtueller Destruktor */
+    _d2->_vptr->_dtor(_d2);                                /* virtual destructor */
     free(_d2);
 }
 ```
 
-## Präprozessor
+## Preprocessor
 
-Der Präprozessor arbeitet wie in einem echten Compiler auf Tokens, vor dem Parser:
+Like in a real compiler, the preprocessor works on tokens, before the parser:
 
-- `#include "datei"` sucht relativ zur einbindenden Datei, dann in den `-I`-Pfaden;
-  `#include <datei>` sucht in den `-I`-Pfaden. Bekannte Standard-Header (`<iostream>`,
-  `<cmath>`, …) werden überlesen, die Bibliothek ist eingebaut.
-- `#pragma once` und klassische Include-Guards
-- `#define` / `#undef` für Objekt- und Funktionsmakros, mit `#` (Zeichenkette), `##`
-  (Verketten) und `__VA_ARGS__`. Rekursion wird wie im Standard über „Hide-Sets“ verhindert
-  (`#define x x + 1` expandiert genau einmal).
-- `#if`, `#elif`, `#else`, `#endif`, `#ifdef`, `#ifndef`, `defined(X)`; Ausdrücke mit allen
-  Operatoren der Sprache C (ohne Seiteneffekte), unbekannte Namen werden zu 0
-- `#error`, `#warning`, `#pragma once`; andere Pragmas und `#line` werden ignoriert
-- vordefiniert: `__cplusplus` (201703L), `__FILE__`, `__LINE__`, `__cpp2c__`
-- Zeilenfortsetzung mit `\` am Zeilenende
+- `#include "file"` searches relative to the including file, then in the `-I` paths;
+  `#include <file>` searches in the `-I` paths. Known standard headers (`<iostream>`,
+  `<cmath>`, …) are skipped, the library is built in.
+- `#pragma once` and classic include guards
+- `#define` / `#undef` for object-like and function-like macros, with `#` (stringizing), `##`
+  (pasting) and `__VA_ARGS__`. Recursion is prevented with "hide sets" as in the standard
+  (`#define x x + 1` expands exactly once).
+- `#if`, `#elif`, `#else`, `#endif`, `#ifdef`, `#ifndef`, `defined(X)`; expressions with all
+  operators of the C language (without side effects), unknown names become 0
+- `#error`, `#warning`, `#pragma once`; other pragmas and `#line` are ignored
+- predefined: `__cplusplus` (201703L), `__FILE__`, `__LINE__`, `__cpp2c__`
+- line continuation with `\` at the end of a line
 
-Fehler in eingebundenen Dateien werden mit Dateiname und Zeile der Header-Datei gemeldet.
+Errors in included files are reported with the file name and line of the header file.
 
 ## Templates
 
-Templates werden wie in C++ durch **Instanziierung** übersetzt. Für jede neue
-Argumentkombination wird der Syntaxbaum des Templates kopiert, wobei die Parameter ersetzt
-werden. Das Ergebnis ist eine gewöhnliche Klasse oder Funktion.
+As in C++, templates are translated by **instantiation**. For every new combination of
+arguments the syntax tree of the template is copied, with the parameters substituted.
+The result is an ordinary class or function.
 
 ```cpp
 template <typename T, int N = 4>
@@ -172,60 +172,59 @@ template <typename T>
 T groesster(T a, T b) { return a > b ? a : b; }
 
 Feld<double, 8> f;          // → struct Feld_d_8
-groesster(3, 7);            // → groesster_i (T aus den Argumenten abgeleitet)
-groesster<double>(1, 2.5);  // explizit: → groesster_d
+groesster(3, 7);            // → groesster_i (T deduced from the arguments)
+groesster<double>(1, 2.5);  // explicit: → groesster_d
 ```
 
-- Klassen- und Funktionstemplates mit Typparametern (`typename`/`class`) und ganzzahligen
-  Wertparametern (`int N`), jeweils auch mit Standardwerten
-- Deduktion der Template-Argumente aus den Aufrufargumenten, auch durch `T*`, `const T&`
-  und Template-IDs hindurch (`template <class T, int N> int laenge(const Feld<T, N>&)`)
-- explizite Argumente (`groesster<double>(…)`), verschachtelt (`Liste<Paar<int, int>>`;
-  `>>` wird korrekt geteilt)
-- Methoden, Konstruktoren und statische Felder ausserhalb der Klasse:
+- class and function templates with type parameters (`typename`/`class`) and integral
+  non-type parameters (`int N`), each also with default values
+- deduction of template arguments from the call arguments, also through `T*`, `const T&`
+  and template IDs (`template <class T, int N> int laenge(const Feld<T, N>&)`)
+- explicit arguments (`groesster<double>(…)`), nested (`Liste<Paar<int, int>>`;
+  `>>` is split correctly)
+- methods, constructors and static fields outside the class:
   `template <class T> void Stapel<T>::push(const T& x) { … }`
-- Templates als Basisklassen (`class B : public Basis<T>`, `: Basis<T>(x)`), virtuelle
-  Methoden in Templates, `friend`-Operatoren in Klassentemplates, Operator-Templates
+- templates as base classes (`class B : public Basis<T>`, `: Basis<T>(x)`), virtual
+  methods in templates, `friend` operators in class templates, operator templates
   (`template <class A, class B> ostream& operator<<(ostream&, const Paar<A, B>&)`)
-- Bei gleich guter Übereinstimmung gewinnt eine gewöhnliche Funktion gegen ein Template.
-- Wie in C++ werden Methoden einer Template-Klasse **nur übersetzt, wenn sie benutzt
-  werden**. `Stapel<Text>` funktioniert also, auch wenn eine unbenutzte Methode für `Text`
-  nicht übersetzbar wäre.
-- Fehler in einer Instanz nennen sie: `… (bei der Instanziierung von `groesster<Bruch>`)`
+- When two candidates match equally well, an ordinary function wins over a template.
+- As in C++, methods of a template class are **only translated when they are
+  used**. So `Stapel<Text>` works even if an unused method would not compile for `Text`.
+- Errors inside an instance name it: `… (in the instantiation of `groesster<Bruch>`)`
 
-### Spezialisierungen
+### Specializations
 
 ```cpp
 template <int N> struct Fak { static const long wert = N * Fak<N - 1>::wert; };
-template <>      struct Fak<0> { static const long wert = 1; };          // explizit
+template <>      struct Fak<0> { static const long wert = 1; };          // explicit
 
 template <class T> struct IstZeiger     { static const bool wert = false; };
-template <class T> struct IstZeiger<T*> { static const bool wert = true; };   // partiell
+template <class T> struct IstZeiger<T*> { static const bool wert = true; };   // partial
 
 template <class T> const char* typname() { return "unbekannt"; }
-template <> const char* typname<int>() { return "int"; }                  // Funktion
+template <> const char* typname<int>() { return "int"; }                  // function
 
-template <> void Kiste<double>::beschreibe() const { ... }                // nur eine Methode
+template <> void Kiste<double>::beschreibe() const { ... }                // one method only
 ```
 
-- **explizite Spezialisierungen** von Klassentemplates (`template <> class K<int> { … };`).
-  Ihre Methoden werden ausserhalb wie in C++ *ohne* `template <>` definiert
+- **explicit specializations** of class templates (`template <> class K<int> { … };`).
+  As in C++, their methods are defined outside the class *without* `template <>`
   (`void K<int>::f() { … }`).
-- **partielle Spezialisierungen** von Klassentemplates, mit Mustern wie `K<T*>`, `K<T, T>`,
-  `K<T, int>`, `K<T, 0>`, `K<Box<T>>`. Passen mehrere, gewinnt wie in C++ die speziellste
-  (partielle Ordnung). Sind zwei gleich speziell, gibt es eine Fehlermeldung.
-- **explizite Spezialisierungen von Funktionstemplates**, mit Argumenten (`f<int>(…)`) oder
-  abgeleitet (`template <> void drucke(const bool& b)`). Wie in C++ nimmt die
-  Überladungsauflösung das primäre Template, die Spezialisierung liefert nur den Rumpf.
-- **Spezialisierung einzelner Methoden** (`template <> void K<double>::f() { … }`); der Rest
-  der Klasse kommt aus dem primären Template.
-- **Konstanten zur Übersetzungszeit**: `static const`-Ganzzahlen mit Initialisierer (auch
-  rekursiv über andere Instanzen) und globale `const int` dürfen in Template-Argumenten und
-  Array-Längen stehen, etwa `Feld<int, Fak<4>::wert>` oder `int puffer[BASIS * 2];`.
-  Damit funktioniert klassische Template-Metaprogrammierung. Endlose Rekursion wird erkannt.
-- Spezialisierungen müssen wie in C++ vor der ersten Verwendung stehen.
+- **partial specializations** of class templates, with patterns such as `K<T*>`, `K<T, T>`,
+  `K<T, int>`, `K<T, 0>`, `K<Box<T>>`. If several match, the most specialized one wins,
+  as in C++ (partial ordering). If two are equally specialized, an error is reported.
+- **explicit specializations of function templates**, with arguments (`f<int>(…)`) or
+  deduced (`template <> void drucke(const bool& b)`). As in C++, overload resolution
+  picks the primary template; the specialization only supplies the body.
+- **specialization of individual methods** (`template <> void K<double>::f() { … }`); the rest
+  of the class comes from the primary template.
+- **compile-time constants**: `static const` integers with an initializer (also
+  recursively via other instances) and global `const int` may appear in template arguments
+  and array lengths, e.g. `Feld<int, Fak<4>::wert>` or `int puffer[BASIS * 2];`.
+  This makes classic template metaprogramming work. Endless recursion is detected.
+- As in C++, specializations must come before their first use.
 
-### Variadische Templates
+### Variadic templates
 
 ```cpp
 void drucke() { cout << endl; }
@@ -237,77 +236,77 @@ void drucke(const T& erstes, const Rest&... rest) {
 }
 
 template <typename... Ts>
-auto summe(Ts... werte) { return (werte + ... + 0); }          // Fold-Ausdruck
+auto summe(Ts... werte) { return (werte + ... + 0); }          // fold expression
 
-template <typename T, typename... Rest>                         // Tupel durch Rekursion
+template <typename T, typename... Rest>                         // tuple through recursion
 struct Tupel<T, Rest...> : public Tupel<Rest...> {
     T kopf;
     Tupel(T k, Rest... r) : Tupel<Rest...>(r...), kopf(k) {}
 };
 ```
 
-Jede Instanz bekommt die Parameter einzeln: `drucke(1, 2.5, "x")` wird zur C-Funktion
+Every instance gets its parameters individually: `drucke(1, 2.5, "x")` becomes the C function
 `drucke_i_P2_d_cp(int *erstes, double *rest__0, char **rest__1)`.
 
-- Typ- und Wert-Packs (`typename... Ts`, `int... Ns`) für Funktions- und Klassentemplates,
-  Funktionsparameter-Packs (`Ts... args`, `const Ts&... args`)
-- Pack-Expansion mit beliebigem Muster in Argumentlisten, Initialisierungslisten,
-  Template-Argumenten, Basisklassen und Initialisierungslisten von Konstruktoren:
+- type and value packs (`typename... Ts`, `int... Ns`) for function and class templates,
+  function parameter packs (`Ts... args`, `const Ts&... args`)
+- pack expansion with arbitrary patterns in argument lists, initializer lists,
+  template arguments, base classes and constructor initializer lists:
   `f(args...)`, `f(g(args)...)`, `int a[] = {args...};`, `Tupel<Rest...>`
-- `sizeof...(Ts)` bzw. `sizeof...(args)`, auch als Konstante (`static const int n = sizeof...(Ts);`)
-- Fold-Ausdrücke aller vier Formen: `(args + ...)`, `(... && args)`, `(args + ... + 0)`,
-  `(std::cout << ... << args)`, auch mit Komma: `((std::cout << args << " "), ...)`.
-  Leere Folds mit `&&`, `||` und `,` ergeben `true`, `false` bzw. nichts.
-- Deduktion der Packs aus den Aufrufargumenten und durch Template-IDs hindurch
-  (`int laenge(const Liste<Ts...>&)`), explizite Pack-Argumente `f<int, double, char>(…)`
-- partielle Spezialisierung mit Packs (`Tupel<T, Rest...>`, `Art<int, R...>`) samt
-  partieller Ordnung, `Tupel<>` als explizite Spezialisierung, Vorwärtsdeklaration
+- `sizeof...(Ts)` or `sizeof...(args)`, also as a constant (`static const int n = sizeof...(Ts);`)
+- fold expressions of all four forms: `(args + ...)`, `(... && args)`, `(args + ... + 0)`,
+  `(std::cout << ... << args)`, also with comma: `((std::cout << args << " "), ...)`.
+  Empty folds with `&&`, `||` and `,` yield `true`, `false` or nothing, respectively.
+- deduction of packs from the call arguments and through template IDs
+  (`int laenge(const Liste<Ts...>&)`), explicit pack arguments `f<int, double, char>(…)`
+- partial specialization with packs (`Tupel<T, Rest...>`, `Art<int, R...>`) including
+  partial ordering, `Tupel<>` as an explicit specialization, forward declaration
   `template <typename... Ts> struct Tupel;`
-- Bei gleich guter Übereinstimmung hat ein Template ohne Pack Vorrang vor einem variadischen.
-- Rückgabetyp `auto` (C++14): Er wird aus der ersten `return`-Anweisung abgeleitet, auch bei
-  gewöhnlichen Funktionen.
+- When two candidates match equally well, a template without a pack takes precedence over a variadic one.
+- return type `auto` (C++14): it is deduced from the first `return` statement, also for
+  ordinary functions.
 
-### Member-Templates
+### Member templates
 
 ```cpp
 class Protokoll {
 public:
     template <typename T> void schreibe(const T& wert) { ... }
-    void schreibe(bool b) { ... }                     // gewöhnliche Methode hat Vorrang
+    void schreibe(bool b) { ... }                     // ordinary method takes precedence
     template <typename T> static T doppelt(T x) { return x + x; }
 };
 
 template <typename T>
 class Box {
 public:
-    template <typename U> Box(const Box<U>& andere);  // umwandelnder Konstruktor
+    template <typename U> Box(const Box<U>& andere);  // converting constructor
     template <typename U> Box<U> umwandeln() const;
 };
 
 template <typename T>
-template <typename U>                                 // zwei Köpfe: Klasse und Methode
+template <typename U>                                 // two headers: class and method
 Box<U> Box<T>::umwandeln() const { return Box<U>(static_cast<U>(wert_)); }
 
 p.schreibe(42);  p.schreibe<int>('A');  Protokoll::doppelt<double>(1.25);  z.template weiter<10>();
 ```
 
-- Methoden-Templates in gewöhnlichen Klassen und in Klassentemplates, auch `static`, `const`,
-  variadisch, mit Rückgabetyp `auto` und als Operator (`template <class U> bool operator==(const Box<U>&)`)
-- Konstruktor-Templates; wie in C++ unterdrücken sie den impliziten Standardkonstruktor
-- Aufrufe mit Deduktion, mit expliziten Argumenten (`obj.f<int>(…)`, `K::f<int>(…)`, `f<T>(…)`
-  im Klassenrumpf, auch vor der Deklaration von `f`) und mit `obj.template f<T>()`
-- Definition ausserhalb der Klasse: `template <class U> void K::f(U)` bzw. mit zwei Köpfen
-  für Klassentemplates, auch für Konstruktoren (`template <class T> template <class U> K<T>::K(const K<U>&)`)
-- Vererbung und Namensverdeckung wie bei gewöhnlichen Methoden; Member-Templates dürfen nicht
-  `virtual` sein. Jede Instanz wird nur übersetzt, wenn sie benutzt wird
-  (`Box_d_umwandeln_t0_i` für `Box<double>::umwandeln<int>`).
+- method templates in ordinary classes and in class templates, also `static`, `const`,
+  variadic, with return type `auto` and as operators (`template <class U> bool operator==(const Box<U>&)`)
+- constructor templates; as in C++ they suppress the implicit default constructor
+- calls with deduction, with explicit arguments (`obj.f<int>(…)`, `K::f<int>(…)`, `f<T>(…)`
+  in the class body, even before the declaration of `f`) and with `obj.template f<T>()`
+- definition outside the class: `template <class U> void K::f(U)`, or with two headers
+  for class templates, also for constructors (`template <class T> template <class U> K<T>::K(const K<U>&)`)
+- inheritance and name hiding as for ordinary methods; member templates must not be
+  `virtual`. Every instance is only translated when it is used
+  (`Box_d_umwandeln_t0_i` for `Box<double>::umwandeln<int>`).
 
-## Verschachtelte Klassen
+## Nested classes
 
 ```cpp
 class Bank {
 public:
-    class Konto {                            // öffentlich: Bank::Konto
+    class Konto {                            // public: Bank::Konto
     public:
         void zeige() const;
     private:
@@ -315,212 +314,213 @@ public:
     };
     static const char* waehrung();
 private:
-    struct Pruefer;                          // privat, nur vorwärts deklariert
+    struct Pruefer;                          // private, only forward-declared
 };
 void Bank::Konto::zeige() const { cout << saldo_ << " " << waehrung(); }
 
 template <typename T> class Liste {
-    struct Knoten { T wert; Knoten* naechster; };   // privat
+    struct Knoten { T wert; Knoten* naechster; };   // private
 public:
     class Iterator { Knoten* k_; /* … */ };
 };
 for (typename Liste<T>::Iterator it = l.anfang(); it.gueltig(); it.weiter()) …
 ```
 
-- `class`/`struct` in Klassen und Klassentemplates, beliebig tief (`Aussen::Mitte::Innen`)
-- Vorwärtsdeklaration im Klassenrumpf, Definition später im Rumpf oder ausserhalb
-  (`class Bank::Konto { … };`), Methoden und statische Elemente ausserhalb
+- `class`/`struct` in classes and class templates, nested arbitrarily deep (`Aussen::Mitte::Innen`)
+- forward declaration in the class body, definition later in the body or outside
+  (`class Bank::Konto { … };`), methods and static members outside
   (`void Bank::Konto::zeige() const`)
-- Zugriffsrechte: verschachtelte Klassen sehen private Elemente der umschliessenden Klasse;
-  eine private verschachtelte Klasse darf nur innerhalb ihrer Klasse benutzt werden
-- Im Rumpf gelten einfache Namen der umschliessenden Klassen: Typen (`Knoten`), statische
-  Methoden und statische Felder (`waehrung()`, `anzahl`)
-- Ausdrücke `Bank::Konto(…)`, `new Bank::Konto(…)`, `Bank::Konto::statisch()`
-- Bei Klassentemplates gehören die verschachtelten Klassen zur Instanz: `Liste<int>::Iterator`
-  wird zu `struct Liste_i_Iterator`; ihre Methoden werden ebenfalls nur bei Bedarf übersetzt.
-  `typename` vor `Liste<T>::Iterator` ist erlaubt
-- Methoden verschachtelter Klassen eines Klassentemplates müssen im Klassenrumpf stehen
+- access rights: nested classes see private members of the enclosing class;
+  a private nested class may only be used inside its class
+- inside the body, simple names of the enclosing classes are visible: types (`Knoten`), static
+  methods and static fields (`waehrung()`, `anzahl`)
+- expressions `Bank::Konto(…)`, `new Bank::Konto(…)`, `Bank::Konto::statisch()`
+- for class templates the nested classes belong to the instance: `Liste<int>::Iterator`
+  becomes `struct Liste_i_Iterator`; its methods are likewise only translated when needed.
+  `typename` in front of `Liste<T>::Iterator` is allowed
+- methods of nested classes of a class template must be defined in the class body
 
-## Was cpp2c von Klassen versteht
+## What cpp2c understands about classes
 
-**Grundlagen**
-- `class` und `struct` mit `public`/`protected`/`private`, Zugriffsprüfung, `friend`-Funktionen
-  und -Klassen
-- Felder mit Initialisierern (`int x = 0;`) und Felder vom Klassentyp
-- Methoden im Klassenrumpf oder ausserhalb (`double Kreis::umfang() const { ... }`)
-- `const`-Methoden mit Prüfung der `const`-Korrektheit
-- `static`-Felder (`int Form::anzahl = 0;`) und `static`-Methoden
-- `this`, implizites `this->feld`, Namensverdeckung durch abgeleitete Klassen
+**Basics**
+- `class` and `struct` with `public`/`protected`/`private`, access checks, `friend` functions
+  and classes
+- fields with initializers (`int x = 0;`) and fields of class type
+- methods in the class body or outside (`double Kreis::umfang() const { ... }`)
+- `const` methods with `const`-correctness checks
+- `static` fields (`int Form::anzahl = 0;`) and `static` methods
+- `this`, implicit `this->field`, name hiding by derived classes
 
-**Konstruktion und Zerstörung (RAII)**
-- Konstruktoren (überladbar, Standardargumente) mit Initialisierungsliste; Initialisierung in
-  Deklarationsreihenfolge, wie C++ es vorschreibt
-- Destruktoren: rückwärts am Blockende, bei `return`, `break` und `continue`; Felder und
-  Basisklasse nach dem Destruktorrumpf
-- temporäre Objekte, die am Ende des vollständigen Ausdrucks zerstört werden;
-  Lebensdauerverlängerung bei `const T& r = f();`
-- Kopierkonstruktor und Zuweisungsoperator: benutzerdefiniert oder implizit (elementweise)
-- implizite Standardkonstruktoren und `= default`
-- Aggregate: `Vektor v{1, 2};`, `Vektor w = {3, 4};`
-- Arrays von Objekten (`Punkt p[3];`, `Punkt q[2] = {Punkt(1, 2)};`, auch als Felder):
-  Elemente werden der Reihe nach konstruiert, kopiert, zugewiesen und rückwärts zerstört
+**Construction and destruction (RAII)**
+- constructors (overloadable, default arguments) with initializer lists; initialization in
+  declaration order, as C++ requires
+- destructors: in reverse order at the end of a block, on `return`, `break` and `continue`;
+  fields and base class after the destructor body
+- temporary objects, destroyed at the end of the full expression;
+  lifetime extension for `const T& r = f();`
+- copy constructor and assignment operator: user-defined or implicit (member-wise)
+- implicit default constructors and `= default`
+- aggregates: `Vektor v{1, 2};`, `Vektor w = {3, 4};`
+- arrays of objects (`Punkt p[3];`, `Punkt q[2] = {Punkt(1, 2)};`, also as fields):
+  elements are constructed, copied and assigned in order and destroyed in reverse
 - `new`/`delete`
 
-**Vererbung und Polymorphie**
-- Einfachvererbung (`public`), beliebig tief
-- `virtual`, `override`, rein virtuelle Methoden (`= 0`), abstrakte Klassen
-- virtuelle Destruktoren, `delete` über Basiszeiger
-- korrektes Verhalten virtueller Aufrufe in Konstruktor und Destruktor
-- qualifizierte Basisaufrufe `Basis::methode()`
-- Umwandlung abgeleitet → Basis für Zeiger und Referenzen; Slicing bei Übergabe als Wert
+**Inheritance and polymorphism**
+- single inheritance (`public`), arbitrarily deep
+- `virtual`, `override`, pure virtual methods (`= 0`), abstract classes
+- virtual destructors, `delete` through a base pointer
+- correct behavior of virtual calls in constructors and destructors
+- qualified base calls `Basis::methode()`
+- conversion derived → base for pointers and references; slicing when passed by value
 
-**Operatoren und Überladung**
-- Überladung freier Funktionen, Methoden und Konstruktoren nach Parametertypen (Rangfolge
-  exakt, Promotion, Konvertierung; Mehrdeutigkeiten werden erkannt)
-- Operatorüberladung als Methode oder freie Funktion: `+ - * / % == != < <= > >= ! = += -=
-  *= /= [] <<`, auch `ostream& operator<<(ostream&, const T&)`
+**Operators and overloading**
+- overloading of free functions, methods and constructors by parameter types (ranking:
+  exact, promotion, conversion; ambiguities are detected)
+- operator overloading as a method or free function: `+ - * / % == != < <= > >= ! = += -=
+  *= /= [] <<`, also `ostream& operator<<(ostream&, const T&)`
 
-**Sonst**
-- Referenzen `T&`/`const T&` als Parameter, lokale Variablen und Rückgabewerte
-- `int`, `long`, `unsigned`, `char`, `bool`, `double`, …, Zeiger, Arrays aus Zahlen und Zeigern
-- `if`, `while`, `do … while`, `for`, `break`, `continue`, `?:` (auch mit Objekten), `auto`,
-  `static_cast`, C-Casts
-- `std::cout`/`std::cerr` mit `<<` und `std::endl`, `printf`, einige Funktionen aus
+**Other**
+- references `T&`/`const T&` as parameters, local variables and return values
+- `int`, `long`, `unsigned`, `char`, `bool`, `double`, …, pointers, arrays of numbers and pointers
+- `if`, `while`, `do … while`, `for`, `break`, `continue`, `?:` (also with objects), `auto`,
+  `static_cast`, C casts
+- `std::cout`/`std::cerr` with `<<` and `std::endl`, `printf`, some functions from
   `<cmath>`/`<cstdlib>`
-- `using namespace std;` und `std::` werden akzeptiert
+- `using namespace std;` and `std::` are accepted
 
-## So wird übersetzt
+## How things are translated
 
-| C++                           | C                                                            |
-|-------------------------------|--------------------------------------------------------------|
-| `class K : public B { ... }`  | `struct K { struct B _base; ... }`                           |
-| Methode `K::f(int)`           | `K_f(struct K *this, int)`; bei Überladung `K_f_i`, `K_f_d`  |
-| virtuelle Methode             | Eintrag in `struct K_vt`; Aufruf `obj->_vptr->f(obj, ...)`   |
-| Konstruktor/Destruktor        | `K_ctor(...)`, `K_dtor(...)`                                 |
-| `T&` / `const T&`             | `T *`                                                        |
-| Klasse als Wert-Parameter     | Aufrufer legt eine Kopie an und übergibt ihre Adresse        |
-| Klasse als Rückgabewert       | zusätzlicher Parameter `_ret`, das Objekt wird dort gebaut   |
-| `std::cout << x`              | `fprintf(stdout, "%d", x)`                                   |
-| `new K(1)` / `delete p`       | `cpp_new(sizeof(struct K))` + `K_ctor` / Destruktor + `free` |
-| `Stapel<int>`                 | eigene Struktur `struct Stapel_i` mit eigenen Methoden       |
-| `groesster<double>(…)`        | eigene Funktion `groesster_d`                                |
+| C++                           | C                                                              |
+|-------------------------------|----------------------------------------------------------------|
+| `class K : public B { ... }`  | `struct K { struct B _base; ... }`                             |
+| method `K::f(int)`            | `K_f(struct K *this, int)`; when overloaded `K_f_i`, `K_f_d`   |
+| virtual method                | entry in `struct K_vt`; call `obj->_vptr->f(obj, ...)`         |
+| constructor/destructor        | `K_ctor(...)`, `K_dtor(...)`                                   |
+| `T&` / `const T&`             | `T *`                                                          |
+| class as a value parameter    | the caller creates a copy and passes its address               |
+| class as a return value       | extra parameter `_ret`, the object is constructed there        |
+| `std::cout << x`              | `fprintf(stdout, "%d", x)`                                     |
+| `new K(1)` / `delete p`       | `cpp_new(sizeof(struct K))` + `K_ctor` / destructor + `free`   |
+| `Stapel<int>`                 | its own struct `struct Stapel_i` with its own methods          |
+| `groesster<double>(…)`        | its own function `groesster_d`                                 |
 
-Kopien werden wie in C++17 behandelt: Temporäre Werte werden direkt am Ziel konstruiert
-(`K k = K(1);`, `return K(1);`). Die *optionale* Elision benannter Rückgabewerte (NRVO)
-macht cpp2c nicht. Ein `return lokal;` ruft also den Kopierkonstruktor auf, wie
+Copies are handled as in C++17: temporary values are constructed directly at the target
+(`K k = K(1);`, `return K(1);`). cpp2c does not perform the *optional* elision of named
+return values (NRVO). So `return local;` calls the copy constructor, like
 `g++ -fno-elide-constructors`.
 
-## Fehlermeldungen
+## Error messages
 
 ```text
-fehler: `Konto::saldo_` ist privat
+error: `Konto::saldo_` is private
  --> privat.cpp:9:6
   |
 9 |     k.saldo_ = 1000;
   |      ^
 ```
 
-Geprüft werden u. a. Zugriffsrechte, `const`-Korrektheit, abstrakte Klassen, `override` ohne
-überschriebene Methode, fehlende Standardkonstruktoren, mehrdeutige Überladungen, Typen von
-Argumenten und Rückgabewerten sowie deklarierte, aber nie definierte Funktionen.
+Checks include access rights, `const` correctness, abstract classes, `override` without
+an overridden method, missing default constructors, ambiguous overloads, types of
+arguments and return values, and functions that are declared but never defined.
 
-### Mehrere Fehler auf einmal
+### Several errors at once
 
-cpp2c hört nicht beim ersten Fehler auf, sondern meldet alle (höchstens 50) in der
-Reihenfolge des Quelltexts und schliesst mit `N Fehler gefunden.`:
+cpp2c does not stop at the first error but reports all of them (at most 50) in source
+order and ends with `N errors found.`:
 
 ```text
-fehler: `;` erwartet, gefunden `}`
+error: `;` expected, found `}`
  --> punkt.cpp:7:31
 ...
-fehler: `)` erwartet, gefunden `{`
+error: `)` expected, found `{`
   --> punkt.cpp:23:32
 ...
-5 Fehler gefunden.
+5 errors found.
 ```
 
-- **Präprozessor und Lexer:** Eine fehlerhafte Direktive wird gemeldet und ihre Zeile
-  übersprungen; eine kaputte `#if`/`#elif`-Bedingung gilt als falsch. Jedes `#error` wird
-  gemeldet, ohne abzubrechen. Ein fehlerhafter Makroaufruf fällt samt Argumenten weg, ein
-  kaputtes Literal bis zum Zeilenende. Ein offenes `#if` am Dateiende wird gemeldet und
-  geschlossen. Gibt es hier Fehler, endet die Übersetzung nach dem Präprozessor – ein fehlender
-  Header würde im Parser sonst nur Folgefehler („unbekannter Typ“) auslösen. Nur
-  `#include`-Endlosschleifen brechen sofort ab.
-- **Syntax:** Nach einem Fehler überspringt der Parser den Rest des Konstrukts bis zum nächsten
-  `;` bzw. bis hinter den nächsten `{…}`-Block und macht dort weiter – auf oberster Ebene, im
-  Klassenrumpf und in jedem Block. Steht der Fehler am Anfang einer Zeile (typisch: vergessenes
-  `;` in der Zeile davor), geht es gleich dort weiter.
-- **Semantik** wird erst geprüft, wenn die Syntax fehlerfrei ist – ein lückenhafter Syntaxbaum
-  würde nur Folgefehler liefern. Gemeldet wird dann pro Anweisung, Funktion und Deklaration.
-- **Folgefehler** werden unterdrückt: Scheitert z. B. `K z("x");`, sind spätere Meldungen über
-  `z` bis zum Ende des Blocks still; ebenso Meldungen über Klassen und Funktionen, deren
-  Deklaration scheiterte. Eine Anweisung endet beim ersten Fehler – in `y + w` mit
-  fehlerhaftem `y` wird `w` also erst im nächsten Durchgang geprüft.
-- Endlose Template-Rekursion beendet die Übersetzung sofort.
+- **Preprocessor and lexer:** a faulty directive is reported and its line
+  skipped; a broken `#if`/`#elif` condition counts as false. Every `#error` is
+  reported without aborting. A faulty macro call is dropped together with its arguments,
+  a broken literal up to the end of the line. An open `#if` at the end of a file is reported
+  and closed. If there are errors here, translation ends after the preprocessor – otherwise a
+  missing header would only cause follow-up errors ("unknown type") in the parser. Only
+  `#include` endless loops abort immediately.
+- **Syntax:** after an error the parser skips the rest of the construct up to the next
+  `;` or past the next `{…}` block and continues there – at top level, in the
+  class body and in every block. If the error is at the start of a line (typically: a forgotten
+  `;` on the previous line), parsing continues right there.
+- **Semantics** is only checked once the syntax is error-free – an incomplete syntax tree
+  would only produce follow-up errors. Errors are then reported per statement, function and declaration.
+- **Follow-up errors** are suppressed: if e.g. `K z("x");` fails, later messages about
+  `z` stay silent until the end of the block; likewise messages about classes and functions whose
+  declaration failed. A statement ends at its first error – in `y + w` with a
+  faulty `y`, `w` is only checked in the next pass.
+- Endless template recursion ends the translation immediately.
 
-Beispiele: `beispiele/praeprozessorfehler.cpp`, `beispiele/syntaxfehler.cpp` und
-`beispiele/fehler.cpp` (Semantik).
-In der Programmierschnittstelle ist das ein `CompileErrors` (abgeleitet von `CompileError`,
-nach aussen der erste Fehler); `all()` liefert alle.
+Examples: `examples/preprocessor_errors.cpp`, `examples/syntax_errors.cpp` and
+`examples/semantic_errors.cpp`.
+In the programming interface this is a `CompileErrors` (derived from `CompileError`,
+behaving like the first error to the outside); `all()` returns all of them.
 
-## Grenzen
+## Limitations
 
-Nicht unterstützt: die Standardbibliothek (`std::string`, `std::vector`, …),
-Methoden partieller Spezialisierungen ausserhalb der Klasse, Vorwärtsdeklarationen von
-Spezialisierungen, mehrere Packs in einem Funktionstemplate, der allgemeine Komma-Operator
-(nur in Fold-Ausdrücken), Member-Klassentemplates, Spezialisierungen von Member-Templates,
-Methoden verschachtelter Klassen eines Klassentemplates ausserhalb der Klasse,
-abhängige Namen von Template-Parametern (`typename T::x`), Mehrfach- und virtuelle Vererbung, `namespace` (ausser
-`std`), `enum`, `switch`, Ausnahmen, Lambdas, Move-Semantik (`T&&`), `operator()`,
-`++`/`--` als überladene Operatoren, Konvertierungsoperatoren, `new T[n]`, globale Objekte
-vom Klassentyp, statische lokale Variablen, `sizeof`.
+Not supported: the standard library (`std::string`, `std::vector`, …),
+methods of partial specializations outside the class, forward declarations of
+specializations, several packs in one function template, the general comma operator
+(only in fold expressions), member class templates, specializations of member templates,
+methods of nested classes of a class template outside the class,
+dependent names of template parameters (`typename T::x`), multiple and virtual inheritance, `namespace` (except
+`std`), `enum`, `switch`, exceptions, lambdas, move semantics (`T&&`), `operator()`,
+`++`/`--` as overloaded operators, conversion operators, `new T[n]`, global objects
+of class type, static local variables, `sizeof`.
 
-Die Reihenfolge, in der Funktionsargumente ausgewertet werden, ist in C++ nicht festgelegt.
-cpp2c arbeitet von links nach rechts, g++ oft von rechts nach links. Bei Argumenten mit
-Seiteneffekten kann die Ausgabe darum abweichen.
+The order in which function arguments are evaluated is unspecified in C++.
+cpp2c works from left to right, g++ often from right to left. With arguments that have
+side effects the output may therefore differ.
 
-## Aufbau
+## Structure
 
-| Datei                     | Aufgabe                                                              |
+| File                      | Purpose                                                              |
 |---------------------------|----------------------------------------------------------------------|
-| `src/lexer.*`             | Tokens mit Zeilenanfang/Leerraum, Literale, Zeilenfortsetzung        |
-| `src/preprocessor.*`      | `#include`, Makros, bedingte Übersetzung, `SourceManager`            |
-| `src/parser.*`            | rekursiver Abstieg; kennt Klassen-/Templatenamen, um Deklarationen zu erkennen |
-| `src/ast.hpp`             | Syntaxbaum                                                           |
-| `src/sema.hpp`            | gemeinsame Datenstrukturen der Semantikanalyse                       |
-| `src/sema.cpp`            | Klassen, Vererbung, vtable-Aufbau, implizite Elemente, Name-Mangling |
-| `src/sema_expr.cpp`       | Namensauflösung, Konvertierungen, Überladungsauflösung, Operatoren   |
-| `src/sema_stmt.cpp`       | Anweisungen, Konstruktor-Prolog, Destruktor-Epilog, Referenzen       |
-| `src/sema_template.cpp`   | Instanziierung (Kopieren mit Ersetzen, Pack-Expansion, Folds), Deduktion, Spezialisierungen und partielle Ordnung, Konstanten |
-| `src/tir.hpp`             | typisierte Zwischendarstellung (C++-Konzepte bereits aufgelöst)      |
-| `src/codegen.*`           | C-Ausgabe: Strukturen, vtables, Lebensdauer von Objekten             |
-| `src/types.*`             | Typen und arithmetische Konvertierungen (LP64)                       |
-| `src/compiler.*`          | Schnittstelle `cpp2c::compile()`                                     |
-| `src/main.cpp`            | Kommandozeilenprogramm                                               |
+| `src/lexer.*`             | tokens with start-of-line/whitespace flags, literals, line continuation |
+| `src/preprocessor.*`      | `#include`, macros, conditional compilation, `SourceManager`         |
+| `src/parser.*`            | recursive descent; knows class/template names to recognize declarations |
+| `src/ast.hpp`             | syntax tree                                                          |
+| `src/sema.hpp`            | shared data structures of the semantic analysis                      |
+| `src/sema.cpp`            | classes, inheritance, vtable layout, implicit members, name mangling |
+| `src/sema_expr.cpp`       | name resolution, conversions, overload resolution, operators         |
+| `src/sema_stmt.cpp`       | statements, constructor prologue, destructor epilogue, references    |
+| `src/sema_template.cpp`   | instantiation (copy with substitution, pack expansion, folds), deduction, specializations and partial ordering, constants |
+| `src/tir.hpp`             | typed intermediate representation (C++ concepts already resolved)    |
+| `src/codegen.*`           | C output: structs, vtables, object lifetimes                         |
+| `src/types.*`             | types and arithmetic conversions (LP64)                              |
+| `src/arena.hpp`           | arena allocator for AST and TIR nodes                                |
+| `src/compiler.*`          | interface `cpp2c::compile()`                                         |
+| `src/main.cpp`            | command-line program                                                 |
 
-Fehler werden als `cpp2c::CompileError` (mit Position) geworfen und im Hauptprogramm
-ausgegeben. Die Bäume nutzen `unique_ptr` (AST) bzw. `shared_ptr` auf unveränderliche
-Knoten (TIR).
+Errors are thrown as `cpp2c::CompileError` (with position) and printed by the main
+program. The nodes of both trees (AST and TIR) live in an arena (`src/arena.hpp`) that is
+freed as a whole; TIR nodes are immutable and may be shared.
 
-## Beispiele
+## Examples
 
-| Datei              | Zeigt                                                                  |
+| File               | Shows                                                                  |
 |--------------------|------------------------------------------------------------------------|
-| `punkt.cpp`        | Klasse, `const`-Methoden, Operatoren, `operator<<`, Standardargumente   |
-| `formen.cpp`       | abstrakte Klasse, `virtual`/`override`, mehrstufige Vererbung, `static` |
-| `lebensdauer.cpp`  | Reihenfolge von Konstruktoren/Destruktoren, Kopien, Temporäre, `return` |
-| `konto.cpp`        | Kapselung, `friend`, Überladung, Referenzen, statische Methoden         |
-| `stapel.cpp`       | Array-Feld, `operator[]`, `operator+=` mit `*this`, Kopie und Zuweisung |
-| `rundgang.cpp`     | Aggregate, freie Operatoren, `auto`, `do-while`, NRVO-freie Rückgabe    |
-| `templates.cpp`    | Funktions-/Klassentemplates, Deduktion, `Feld<T, N>`, `Liste<Paar<…>>`  |
-| `makros.cpp`       | `#include` eigener Header (`include/`), Makros mit `#`/`##`, `#if`      |
-| `spezialisierung.cpp` | explizite und partielle Spezialisierungen, `Fak<N>`/`Fib<N>`, Typeigenschaften |
-| `variadisch.cpp`   | Parameterpacks, rekursives `drucke`, Fold-Ausdrücke, `Tupel<Ts...>`, Wert-Packs |
-| `member_templates.cpp` | Methoden- und Konstruktor-Templates, Definition mit zwei Köpfen, `obj.template f<N>()` |
-| `verschachtelt.cpp` | `Bank::Konto` mit Zugriff auf `Bank`, `Liste<T>::Knoten`/`Iterator`, drei Ebenen |
-| `fehler.cpp`      | absichtlich fehlerhaft: sechs Fehler in einem Durchgang, Folgefehler unterdrückt (Ausgabe in `fehler.fehler`) |
-| `syntaxfehler.cpp` | absichtlich fehlerhaft: sechs Syntaxfehler, der Parser macht nach jedem weiter (Ausgabe in `syntaxfehler.fehler`) |
-| `praeprozessorfehler.cpp` | absichtlich fehlerhaft: 13 Fehler in Direktiven, Makroaufrufen und Literalen (Ausgabe in `praeprozessorfehler.fehler`) |
+| `point.cpp`        | class, `const` methods, operators, `operator<<`, default arguments      |
+| `shapes.cpp`       | abstract class, `virtual`/`override`, multi-level inheritance, `static` |
+| `lifetime.cpp`     | order of constructors/destructors, copies, temporaries, `return`        |
+| `account.cpp`      | encapsulation, `friend`, overloading, references, static methods        |
+| `stack.cpp`        | array field, `operator[]`, `operator+=` with `*this`, copy and assignment |
+| `tour.cpp`         | aggregates, free operators, `auto`, `do-while`, NRVO-free return        |
+| `templates.cpp`    | function/class templates, deduction, `Feld<T, N>`, `Liste<Paar<…>>`     |
+| `macros.cpp`       | `#include` of own headers (`include/`), macros with `#`/`##`, `#if`     |
+| `specialization.cpp` | explicit and partial specializations, `Fak<N>`/`Fib<N>`, type traits |
+| `variadic.cpp`     | parameter packs, recursive `drucke`, fold expressions, `Tupel<Ts...>`, value packs |
+| `member_templates.cpp` | method and constructor templates, definition with two headers, `obj.template f<N>()` |
+| `nested.cpp`       | `Bank::Konto` with access to `Bank`, `Liste<T>::Knoten`/`Iterator`, three levels |
+| `semantic_errors.cpp` | intentionally faulty: six semantic errors in one pass, follow-up errors suppressed (output in `semantic_errors.errors`) |
+| `syntax_errors.cpp` | intentionally faulty: six syntax errors, the parser continues after each (output in `syntax_errors.errors`) |
+| `preprocessor_errors.cpp` | intentionally faulty: 13 errors in directives, macro calls and literals (output in `preprocessor_errors.errors`) |
 
 ## Tests
 
@@ -528,22 +528,22 @@ Knoten (TIR).
 cmake --build build && ctest --test-dir build --output-on-failure
 ```
 
-Eine eigene kleine Testumgebung (`tests/test.hpp`), keine externen Abhängigkeiten:
+A small test framework of its own (`tests/test.hpp`), no external dependencies:
 
-- `unit_tests`: Lexer, Präprozessor (Makros, Hide-Sets, Bedingungen), Parser (Rangfolge,
-  Deklaration oder Ausdruck, Templates), Typen, Codegenerierung
-- `fehler_tests`: Fehlermeldungen und ihre Positionen
-- `integration_tests`: alle Beispiele gegen `*.erwartet` **und gegen g++**
-  (`-std=c++17 -fno-elide-constructors`) sowie gezielte Semantiktests, z. B. Reihenfolge
-  von Konstruktion und Zerstörung, virtuelle Aufrufe im Konstruktor, Slicing, temporäre
-  Objekte, Zuweisung, `continue` mit Objekten im Schleifenrumpf, Templates (Vererbung,
-  Deduktion, Objekt-Arrays), Spezialisierungen mit Objekten, Konstanten zur Übersetzungszeit,
-  variadische Templates (Überladung, partielle Ordnung, Objekte in Packs), Member-Templates
-  (Vererbung, Verdeckung, Konstruktor-Templates)
-  und `#include` mit `-I`/`-D`
+- `unit_tests`: lexer, preprocessor (macros, hide sets, conditions), parser (precedence,
+  declaration vs. expression, templates), types, code generation
+- `error_tests`: error messages and their positions
+- `integration_tests`: all examples against `*.expected` **and against g++**
+  (`-std=c++17 -fno-elide-constructors`) as well as targeted semantic tests, e.g. order
+  of construction and destruction, virtual calls in constructors, slicing, temporary
+  objects, assignment, `continue` with objects in the loop body, templates (inheritance,
+  deduction, object arrays), specializations with objects, compile-time constants,
+  variadic templates (overloading, partial ordering, objects in packs), member templates
+  (inheritance, hiding, constructor templates)
+  and `#include` with `-I`/`-D`
 
-Einzelne Tests lassen sich über einen Namensteil auswählen, z. B. `./build/integration_tests slicing`.
+Individual tests can be selected by part of their name, e.g. `./build/integration_tests slicing`.
 
-Der erzeugte C-Code wird in den Tests mit `-Wall -Wextra -Werror` übersetzt. Er kompiliert
-mit GCC und Clang ohne Warnungen. cpp2c selbst baut mit g++ und clang++ unter
-`-Wall -Wextra -Wpedantic` ohne Warnungen.
+In the tests the generated C code is compiled with `-Wall -Wextra -Werror`. It compiles
+with GCC and Clang without warnings. cpp2c itself builds with g++ and clang++ under
+`-Wall -Wextra -Wpedantic` without warnings.
