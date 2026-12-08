@@ -44,7 +44,13 @@ std::string compile(const std::string& src, const CompileOptions& opts) {
         if (opts.warnings) *opts.warnings = pp.warnings;
         // The syntax tree is a temporary: it is freed after analyze, even
         // before generate (the TIR does not refer to it). This lowers memory use.
-        TProgram tir = analyze(parse(std::move(pp.tokens)));
+        std::vector<bool> library(sm.size());
+        // the standard headers of lib/ (`<string>`); the program itself may also be `<input>`
+        for (size_t f = 0; f < sm.size(); ++f) {
+            const std::string& path = sm.path(static_cast<int>(f));
+            library[f] = path.starts_with("<") && path != opts.file_name;
+        }
+        TProgram tir = analyze(parse(std::move(pp.tokens)), std::move(library));
         return generate(tir);
     });
 }

@@ -83,6 +83,7 @@ public:
             case EK::SizeofPack: return self.expr_sizeof_pack(e, args...);
             case EK::Comma: return self.expr_comma(e, args...);
             case EK::Lambda: return self.expr_lambda(e, args...);
+            case EK::Throw: return self.expr_throw(e, args...);
         }
         detail::bad_kind();
     }
@@ -113,6 +114,7 @@ public:
     R expr_sizeof_pack(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
     R expr_comma(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
     R expr_lambda(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
+    R expr_throw(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
 };
 
 /// Visitor over statements (`SK`). Handlers: `stmt_<kind>(const Stmt&, Args...)`.
@@ -133,6 +135,7 @@ public:
             case SK::Continue: return self.stmt_continue(s, args...);
             case SK::Return: return self.stmt_return(s, args...);
             case SK::Empty: return self.stmt_empty(s, args...);
+            case SK::Try: return self.stmt_try(s, args...);
         }
         detail::bad_kind();
     }
@@ -149,6 +152,7 @@ public:
     R stmt_continue(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
     R stmt_return(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
     R stmt_empty(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
+    R stmt_try(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
 };
 
 }  // namespace ast
@@ -182,6 +186,7 @@ public:
             case TKind::ClassAssign: return self.texpr_class_assign(e, args...);
             case TKind::Comma: return self.texpr_comma(e, args...);
             case TKind::InitList: return self.texpr_init_list(e, args...);
+            case TKind::Destroy: return self.texpr_destroy(e, args...);
         }
         detail::bad_kind();
     }
@@ -208,6 +213,7 @@ public:
     R texpr_class_assign(this auto& self, const TExprP& e, Args... a) { return self.texpr_default(e, a...); }
     R texpr_comma(this auto& self, const TExprP& e, Args... a) { return self.texpr_default(e, a...); }
     R texpr_init_list(this auto& self, const TExprP& e, Args... a) { return self.texpr_default(e, a...); }
+    R texpr_destroy(this auto& self, const TExprP& e, Args... a) { return self.texpr_default(e, a...); }
 };
 
 /// Visitor over TIR statements (`TSK`). Handlers: `tstmt_<kind>(const TStmt&, Args...)`.
@@ -230,6 +236,8 @@ public:
             case TSK::Continue: return self.tstmt_continue(s, args...);
             case TSK::Return: return self.tstmt_return(s, args...);
             case TSK::ReturnClass: return self.tstmt_return_class(s, args...);
+            case TSK::Throw: return self.tstmt_throw(s, args...);
+            case TSK::Try: return self.tstmt_try(s, args...);
         }
         detail::bad_kind();
     }
@@ -248,6 +256,8 @@ public:
     R tstmt_continue(this auto& self, const TStmt& s, Args... a) { return self.tstmt_default(s, a...); }
     R tstmt_return(this auto& self, const TStmt& s, Args... a) { return self.tstmt_default(s, a...); }
     R tstmt_return_class(this auto& self, const TStmt& s, Args... a) { return self.tstmt_default(s, a...); }
+    R tstmt_throw(this auto& self, const TStmt& s, Args... a) { return self.tstmt_default(s, a...); }
+    R tstmt_try(this auto& self, const TStmt& s, Args... a) { return self.tstmt_default(s, a...); }
 };
 
 /// Visitor over object initializations (`VIK`). Handlers: `var_init_<kind>(const VarInit&, Args...)`.

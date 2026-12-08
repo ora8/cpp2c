@@ -1,0 +1,8 @@
+// <iostream> of cpp2c. `std::cout`, `std::cerr`, `std::clog` and `std::endl` are built
+// into the compiler (C's `stdout` and `stderr`); this header adds `std::cin`.
+// Like every global object of the library, `cin` only exists if the program uses it.
+#pragma once
+
+#include <istream>
+
+istream cin(cpp_ss_new_stdin());

@@ -5,6 +5,8 @@
 // Difference to the standard library: the storage is an array from `new T[n]`, so all
 // `capacity()` slots hold constructed objects. `T` needs a default constructor and an
 // assignment operator; removed elements are overwritten with `T()` to free their resources.
+// Elements are moved where possible (`std::move`), so `vector<unique_ptr<T>>` works;
+// such a vector can be moved, but not copied.
 #pragma once
 
 #include <initializer_list>
@@ -24,7 +26,17 @@ public:
         for (size_t i = 0; i < other.size_; ++i) data_[i] = other.data_[i];
         size_ = other.size_;
     }
-    ~vector() { delete[] data_; }
+    vector(vector&& other) : data_(other.data_), size_(other.size_), cap_(other.cap_) {
+        other.data_ = nullptr;
+        other.size_ = 0;
+        other.cap_ = 0;
+    }
+    ~vector() {
+        // as in libstdc++, the elements are destroyed from the first to the last
+        // (`delete[]` alone would destroy them backwards)
+        for (size_t i = 0; i < size_; ++i) data_[i] = T();
+        delete[] data_;
+    }
 
     vector& operator=(const vector& other) {
         if (this != &other) {
@@ -36,6 +48,18 @@ public:
             for (size_t i = 0; i < other.size_; ++i) data_[i] = other.data_[i];
             for (size_t i = other.size_; i < size_; ++i) data_[i] = T();
             size_ = other.size_;
+        }
+        return *this;
+    }
+    vector& operator=(vector&& other) {
+        if (this != &other) {
+            delete[] data_;
+            data_ = other.data_;
+            size_ = other.size_;
+            cap_ = other.cap_;
+            other.data_ = nullptr;
+            other.size_ = 0;
+            other.cap_ = 0;
         }
         return *this;
     }
@@ -61,7 +85,7 @@ public:
     void reserve(size_t n) {
         if (n <= cap_) return;
         T* bigger = new T[n]();
-        for (size_t i = 0; i < size_; ++i) bigger[i] = data_[i];
+        for (size_t i = 0; i < size_; ++i) bigger[i] = std::move(data_[i]);
         delete[] data_;
         data_ = bigger;
         cap_ = n;
@@ -80,7 +104,7 @@ public:
             // `value` may be an element of this vector: copy it before the old array is freed
             size_t n = cap_ == 0 ? 4 : 2 * cap_;
             T* bigger = new T[n]();
-            for (size_t i = 0; i < size_; ++i) bigger[i] = data_[i];
+            for (size_t i = 0; i < size_; ++i) bigger[i] = std::move(data_[i]);
             bigger[size_] = value;
             delete[] data_;
             data_ = bigger;
@@ -89,6 +113,17 @@ public:
             data_[size_] = value;
         }
         ++size_;
+    }
+    void push_back(T&& value) {
+        T moved = std::move(value);  // `value` may be an element of this vector
+        if (size_ == cap_) reserve(cap_ == 0 ? 4 : 2 * cap_);
+        data_[size_] = std::move(moved);
+        ++size_;
+    }
+    template <typename... Args>
+    T& emplace_back(Args... args) {
+        push_back(T(args...));
+        return data_[size_ - 1];
     }
     void pop_back() {
         --size_;
@@ -99,15 +134,23 @@ public:
     T* insert(T* pos, const T& value) {
         size_t at = pos - data_;
         T copy = value;  // `value` may be an element of this vector
-        push_back(copy);
-        for (size_t i = size_ - 1; i > at; --i) data_[i] = data_[i - 1];
-        data_[at] = copy;
+        push_back(T());
+        for (size_t i = size_ - 1; i > at; --i) data_[i] = std::move(data_[i - 1]);
+        data_[at] = std::move(copy);
+        return data_ + at;
+    }
+    T* insert(T* pos, T&& value) {
+        size_t at = pos - data_;
+        T moved = std::move(value);
+        push_back(T());
+        for (size_t i = size_ - 1; i > at; --i) data_[i] = std::move(data_[i - 1]);
+        data_[at] = std::move(moved);
         return data_ + at;
     }
     /// Removes the element at `pos`; returns a pointer to the element after it.
     T* erase(T* pos) {
         size_t at = pos - data_;
-        for (size_t i = at; i + 1 < size_; ++i) data_[i] = data_[i + 1];
+        for (size_t i = at; i + 1 < size_; ++i) data_[i] = std::move(data_[i + 1]);
         pop_back();
         return data_ + at;
     }

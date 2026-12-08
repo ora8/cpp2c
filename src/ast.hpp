@@ -49,6 +49,7 @@ struct AType {
     Kind kind = Void;
     Prim prim = Prim::Int;                // PrimT
     bool konst = false;                   // Ptr/Ref: target is `const`
+    bool rvalue = false;                  // Ref: `T&&`
 
     // Definitions further below – `TemplateArg` must be complete for them.
     AType();
@@ -143,6 +144,7 @@ enum class EK : uint8_t {
     SizeofPack,  // sizeof...(s1)
     Comma,       // a, b (only from fold expressions)
     Lambda,      // [captures](params) -> ret { body } (lambda)
+    Throw,       // throw a; `throw;` (rethrow) without a
 };
 
 struct Lambda;
@@ -217,8 +219,17 @@ enum class SK {
     Block,     // block
     Break,
     Continue,
-    Return,  // e (may be missing)
+    Return,  // e (may be missing); `return {...}`: decls[0].init
     Empty,
+    Try,  // try block catches
+};
+
+/// `catch (T name) { ... }`; `catch (...)` has `all`.
+struct Catch {
+    bool all = false;
+    VarDecl param;  // type, constness and name (may be empty) of the exception
+    Block body;
+    Span span;
 };
 
 struct Stmt {
@@ -228,6 +239,7 @@ struct Stmt {
     ExprP e, step;
     StmtP s1, s2;
     Block block;
+    std::vector<Catch> catches;  // Try
 };
 
 struct FnName {

@@ -1,0 +1,17 @@
+make 3
+move 3
+0 3
+copy 3
+move-assign
+make 5
+move-assign
+move 5
+took 5
+0 make 2
+102 100
+make 4
+move 4
+make 6
+move 6
+6 0 six
+6

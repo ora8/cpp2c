@@ -892,4 +892,113 @@ TEST(format_user_types_through_ostream) {
     CHECK_EQ(out, std::string("[1:2] [   3:4]\n"));
 }
 
+TEST(global_objects_constructed_before_main_and_destroyed_after) {
+    like_gpp("global_objects", R"(#include <iostream>
+        #include <string>
+        struct Noisy {
+            std::string name;
+            Noisy(const char* n) : name(n) { std::cout << "ctor " << name << "\n"; }
+            ~Noisy() { std::cout << "dtor " << name << "\n"; }
+        };
+        Noisy first("first");
+        Noisy unused("unused");
+        Noisy second("second");
+        std::string greeting = "hello";
+        int main() {
+            std::cout << "main " << first.name << " " << greeting << "\n";
+            if (greeting.size() > 3) return 0;   // the global objects are destroyed here as well
+            std::cout << "not reached\n";
+        })");
+}
+
+TEST(istream_parameters) {
+    like_gpp("istream_param", R"(#include <iostream>
+        #include <sstream>
+        #include <string>
+        int sum_all(std::istream& in) { int total = 0, x; while (in >> x) total += x; return total; }
+        int main() {
+            std::istringstream a("1 2 3 4"), b("10 x 20");
+            std::string word;
+            std::cout << sum_all(a) << " " << sum_all(b) << "\n";
+            b.clear();
+            b >> word;
+            std::cout << word << "\n";
+        })");
+}
+
+TEST(exceptions_in_constructors_and_new) {
+    like_gpp("ctor_exceptions", R"(#include <iostream>
+        #include <string>
+        struct T {
+            std::string n;
+            T(const char* x) : n(x) { std::cout << "+" << n << " "; }
+            ~T() { std::cout << "-" << n << " "; }
+        };
+        struct Fails { T a; T b; Fails(bool f) : a("a"), b("b") { T local("local"); if (f) throw 1; } };
+        struct Derived : T { T m; Derived() : T("base"), m("m") { throw 2; } };
+        T make(bool f) { T t("make"); if (f) throw 3; return t; }
+        int main() {
+            try { Fails x(true); } catch (int i) { std::cout << "caught " << i << "\n"; }
+            try { Derived d; } catch (int i) { std::cout << "caught " << i << "\n"; }
+            try { Fails* p = new Fails(true); delete p; } catch (int i) { std::cout << "caught " << i << "\n"; }
+            try { T t = make(true); } catch (int i) { std::cout << "caught " << i << "\n"; }
+            Fails ok(false);
+            std::cout << "\n";
+        })");
+}
+
+TEST(exceptions_catch_order_rethrow_and_values) {
+    like_gpp("catch_order", R"(#include <iostream>
+        #include <stdexcept>
+        #include <string>
+        struct Base { virtual ~Base() {} virtual const char* what() const { return "base"; } };
+        struct Derived : Base { const char* what() const override { return "derived"; } };
+        void f(int k) {
+            if (k == 0) throw Derived();
+            if (k == 1) throw std::string("text");
+            if (k == 2) throw "literal";
+            if (k == 3) throw std::length_error("too long");
+            throw k;
+        }
+        int main() {
+            for (int k = 0; k < 5; ++k) {
+                try {
+                    try {
+                        f(k);
+                    } catch (const Base& b) {
+                        std::cout << "Base& " << b.what() << "\n";
+                    } catch (std::string s) {
+                        s += "!";
+                        std::cout << "string " << s << "\n";
+                        throw;
+                    } catch (const char* p) {
+                        std::cout << "char* " << p << "\n";
+                    } catch (const std::logic_error& e) {
+                        std::cout << "logic_error " << e.what() << "\n";
+                    }
+                } catch (const std::string& s) {
+                    std::cout << "again " << s << "\n";
+                } catch (...) {
+                    std::cout << "something\n";
+                }
+            }
+        })");
+}
+
+TEST(uncaught_exception_terminates_like_gpp) {
+    std::string src = R"(#include <cstdio>
+        #include <stdexcept>
+        struct T { ~T() { std::puts("never destroyed"); } };
+        int main() { T t; throw std::out_of_range("index 7"); })";
+    fs::path d = work_dir("uncaught");
+    write_file(d / "prog.c", cpp2c::compile(src));
+    RunResult build = run(quote(cc()) + " -std=c11 -Wall -Wextra -Werror -o " + quote((d / "prog").string()) +
+                          " " + quote((d / "prog.c").string()) + " -lm 2>&1");
+    CHECK_EQ(build.out, std::string(""));
+    RunResult r = run("(" + quote((d / "prog").string()) + ") 2>&1");
+    CHECK(r.code != 0);  // abort
+    CHECK_EQ(r.out, std::string("terminate called after throwing an instance of 'std::out_of_range'\n"
+                                "  what():  index 7\n"));
+}
+
 TEST_MAIN

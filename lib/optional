@@ -1,0 +1,149 @@
+// <optional> of cpp2c: `std::optional`, `std::nullopt` and `std::make_optional`,
+// written in the C++ subset that cpp2c itself translates.
+//
+// As in the real library, the value lives inside the `optional` (no heap): an anonymous
+// union holds it, so it is only constructed when there is a value (placement `new`) and
+// destroyed explicitly (`value_.~T()`). `has_` says whether the union holds a value.
+// `value()` on an empty `optional` throws `std::bad_optional_access`.
+#pragma once
+
+#include <exception>
+
+class bad_optional_access : public exception {
+public:
+    const char* what() const override { return "bad optional access"; }
+};
+
+struct nullopt_t {};
+
+const nullopt_t nullopt = nullopt_t();
+
+template <typename T>
+class optional {
+public:
+    optional() : has_(false) {}
+    optional(nullopt_t) : has_(false) {}
+    optional(const T& v) : has_(false) { construct(v); }
+    optional(const optional& other) : has_(false) {
+        if (other.has_) construct(other.value_);
+    }
+    ~optional() { reset(); }
+
+    optional& operator=(const optional& other) {
+        if (this == &other) return *this;
+        if (has_ && other.has_) {
+            value_ = other.value_;
+        } else if (other.has_) {
+            construct(other.value_);
+        } else {
+            reset();
+        }
+        return *this;
+    }
+    optional& operator=(nullopt_t) {
+        reset();
+        return *this;
+    }
+    optional& operator=(const T& v) {
+        if (has_) {
+            value_ = v;
+        } else {
+            construct(v);
+        }
+        return *this;
+    }
+
+    bool has_value() const { return has_; }
+    explicit operator bool() const { return has_; }
+
+    T& value() {
+        check();
+        return value_;
+    }
+    const T& value() const {
+        check();
+        return value_;
+    }
+    T& operator*() { return value_; }
+    const T& operator*() const { return value_; }
+    T* operator->() { return &value_; }
+    const T* operator->() const { return &value_; }
+
+    T value_or(const T& fallback) const {
+        if (has_) return value_;
+        return fallback;
+    }
+
+    template <typename... Args>
+    T& emplace(Args... args) {
+        reset();
+        new (&value_) T(args...);
+        has_ = true;
+        return value_;
+    }
+
+    void reset() {
+        if (has_) {
+            value_.~T();
+            has_ = false;
+        }
+    }
+
+    void swap(optional& other) {
+        optional tmp = *this;
+        *this = other;
+        other = tmp;
+    }
+
+private:
+    void construct(const T& v) {
+        new (&value_) T(v);
+        has_ = true;
+    }
+    void check() const {
+        if (!has_) throw bad_optional_access();
+    }
+
+    bool has_;
+    union {
+        T value_;
+    };
+};
+
+template <typename T>
+optional<T> make_optional(const T& v) {
+    return optional<T>(v);
+}
+
+template <typename T>
+bool operator==(const optional<T>& a, const optional<T>& b) {
+    if (a.has_value() != b.has_value()) return false;
+    if (!a.has_value()) return true;
+    return *a == *b;
+}
+template <typename T>
+bool operator!=(const optional<T>& a, const optional<T>& b) {
+    return !(a == b);
+}
+template <typename T>
+bool operator==(const optional<T>& a, nullopt_t) {
+    return !a.has_value();
+}
+template <typename T>
+bool operator!=(const optional<T>& a, nullopt_t) {
+    return a.has_value();
+}
+template <typename T>
+bool operator==(const optional<T>& a, const T& v) {
+    return a.has_value() && *a == v;
+}
+template <typename T>
+bool operator!=(const optional<T>& a, const T& v) {
+    return !(a == v);
+}
+template <typename T>
+bool operator<(const optional<T>& a, const optional<T>& b) {
+    if (!b.has_value()) return false;
+    if (!a.has_value()) return true;
+    return *a < *b;
+}

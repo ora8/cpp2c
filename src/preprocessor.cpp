@@ -18,24 +18,21 @@ namespace {
 
 /// Standard headers that are skipped (the library is built in).
 const char* const SYSTEM_HEADERS[] = {
-    "iostream", "cstdio", "cstdlib", "cmath", "cstring", "cstdint", "cstddef", "climits",
-    "stdio.h",  "stdlib.h", "math.h", "string.h", "stdint.h", "stddef.h", "limits.h", "ostream",
-    "istream",  "iomanip", "utility", "algorithm", "cassert", "assert.h",
+    "cstdio",  "cstdlib",  "cmath",   "cstring",   "cstdint",  "cstddef",  "climits",
+    "stdio.h", "stdlib.h", "math.h",  "string.h",  "stdint.h", "stddef.h", "limits.h",
+    "ostream", "iomanip",  "utility", "algorithm", "cassert",  "assert.h",
 };
 
 /// Standard headers that exist in C++ but whose library cpp2c does not provide.
 /// Including one is an error with a clear message instead of "not found".
 const char* const UNSUPPORTED_HEADERS[] = {
-    "string_view", "array",           "list",          "deque",    "map",
-    "set",         "unordered_map",   "unordered_set", "queue",    "stack",
-    "span",        "memory",          "optional",      "variant",  "any",
-    "tuple",       "fstream",         "iosfwd",        "ios",      "streambuf",
-    "expected",    "ranges",          "numeric",       "iterator", "stdexcept",
-    "exception",   "type_traits",     "concepts",      "compare",  "limits",
-    "new",         "typeinfo",        "charconv",      "chrono",   "thread",
-    "mutex",       "atomic",          "filesystem",    "regex",    "random",
-    "bitset",      "cctype",          "cerrno",        "cfloat",   "ctime",
-    "cstdarg",     "source_location",
+    "string_view",     "array",       "list",     "deque",     "map",      "set",        "unordered_map",
+    "unordered_set",   "queue",       "stack",    "span",      "variant",  "any",        "tuple",
+    "fstream",         "iosfwd",      "ios",      "streambuf", "expected", "ranges",     "numeric",
+    "iterator",        "type_traits", "concepts", "compare",   "limits",   "new",        "typeinfo",
+    "charconv",        "chrono",      "thread",   "mutex",     "atomic",   "filesystem", "regex",
+    "random",          "bitset",      "cctype",   "cerrno",    "cfloat",   "ctime",      "cstdarg",
+    "source_location",
 };
 
 bool is_unsupported_header(const std::string& name) {
@@ -406,7 +403,8 @@ private:
             if (!quoted && is_unsupported_header(name)) {
                 fail("standard header <" + name +
                          "> is not supported: cpp2c's library has <iostream>, <string>, <vector>, "
-                         "<initializer_list>, <sstream>, <format>, <print>, <functional> and some C headers",
+                         "<initializer_list>, <sstream>, <format>, <print>, <functional>, <optional>, "
+                         "<memory> and some C headers",
                      span);
             }
             fail(std::string("Header ") + (quoted ? "\"" + name + "\"" : "<" + name + ">") + " not found", span);

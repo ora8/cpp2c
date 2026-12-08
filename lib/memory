@@ -1,0 +1,272 @@
+// <memory> of cpp2c: the smart pointers `std::unique_ptr`, `std::shared_ptr` and
+// `std::weak_ptr` with `std::make_unique` and `std::make_shared`, written in the C++
+// subset that cpp2c itself translates.
+//
+// `unique_ptr` is the only owner of its object: it cannot be copied, only moved
+// (`std::move`), and it deletes the object in its destructor.
+// `shared_ptr` shares ownership: all copies point to one counter block (`__shared_count`)
+// on the heap. The last `shared_ptr` deletes the object; the block itself lives until the
+// last `weak_ptr` is gone as well, so that `weak_ptr::expired()` can still ask it.
+// A pointer to a derived class converts to one to its base class, as in C++. Arrays
+// (`unique_ptr<T[]>`), custom deleters and `enable_shared_from_this` are not supported.
+#pragma once
+
+template <typename T>
+class unique_ptr {
+public:
+    unique_ptr() : p_(nullptr) {}
+    unique_ptr(nullptr_t) : p_(nullptr) {}
+    explicit unique_ptr(T* p) : p_(p) {}
+    unique_ptr(unique_ptr&& other) : p_(other.release()) {}
+    template <typename U>
+    unique_ptr(unique_ptr<U>&& other) : p_(other.release()) {}
+    ~unique_ptr() { delete p_; }
+
+    unique_ptr(const unique_ptr&) = delete;
+    unique_ptr& operator=(const unique_ptr&) = delete;
+
+    unique_ptr& operator=(unique_ptr&& other) {
+        if (this != &other) reset(other.release());
+        return *this;
+    }
+    template <typename U>
+    unique_ptr& operator=(unique_ptr<U>&& other) {
+        reset(other.release());
+        return *this;
+    }
+    unique_ptr& operator=(nullptr_t) {
+        reset();
+        return *this;
+    }
+
+    T* get() const { return p_; }
+    T& operator*() const { return *p_; }
+    T* operator->() const { return p_; }
+    explicit operator bool() const { return p_ != nullptr; }
+
+    /// gives up ownership: the caller has to delete the object
+    T* release() {
+        T* p = p_;
+        p_ = nullptr;
+        return p;
+    }
+    void reset() { reset(nullptr); }
+    void reset(T* p) {
+        T* old = p_;
+        p_ = p;
+        delete old;
+    }
+    void swap(unique_ptr& other) {
+        T* p = p_;
+        p_ = other.p_;
+        other.p_ = p;
+    }
+
+private:
+    T* p_;
+};
+
+template <typename T, typename... Args>
+unique_ptr<T> make_unique(Args... args) {
+    return unique_ptr<T>(new T(args...));
+}
+
+template <typename T, typename U>
+bool operator==(const unique_ptr<T>& a, const unique_ptr<U>& b) {
+    return a.get() == b.get();
+}
+template <typename T, typename U>
+bool operator!=(const unique_ptr<T>& a, const unique_ptr<U>& b) {
+    return a.get() != b.get();
+}
+template <typename T>
+bool operator==(const unique_ptr<T>& a, nullptr_t) {
+    return a.get() == nullptr;
+}
+template <typename T>
+bool operator!=(const unique_ptr<T>& a, nullptr_t) {
+    return a.get() != nullptr;
+}
+
+/// Counter block of the `shared_ptr`s and `weak_ptr`s of one object.
+struct __shared_count {
+    long uses;   // shared_ptr
+    long weaks;  // weak_ptr
+};
+
+template <typename T>
+class shared_ptr {
+public:
+    shared_ptr() : p_(nullptr), c_(nullptr) {}
+    shared_ptr(nullptr_t) : p_(nullptr), c_(nullptr) {}
+    explicit shared_ptr(T* p) : p_(p), c_(nullptr) {
+        if (p_) {
+            c_ = new __shared_count();
+            c_->uses = 1;
+            c_->weaks = 0;
+        }
+    }
+    shared_ptr(const shared_ptr& other) : p_(other.p_), c_(other.c_) {
+        if (c_) ++c_->uses;
+    }
+    shared_ptr(shared_ptr&& other) : p_(other.p_), c_(other.c_) {
+        other.p_ = nullptr;
+        other.c_ = nullptr;
+    }
+    template <typename U>
+    shared_ptr(const shared_ptr<U>& other) : p_(other.get()), c_(other.__count()) {
+        if (c_) ++c_->uses;
+    }
+    template <typename U>
+    shared_ptr(unique_ptr<U>&& other) : p_(nullptr), c_(nullptr) {
+        reset(other.release());
+    }
+    /// used by `weak_ptr::lock`: one more owner of an object that is managed already
+    shared_ptr(T* p, __shared_count* c) : p_(p), c_(c) {
+        if (c_) ++c_->uses;
+    }
+    ~shared_ptr() { drop(); }
+
+    shared_ptr& operator=(const shared_ptr& other) {
+        if (c_ != other.c_) {
+            drop();
+            p_ = other.p_;
+            c_ = other.c_;
+            if (c_) ++c_->uses;
+        }
+        p_ = other.p_;
+        return *this;
+    }
+    shared_ptr& operator=(shared_ptr&& other) {
+        if (this != &other) {
+            drop();
+            p_ = other.p_;
+            c_ = other.c_;
+            other.p_ = nullptr;
+            other.c_ = nullptr;
+        }
+        return *this;
+    }
+    template <typename U>
+    shared_ptr& operator=(const shared_ptr<U>& other) {
+        shared_ptr copy(other);
+        swap(copy);
+        return *this;
+    }
+    shared_ptr& operator=(nullptr_t) {
+        reset();
+        return *this;
+    }
+
+    T* get() const { return p_; }
+    T& operator*() const { return *p_; }
+    T* operator->() const { return p_; }
+    explicit operator bool() const { return p_ != nullptr; }
+    long use_count() const { return c_ ? c_->uses : 0; }
+    bool unique() const { return use_count() == 1; }
+
+    void reset() {
+        drop();
+        p_ = nullptr;
+        c_ = nullptr;
+    }
+    void reset(T* p) {
+        shared_ptr next(p);
+        swap(next);
+    }
+    void swap(shared_ptr& other) {
+        T* p = p_;
+        p_ = other.p_;
+        other.p_ = p;
+        __shared_count* c = c_;
+        c_ = other.c_;
+        other.c_ = c;
+    }
+
+    /// the counter block (for `weak_ptr` and conversions between `shared_ptr`s)
+    __shared_count* __count() const { return c_; }
+
+private:
+    void drop() {
+        if (!c_) return;
+        if (--c_->uses == 0) {
+            delete p_;
+            if (c_->weaks == 0) delete c_;
+        }
+    }
+
+    T* p_;
+    __shared_count* c_;
+};
+
+template <typename T, typename... Args>
+shared_ptr<T> make_shared(Args... args) {
+    return shared_ptr<T>(new T(args...));
+}
+
+template <typename T, typename U>
+bool operator==(const shared_ptr<T>& a, const shared_ptr<U>& b) {
+    return a.get() == b.get();
+}
+template <typename T, typename U>
+bool operator!=(const shared_ptr<T>& a, const shared_ptr<U>& b) {
+    return a.get() != b.get();
+}
+template <typename T>
+bool operator==(const shared_ptr<T>& a, nullptr_t) {
+    return a.get() == nullptr;
+}
+template <typename T>
+bool operator!=(const shared_ptr<T>& a, nullptr_t) {
+    return a.get() != nullptr;
+}
+
+template <typename T>
+class weak_ptr {
+public:
+    weak_ptr() : p_(nullptr), c_(nullptr) {}
+    weak_ptr(const shared_ptr<T>& s) : p_(s.get()), c_(s.__count()) {
+        if (c_) ++c_->weaks;
+    }
+    weak_ptr(const weak_ptr& other) : p_(other.p_), c_(other.c_) {
+        if (c_) ++c_->weaks;
+    }
+    ~weak_ptr() { drop(); }
+
+    weak_ptr& operator=(const weak_ptr& other) {
+        if (this != &other) {
+            drop();
+            p_ = other.p_;
+            c_ = other.c_;
+            if (c_) ++c_->weaks;
+        }
+        return *this;
+    }
+    weak_ptr& operator=(const shared_ptr<T>& s) {
+        weak_ptr w(s);
+        *this = w;
+        return *this;
+    }
+
+    long use_count() const { return c_ ? c_->uses : 0; }
+    bool expired() const { return use_count() == 0; }
+    /// a `shared_ptr` to the object, or an empty one if it is gone already
+    shared_ptr<T> lock() const {
+        if (expired()) return shared_ptr<T>();
+        return shared_ptr<T>(p_, c_);
+    }
+    void reset() {
+        drop();
+        p_ = nullptr;
+        c_ = nullptr;
+    }
+
+private:
+    void drop() {
+        if (!c_) return;
+        if (--c_->weaks == 0 && c_->uses == 0) delete c_;
+    }
+
+    T* p_;
+    __shared_count* c_;
+};

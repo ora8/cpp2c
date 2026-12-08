@@ -1,0 +1,72 @@
+// <stdexcept> of cpp2c: the standard exception classes with a message,
+// written in the C++ subset that cpp2c itself translates.
+//
+//   throw std::out_of_range("index " + std::to_string(i));
+//   ...
+//   catch (const std::exception& e) { std::cerr << e.what() << "\n"; }
+#pragma once
+
+#include <exception>
+#include <string>
+
+class logic_error : public exception {
+public:
+    explicit logic_error(const string& what) : what_(what) {}
+    explicit logic_error(const char* what) : what_(what) {}
+    const char* what() const override { return what_.c_str(); }
+
+private:
+    string what_;
+};
+
+class domain_error : public logic_error {
+public:
+    explicit domain_error(const string& what) : logic_error(what) {}
+    explicit domain_error(const char* what) : logic_error(what) {}
+};
+
+class invalid_argument : public logic_error {
+public:
+    explicit invalid_argument(const string& what) : logic_error(what) {}
+    explicit invalid_argument(const char* what) : logic_error(what) {}
+};
+
+class length_error : public logic_error {
+public:
+    explicit length_error(const string& what) : logic_error(what) {}
+    explicit length_error(const char* what) : logic_error(what) {}
+};
+
+class out_of_range : public logic_error {
+public:
+    explicit out_of_range(const string& what) : logic_error(what) {}
+    explicit out_of_range(const char* what) : logic_error(what) {}
+};
+
+class runtime_error : public exception {
+public:
+    explicit runtime_error(const string& what) : what_(what) {}
+    explicit runtime_error(const char* what) : what_(what) {}
+    const char* what() const override { return what_.c_str(); }
+
+private:
+    string what_;
+};
+
+class range_error : public runtime_error {
+public:
+    explicit range_error(const string& what) : runtime_error(what) {}
+    explicit range_error(const char* what) : runtime_error(what) {}
+};
+
+class overflow_error : public runtime_error {
+public:
+    explicit overflow_error(const string& what) : runtime_error(what) {}
+    explicit overflow_error(const char* what) : runtime_error(what) {}
+};
+
+class underflow_error : public runtime_error {
+public:
+    explicit underflow_error(const string& what) : runtime_error(what) {}
+    explicit underflow_error(const char* what) : runtime_error(what) {}
+};

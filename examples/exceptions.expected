@@ -1,0 +1,19 @@
+make a
+make depth
+make depth
+make depth
+drop depth
+drop depth
+drop depth
+drop a
+caught Error 42
+inner 7
+outer 7
+caught something
+sum 34
+ok     good
+FAILED check: 4 / 2 != 3
+FAILED div: unexpected exception: division by zero
+FAILED range: unexpected exception: index 5
+FAILED runtime: unexpected exception: boom
+4 of 5 failed

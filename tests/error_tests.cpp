@@ -210,8 +210,14 @@ TEST(deleted_functions) {
 }
 
 TEST(unions_reference_fields_and_call_operator) {
-    expect("#include <string>\nstruct A { union { int i; std::string s; }; }; int main() {}",
-           "members of a union must be numbers, pointers, arrays or simple structs");
+    expect(
+        "#include <string>\nstruct A { A() {} ~A() {} union { int i; std::string s; }; };\n"
+        "int main() { A a; A b = a; }",
+        "cannot be copied");
+    expect("#include <string>\nstruct A { union { int i; std::string s; }; }; int main() { A a; }",
+           "a union member has a constructor");
+    expect("struct A { union { int i; int& r; }; }; int main() {}",
+           "members of a union must be numbers, pointers, arrays of them or objects");
     expect("struct A { union { int i = 1; double d; }; }; int main() {}",
            "cannot have a default initializer");
     expect("union U { int i; }; int main() {}", "`union` is not supported");
@@ -384,6 +390,29 @@ TEST(position_and_rendering) {
         CHECK(text.find("--> test.cpp:6:4") != std::string::npos);
         CHECK(text.find("6 |   a.x = 3;") != std::string::npos);
     }
+}
+
+TEST(rvalue_references_and_moves) {
+    expect("int main() { int i = 1; int&& r = i; return r; }",
+           "an rvalue reference `int&&` cannot be bound to an lvalue (use `std::move`)");
+    expect("struct A { A(A&&) {} A() {} }; int main() { A a; A b = a; }",
+           "`A` cannot be copied (its copy constructor is deleted)");
+    expect(
+        "#include <memory>\nint main() { std::unique_ptr<int> p(new int(1)); std::unique_ptr<int> q = p; }",
+        "`unique_ptr<int>` cannot be copied");
+    CHECK(
+        ok("#include <memory>\n#include <utility>\n"
+           "int main() { std::unique_ptr<int> p(new int(1)); std::unique_ptr<int> q = std::move(p); return "
+           "*q; }"));
+}
+
+TEST(exceptions) {
+    expect("int main() { int x = 1; int y = x ? 2 : throw 3; return y; }",
+           "`throw` is only supported as a statement of its own");
+    expect("int main() { throw nullptr; }", "`nullptr` cannot be thrown");
+    expect("int main() { try { return 1; } }", "`catch` expected after the `try` block");
+    CHECK(
+        ok("#include <stdexcept>\nint main() { try { throw std::runtime_error(\"x\"); } catch (...) { } }"));
 }
 
 TEST_MAIN

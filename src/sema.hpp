@@ -31,7 +31,8 @@
 namespace cpp2c {
 
 /// Runs the complete semantic analysis. Throws `CompileError`.
-TProgram analyze(const ast::Program& program);
+/// `library[file]`: the file is one of cpp2c's library headers (`<string>` …).
+TProgram analyze(const ast::Program& program, std::vector<bool> library = {});
 
 namespace sema {
 
@@ -147,6 +148,7 @@ struct Class {
     std::vector<StaticInfo> statics;
     std::vector<FnId> methods, ctors;
     std::optional<FnId> default_ctor, copy_ctor, dtor, assign;
+    std::optional<FnId> move_ctor, move_assign;  // `T(T&&)`, `T& operator=(T&&)` (declared or implicit)
     bool has_user_ctor = false;
     bool owns_vptr = false, polymorphic = false, is_abstract = false;
     std::vector<Slot> vtable;
@@ -170,7 +172,7 @@ struct ClosureField {
 };
 
 enum class FnKind { Free, Method, Ctor, Dtor };
-enum class Implicit { DefaultCtor, CopyCtor, Assign, Dtor };
+enum class Implicit { DefaultCtor, CopyCtor, Assign, Dtor, MoveCtor, MoveAssign };
 
 struct Body {
     const std::vector<ast::MemInit>* inits = nullptr;  // constructors only
@@ -225,6 +227,9 @@ struct GlobalVar {
     bool konst = false;
     const ast::Init* init = nullptr;
     Span span;
+    size_t order = 0;       // position in the program (initialization order)
+    bool used = false;      // objects: only used ones are created
+    bool prepared = false;  // objects: initialization already translated
 };
 
 /// How a local variable is stored in the C code.
@@ -238,6 +243,7 @@ struct Local {
     bool konst = false;
     std::string c_name;
     LocalMode mode = LocalMode::Direct;
+    bool is_ref = false;  // a reference (not an object of its own: `return r;` does not move)
 };
 
 /// Context of the function currently being checked.
@@ -268,6 +274,8 @@ class Sema : private ast::ExprVisitor<TExprP>, private ast::StmtVisitor<void, st
 
 public:
     TProgram run(const ast::Program& program);
+    /// Files of cpp2c's library: their global objects are only constructed when used.
+    std::vector<bool> library_files;
 
 private:
     std::vector<Class> classes_;
@@ -443,6 +451,7 @@ private:
     std::optional<int> rank(const TExprP& e, const Type& to) const;
     TExprP convert(const TExprP& e, const Type& to, Span span);
     TExprP class_value(const TExprP& e, ClassId to, Span span) const;
+    TExprP as_xvalue(const TExprP& e);
     TArg convert_arg(const TExprP& e, const Type& to, Span span);
     std::optional<std::vector<int>> score(FnId f, const TExprP* obj, const std::vector<TExprP>& args) const;
     FnId pick(const std::vector<Scored>& cands, const std::string& what, const std::vector<TExprP>& args, Span span) const;
@@ -489,6 +498,7 @@ private:
     TExprP expr_sizeof_pack(const ast::Expr& e);
     TExprP expr_comma(const ast::Expr& e);
     TExprP expr_lambda(const ast::Expr& e);
+    TExprP expr_throw(const ast::Expr& e);
     TExprP cond(const ast::Expr& e);
     TExprP name_expr(const std::string& name, Span span);
     TExprP object_of(const ast::Expr& o, bool arrow, Span span);
@@ -501,7 +511,7 @@ private:
     TExprP binary(ast::BinOp op, const ast::Expr& l, const ast::Expr& r, Span span);
     std::optional<FnId> stream_method(ClassId cls) const;
     bool copy_deleted(ClassId c, bool assign) const;
-    void require_copyable(ClassId c, Span span) const;
+    void require_copyable(ClassId c, Span span);
     TExprP as_stream(const TExprP& e, Span span);
     TExprP truth(const TExprP& v, Span span);
     std::optional<FnId> converting_ctor(const TExprP& e, ClassId cls) const;
@@ -511,7 +521,8 @@ private:
     TExprP assign(const ast::Expr& e);
 
     // ----- sema_stmt.cpp: statements and bodies ----------------------------
-    std::string declare_local(const std::string& name, Type ty, bool konst, LocalMode mode, Span span);
+    std::string declare_local(const std::string& name, Type ty, bool konst, LocalMode mode, Span span,
+                              bool is_ref = false);
     std::string fresh_temp();
     std::vector<TStmt> block(const std::vector<ast::StmtP>& stmts);
     std::vector<TStmt> sub(const ast::Stmt& s);
@@ -530,19 +541,32 @@ private:
     void stmt_continue(const ast::Stmt& s, std::vector<TStmt>& out);
     void stmt_return(const ast::Stmt& s, std::vector<TStmt>& out);
     void stmt_empty(const ast::Stmt& s, std::vector<TStmt>& out);
+    void stmt_try(const ast::Stmt& s, std::vector<TStmt>& out);
+    void throw_stmt(const ast::Expr& e, std::vector<TStmt>& out);
+    /// Run-time descriptor of a thrown or caught type (registered once, with its base classes).
+    std::string exc_type(const Type& t);
+    std::string gpp_name(const Type& t) const;
+    bool exceptions_ = false;
+    std::vector<ExcType> exc_types_;
+    std::set<std::string> exc_type_names_;
     std::optional<ClassId> destroy_of(const Type& ty) const;
     void var_decl(const ast::VarDecl& d, std::vector<TStmt>& out);
-    void ref_decl(const ast::VarDecl& d, const Type& t, bool c, std::vector<TStmt>& out);
+    void ref_decl(const ast::VarDecl& d, const Type& t, bool c, std::vector<TStmt>& out, bool rvalue = false);
     void bind_ref(const std::string& name, const Type& t, bool c, const TExprP& v, Span span, Span espan,
-                  std::vector<TStmt>& out);
+                  std::vector<TStmt>& out, bool rvalue = false);
     TFunction check_function(FnId fid);
+    /// Global object `name`: construction (at the start of `main`) and destruction (at its end).
+    void global_object(const std::string& name, std::vector<TStmt>& init, std::vector<TStmt>& destroy);
+    /// translated global objects: (order, init, destroy)
+    std::vector<std::tuple<size_t, std::vector<TStmt>, std::vector<TStmt>>> global_objects_;
     std::map<FnId, TFunction> prechecked_;  // functions checked in advance for `auto` return
     void ensure_return_type(FnId f, Span span);
     TExprP this_part(const std::string& path, const Type& ty) const;
     std::vector<TStmt> ctor_prologue(ClassId c, const std::vector<ast::MemInit>& inits, Span span);
-    TExprP other_part(ClassId c, const std::string& path, const Type& ty) const;
-    std::vector<TStmt> implicit_copy(ClassId c) const;
-    std::vector<TStmt> implicit_assign(ClassId c, Span span);
+    TExprP other_part(ClassId c, const std::string& path, const Type& ty, bool konst = true) const;
+    std::vector<TStmt> implicit_copy(ClassId c, bool move = false);
+    std::vector<TStmt> implicit_assign(ClassId c, Span span, bool move = false);
+    VarInitP copy_or_move(const TExprP& v, ClassId c, Span span);
     std::vector<TStmt> vptr_reset(ClassId c) const;
     std::vector<TStmt> dtor_epilogue(ClassId c) const;
 };

@@ -37,6 +37,11 @@ public:
         set_size(n);
     }
     string(const string& other) { assign_chars(other.buf(), other.size()); }
+    /// takes over the characters (all 24 bytes, heap pointer or small string); `other` becomes ""
+    string(string&& other) {
+        large_ = other.large_;
+        other.init(0);
+    }
     ~string() {
         if (on_heap()) delete[] large_.heap_;
     }
@@ -45,6 +50,14 @@ public:
         if (this != &other) {
             reserve(other.size());
             copy_chars(other.buf(), other.size());
+        }
+        return *this;
+    }
+    string& operator=(string&& other) {
+        if (this != &other) {
+            if (on_heap()) delete[] large_.heap_;
+            large_ = other.large_;
+            other.init(0);
         }
         return *this;
     }

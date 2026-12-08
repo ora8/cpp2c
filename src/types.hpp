@@ -44,6 +44,7 @@ struct Type {
     TypeP inner;            // Ptr, Ref, Array; Func: return type
     ref_count_ptr<const std::vector<Type>> params;  // Func: parameter types
     bool konst = false;     // Ptr/Ref: target is `const`
+    bool rvalue = false;    // Ref: rvalue reference `T&&`
     uint64_t len = 0;       // Array (0 = unknown)
 
     static Type void_() { return Type{}; }
@@ -74,6 +75,11 @@ struct Type {
     static Type ref(Type inner, bool konst) {
         Type t = ptr(std::move(inner), konst);
         t.kind = TypeKind::Ref;
+        return t;
+    }
+    static Type rref(Type inner, bool konst) {
+        Type t = ref(std::move(inner), konst);
+        t.rvalue = true;
         return t;
     }
     static Type array(Type inner, uint64_t len) {

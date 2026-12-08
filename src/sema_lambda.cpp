@@ -96,6 +96,12 @@ struct FreeNames {
         if (s.s1) stmt(*s.s1);
         if (s.s2) stmt(*s.s2);
         if (!s.block.stmts.empty()) block(s.block);
+        for (const auto& c : s.catches) {
+            scopes.emplace_back();
+            scopes.back().insert(c.param.name);
+            block(c.body);
+            scopes.pop_back();
+        }
     }
 
     /// A (nested) lambda: what it captures by name is used here.

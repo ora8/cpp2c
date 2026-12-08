@@ -32,6 +32,9 @@ struct Subst {
     std::string inj_from, inj_to;  // injected class name → C name of the instance
     /// Function parameter packs (`Ts... args`) → names of the individual parameters (`args__0`, ...)
     mutable std::map<std::string, std::vector<std::string>> fn_packs;
+    /// Parameter packs of a member template that a class instance copies: they are
+    /// only expanded when the member template itself is instantiated.
+    mutable std::set<std::string> open_packs;
     /// in one expansion step: `args` → `args__1`
     std::map<std::string, std::string> renames;
     /// Set for class instances: do not copy method bodies right away, but
@@ -190,7 +193,15 @@ struct Subst {
                 continue;
             }
             std::set<std::string> packs = packs_in(*x->a);
-            if (packs.empty()) fail("`...` follows an expression without a parameter pack", x->span);
+            if (packs.empty()) {
+                std::set<std::string> names;
+                names_in(*x->a, names);
+                bool open =
+                    std::ranges::any_of(names, [&](const std::string& n) { return open_packs.count(n) > 0; });
+                if (!open) fail("`...` follows an expression without a parameter pack", x->span);
+                out.push_back(expr(*x));  // expanded later, by the member template's instantiation
+                continue;
+            }
             size_t n = expansion_size(packs, x->span);
             for (size_t i = 0; i < n; ++i) out.push_back(element(packs, i).expr(*x->a));
         }
@@ -402,6 +413,14 @@ struct Subst {
         if (s.s1) r->s1 = stmt(*s.s1);
         if (s.s2) r->s2 = stmt(*s.s2);
         r->block = block(s.block);
+        for (const auto& c : s.catches) {
+            Catch k;
+            k.all = c.all;
+            k.param = var(c.param);
+            k.body = block(c.body);
+            k.span = c.span;
+            r->catches.push_back(std::move(k));
+        }
         return r;
     }
 
@@ -428,6 +447,7 @@ struct Subst {
                 continue;
             }
             ParamDecl r;
+            if (p.is_pack && p.name) open_packs.insert(*p.name);
             r.name = p.name;
             r.is_pack = p.is_pack;
             r.ty = type(p.ty);
@@ -445,6 +465,7 @@ struct Subst {
         FuncDecl r;
         r.name = f.name;
         auto saved = fn_packs;
+        auto saved_open = open_packs;
         r.params = params(f.params);
         r.ret = type(f.ret);
         // Defer only if the substitution does not depend on parameter packs of this function.
@@ -456,6 +477,7 @@ struct Subst {
             r.body = block(f.body);
         }
         fn_packs = saved;
+        open_packs = saved_open;
         r.is_const = f.is_const;
         r.is_virtual = f.is_virtual;
         r.is_override = f.is_override;
@@ -517,6 +539,7 @@ struct Subst {
             n.ctor = ctor(m.ctor);
             n.dtor = dtor(m.dtor);
             n.name = m.name;
+            n.union_group = m.union_group;
             if (m.nested) n.nested = make_ref_count_ptr<ClassDecl>(cls(*m.nested));
             n.span = m.span;
             r.members.push_back(std::move(n));
@@ -879,8 +902,9 @@ ClassId Sema::instantiate_class(const std::string& name, const std::vector<Templ
         for (FnId f : all) {
             Func& fn = funcs_[f];
             fn.context = ctx;
-            bool always = fn.is_virtual || fn.implicit || fn.kind == FnKind::Dtor || cls.copy_ctor == f ||
-                          (fn.name == "operator=" && fn.params.size() == 1 && fn.params[0].ty.unref() == Type::class_(k));
+            // copy and assignment are only translated when they are used: `vector<unique_ptr<T>>`
+            // exists, but cannot be copied
+            bool always = fn.is_virtual || (fn.implicit && !fn.lazy) || fn.kind == FnKind::Dtor;
             fn.lazy = !always;
         }
     }
@@ -1401,7 +1425,8 @@ struct PatternMatcher {
         if (pat.kind != arg.kind) return false;
         switch (pat.kind) {
             case AType::Ptr:
-            case AType::Ref: return pat.konst == arg.konst && type(*pat.inner, *arg.inner);
+            case AType::Ref:
+                return pat.konst == arg.konst && pat.rvalue == arg.rvalue && type(*pat.inner, *arg.inner);
             case AType::Array:
                 if (!pat.len_param.empty() && names.count(pat.len_param)) {
                     if (!bind(pat.len_param, arg.len_param.empty() ? std::to_string(arg.len.value_or(0)) : "P:" + arg.len_param)) {
@@ -1476,7 +1501,8 @@ bool Sema::match_spec(const AType& pat, const Type& t, const std::set<std::strin
         }
         case AType::Ptr:
         case AType::Ref:
-            return t.kind == (pat.kind == AType::Ptr ? TypeKind::Ptr : TypeKind::Ref) && t.konst == pat.konst &&
+            return t.kind == (pat.kind == AType::Ptr ? TypeKind::Ptr : TypeKind::Ref) &&
+                   t.konst == pat.konst && (pat.kind == AType::Ptr || t.rvalue == pat.rvalue) &&
                    match_spec(*pat.inner, t.elem(), names, b, span);
         case AType::Array:
             if (!t.is(TypeKind::Array)) return false;
@@ -1712,18 +1738,22 @@ void Sema::name_class(ClassId id) {
     const std::string cname = classes_[id].c_name;
     std::vector<FnId> methods, ctors;
     for (FnId m : classes_[id].methods)
-        if (funcs_[m].implicit != Implicit::Assign) methods.push_back(m);
+        if (funcs_[m].implicit != Implicit::Assign && funcs_[m].implicit != Implicit::MoveAssign)
+            methods.push_back(m);
     assign_names(methods, [&](const Func& f) {
         if (f.name.rfind("operator", 0) == 0) return cname + "_op_" + op_word(f.name.substr(8), f.params.empty());
         return cname + "_" + f.name;
     });
     for (FnId c : classes_[id].ctors)
-        if (funcs_[c].implicit != Implicit::CopyCtor) ctors.push_back(c);
+        if (funcs_[c].implicit != Implicit::CopyCtor && funcs_[c].implicit != Implicit::MoveCtor)
+            ctors.push_back(c);
     assign_names(ctors, [&](const Func&) { return cname + "_ctor"; });
     std::pair<std::optional<FnId>, std::string> named[] = {
         {classes_[id].copy_ctor, cname + "_copy"},
         {classes_[id].assign, cname + "_assign"},
         {classes_[id].dtor, cname + "_dtor"},
+        {classes_[id].move_ctor, cname + "_move"},
+        {classes_[id].move_assign, cname + "_move_assign"},
     };
     for (auto& [fid, n] : named)
         if (fid && funcs_[*fid].c_name.empty()) funcs_[*fid].c_name = n;

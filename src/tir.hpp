@@ -59,12 +59,13 @@ enum class TKind {
     Call,         // s(this = a, args); flag = class return via `_ret`
     VCall,        // virtual: object pointer a, slot s, cls = static class, cls2 = this class
     Construct,    // temporary object of class cls, init
-    New,          // new (type = ty.elem()), init
+    New,          // new (type = ty.elem()), init; c = address for placement `new (c) T(...)`
     Delete,       // delete a; del = kind, s = destructor/slot, cls/cls2 as for VCall
     Print,        // stream a << ...; print = kind, s = format/text, b = value
     ClassAssign,  // a = b (implicitly generated operator of class cls)
     Comma,        // a, b (from fold expressions)
     InitList,     // std::initializer_list (class cls) over a hidden array of args (element type args[i].ty)
+    Destroy,      // explicit destructor call `a.~T()` (class cls)
 };
 
 enum class PrintK { Fmt, Str, Endl };
@@ -75,6 +76,7 @@ struct TExpr {
     Type ty;
     bool lvalue = false;
     bool konst = false;  // only for semantic analysis: object is `const`
+    bool xvalue = false;  // only for semantic analysis: `std::move(x)`, may be moved from
     std::string s;
     TExprP a, b, c;
     bool flag = false;
@@ -116,21 +118,26 @@ struct VarInit {
 };
 
 enum class TSK {
-    Expr,         // e
-    Decl,         // name, ty, init, destroy
-    Init,         // e = target, ty, init (base/field in the constructor)
-    SetVptr,      // e = object, cls
-    Destroy,      // e = object, cls
-    If,           // e, body, els (has_else)
-    While,        // e, body
-    DoWhile,      // body, e
-    For,          // init_stmts, e (may be missing), step, body
-    Block,        // body
+    Expr,     // e
+    Decl,     // name, ty, init, destroy
+    Init,     // e = target, ty, init (base/field in the constructor)
+    SetVptr,  // e = object, cls
+    Destroy,  // e = object, cls
+    If,       // e, body, els (has_else)
+    While,    // e, body
+    DoWhile,  // body, e
+    For,      // init_stmts, e (may be missing), step, body
+    Block,    // body
     Break,
     Continue,
     Return,       // e (may be missing)
     ReturnClass,  // e is constructed into `*_ret`
+    Throw,        // e = pointer to the new exception object of type ty (missing: rethrow),
+                  // name = its type descriptor, step = `what()` (or missing)
+    Try,          // body, catches
 };
+
+struct TCatch;
 
 struct TStmt {
     TSK kind = TSK::Expr;
@@ -141,7 +148,22 @@ struct TStmt {
     std::optional<ClassId> destroy;
     ClassId cls = 0;
     std::vector<TStmt> body, els, init_stmts;
+    std::vector<TCatch> catches;  // Try
     bool has_else = false;
+};
+
+/// A handler of a `try`: `type` is the descriptor of the caught type (empty: `catch (...)`);
+/// `body` starts with the declaration of the exception variable.
+struct TCatch {
+    std::string type;
+    std::vector<TStmt> body;
+};
+
+/// Run-time type descriptor of a type that is thrown or caught (`struct cpp_type`).
+struct ExcType {
+    std::string c_name;   // `cpp_type_...`
+    std::string display;  // as g++ names it in "terminate called after throwing an instance of '...'"
+    std::string base;     // c_name of the descriptor of the base class (or empty)
 };
 
 struct VSlot {
@@ -189,6 +211,8 @@ struct TProgram {
     std::vector<ClassId> class_order;   // definition order
     std::vector<TGlobal> globals;
     std::vector<TFunction> functions;
+    bool exceptions = false;         // `throw` or `try` is used: the run time of exceptions is needed
+    std::vector<ExcType> exc_types;  // bases before derived classes
 };
 
 // ----- Building blocks --------------------------------------------------------

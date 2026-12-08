@@ -55,11 +55,12 @@ struct ScopeGuard {
 
 }  // namespace
 
-std::string Sema::declare_local(const std::string& name, Type ty, bool konst, LocalMode mode, Span span) {
+std::string Sema::declare_local(const std::string& name, Type ty, bool konst, LocalMode mode, Span span,
+                                bool is_ref) {
     auto& scope = cx_.scopes.back();
     if (scope.count(name)) fail("`" + name + "` is already declared in this block", span);
     std::string c = c_safe(name);
-    scope[name] = Local{std::move(ty), konst, c, mode};
+    scope[name] = Local{std::move(ty), konst, c, mode, is_ref};
     return c;
 }
 
@@ -105,7 +106,142 @@ void Sema::stmt_decl(const ast::Stmt& s, std::vector<TStmt>& out) {
     for (const auto& d : s.decls) var_decl(d, out);
 }
 
-void Sema::stmt_expr(const ast::Stmt& s, std::vector<TStmt>& out) { out.push_back(expr_stmt(expr(*s.e))); }
+void Sema::stmt_expr(const ast::Stmt& s, std::vector<TStmt>& out) {
+    if (s.e->kind == ast::EK::Throw) return throw_stmt(*s.e, out);
+    out.push_back(expr_stmt(expr(*s.e)));
+}
+
+// ----- Exceptions ----------------------------------------------------------------
+//
+// `throw x;` copies (or moves) `x` into a new object on the heap and hands it to the run time
+// (`cpp_throw`, C prelude), together with a descriptor of its type. The run time destroys the
+// objects registered since the innermost `try` and jumps there (setjmp/longjmp); the handlers
+// compare the descriptor with theirs (base classes included).
+
+namespace {
+TExprP deref_ptr(const TExprP& p, Type ty) {
+    auto e = mk_lv(TKind::Deref, std::move(ty), false);
+    e->a = p;
+    return e;
+}
+}  // namespace
+
+TExprP Sema::expr_throw(const ast::Expr& e) {
+    fail("`throw` is only supported as a statement of its own (`throw x;`)", e.span);
+}
+
+std::string Sema::gpp_name(const Type& t) const {
+    switch (t.kind) {
+        case TypeKind::Prim: return prim_name(t.prim);
+        case TypeKind::Ptr: return gpp_name(t.elem()) + (t.konst ? " const*" : "*");
+        case TypeKind::Class: {
+            const Class& c = classes_[t.cls];
+            auto file = static_cast<size_t>(c.span.file);
+            bool library = file < library_files.size() && library_files[file];
+            if (!library) return c.name;
+            if (c.name == "string")
+                return "std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >";
+            return "std::" + c.name;
+        }
+        default: return type_name(t);
+    }
+}
+
+std::string Sema::exc_type(const Type& t) {
+    std::string name = "cpp_type_" + type_code(t);
+    if (exc_type_names_.count(name)) return name;
+    ExcType x;
+    x.c_name = name;
+    x.display = gpp_name(t);
+    if (t.is_class() && classes_[t.cls].base) x.base = exc_type(Type::class_(*classes_[t.cls].base));
+    exc_type_names_.insert(name);
+    exc_types_.push_back(x);
+    return name;
+}
+
+void Sema::throw_stmt(const ast::Expr& e, std::vector<TStmt>& out) {
+    Span span = e.span;
+    exceptions_ = true;
+    TStmt t = stmt_of(TSK::Throw);
+    if (!e.a) {  // `throw;`: the exception that is being handled, once more
+        out.push_back(t);
+        return;
+    }
+    TExprP v = expr(*e.a);
+    Type ty = v->ty;
+    if (ty.is(TypeKind::Array))
+        ty = Type::ptr(ty.elem(), v->konst);  // `throw "text";` throws a `const char*`
+    if (!ty.is_class() && !ty.is_scalar()) fail("a `" + type_name(ty) + "` cannot be thrown", span);
+    if (ty.is(TypeKind::NullPtr)) fail("`nullptr` cannot be thrown", span);
+    VarInitP init;
+    if (ty.is_class()) {
+        require_concrete(ty.cls, span);
+        init = copy_or_move(v, ty.cls, span);
+    } else {
+        init = vi_expr(convert(v, ty, span));
+    }
+    // the copy on the heap: `T *_ltN = new T(x);`
+    Type pty = Type::ptr(ty, false);
+    auto n = mk(TKind::New, pty);
+    n->init = init;
+    std::string tmp = fresh_temp();
+    out.push_back(decl_stmt(tmp, pty, vi_expr(n), std::nullopt));
+    TExprP p = mk_lv(TKind::Var, pty, false);
+    p->s = tmp;
+    t.e = p;
+    t.ty = ty;
+    t.name = exc_type(ty);
+    // `what()` of a `std::exception`, for the message of an exception that is not caught
+    if (ty.is_class()) {
+        bool is_exception = false;
+        for (std::optional<ClassId> k = ty.cls; k; k = classes_[*k].base)
+            is_exception = is_exception || classes_[*k].name == "exception";
+        if (is_exception) {
+            TExprP obj = deref_ptr(p, ty);
+            if (auto ms = method_candidates(ty.cls, "what", {}, false, {}, span)) {
+                FnId f = resolve(*ms, &obj, {}, "what", span);
+                t.step = make_call(f, obj, {}, false, span);
+            }
+        }
+    }
+    out.push_back(t);
+}
+
+void Sema::stmt_try(const ast::Stmt& s, std::vector<TStmt>& out) {
+    exceptions_ = true;
+    TStmt t = stmt_of(TSK::Try);
+    t.body = block(s.block.stmts);
+    for (const ast::Catch& c : s.catches) {
+        TCatch k;
+        ScopeGuard g(cx_);
+        if (!c.all) {
+            Span span = c.param.span;
+            Type ct = object_type(resolve_type(c.param.ty, span), span);
+            const Type& et = ct.unref();
+            if (!et.is_class() && !et.is_scalar()) fail("a `" + type_name(et) + "` cannot be caught", span);
+            k.type = exc_type(et);
+            if (!c.param.name.empty()) {
+                // the exception object: `*(T *)cpp_exc_current()`
+                auto raw = mk_text(TKind::Lit, "cpp_exc_current()", Type::ptr(Type::void_(), false));
+                auto cast = mk(TKind::Cast, Type::ptr(et, false));
+                cast->a = raw;
+                TExprP obj = deref_ptr(cast, et);
+                if (ct.is(TypeKind::Ref)) {
+                    bind_ref(c.param.name, et, ct.konst, obj, span, span, k.body);
+                } else {
+                    VarInitP init = et.is_class() ? copy_or_move(obj, et.cls, span) : vi_expr(obj);
+                    std::string name =
+                        declare_local(c.param.name, et, c.param.konst, LocalMode::Direct, span);
+                    k.body.push_back(decl_stmt(name, et, init, destroy_of(et)));
+                }
+            }
+        }
+        std::vector<TStmt> body = block(c.body.stmts);
+        k.body.insert(k.body.end(), body.begin(), body.end());
+        t.catches.push_back(std::move(k));
+    }
+    out.push_back(t);
+}
 
 void Sema::stmt_if(const ast::Stmt& s, std::vector<TStmt>& out) {
     TStmt t = stmt_of(TSK::If);
@@ -267,6 +403,7 @@ void Sema::stmt_continue(const ast::Stmt& s, std::vector<TStmt>& out) {
 void Sema::stmt_empty(const ast::Stmt&, std::vector<TStmt>&) {}
 
 void Sema::stmt_return(const ast::Stmt& s, std::vector<TStmt>& out) {
+    if (cx_.auto_ret && !s.decls.empty()) fail("return type cannot be deduced from `{...}`", s.span);
     if (cx_.auto_ret && s.e) {
         // `auto`: the first `return` fixes the type (value without reference, array → pointer)
         TExprP probe = expr(*s.e);
@@ -281,6 +418,26 @@ void Sema::stmt_return(const ast::Stmt& s, std::vector<TStmt>& out) {
     }
     const Type ret = cx_.ret;
     TStmt r = stmt_of(TSK::Return);
+    if (!s.decls.empty()) {  // `return {...};`: initializes the return value as `T x{...};` would
+        const ast::Init& init = s.decls[0].init;
+        Span span = s.decls[0].span;
+        if (ret.is_class()) {
+            TExprP value = mk(TKind::Construct, ret);
+            value->cls = ret.cls;
+            value->init = init_for(ret, init, span);
+            TStmt rc = stmt_of(TSK::ReturnClass);
+            rc.e = value;
+            out.push_back(rc);
+            return;
+        }
+        if (ret.is_void() || ret.is(TypeKind::Ref))
+            fail("`return {...}` needs a value or object return type", span);
+        if (init.list.size() > 1) fail("too many initializers", span);
+        r.e = init.list.empty() ? convert(mk_text(TKind::Lit, "0", Type::of(Prim::Int)), ret, span)
+                                : convert(expr(*init.list[0]), ret, init.list[0]->span);
+        out.push_back(r);
+        return;
+    }
     if (!s.e) {
         if (!ret.is_void()) fail("`return` without a value in a function with a return value", s.span);
         out.push_back(r);
@@ -316,8 +473,19 @@ void Sema::stmt_return(const ast::Stmt& s, std::vector<TStmt>& out) {
         ClassId c = ret.cls;
         TExprP value;
         if (v->ty.is_class() && is_derived(v->ty.cls, c)) {
-            if (v->lvalue) require_copyable(c, e.span);
-            value = class_value(v, c, e.span);
+            // `return local;` moves the local object (as in C++, it is about to be destroyed)
+            if (e.kind == ast::EK::Name && v->ty.cls == c) {
+                if (const Local* l = lookup_local(e.s1); l && l->ty.is_class() && !l->is_ref)
+                    v = as_xvalue(v);
+            }
+            VarInitP init = copy_or_move(v, c, e.span);
+            if (init->kind == VIK::Expr) {
+                value = init->e;
+            } else {
+                value = mk(TKind::Construct, ret);
+                value->cls = c;
+                value->init = init;
+            }
         } else {
             value = mk(TKind::Construct, ret);
             value->cls = c;
@@ -355,8 +523,7 @@ void Sema::var_decl(const ast::VarDecl& d, std::vector<TStmt>& out) {
         }
         if (ty.is(TypeKind::Array)) ty = Type::ptr(ty.elem(), v->konst);
         if (ty.is_class()) require_concrete(ty.cls, span);
-        if (ty.is_class() && v->lvalue) require_copyable(ty.cls, span);
-        VarInitP init = ty.is_class() ? vi_expr(class_value(v, ty.cls, span)) : vi_expr(v);
+        VarInitP init = ty.is_class() ? copy_or_move(v, ty.cls, span) : vi_expr(v);
         auto destroy = destroy_of(ty);
         std::string name = declare_local(d.name, ty, d.konst, LocalMode::Direct, span);
         out.push_back(decl_stmt(name, ty, init, destroy));
@@ -371,7 +538,7 @@ void Sema::var_decl(const ast::VarDecl& d, std::vector<TStmt>& out) {
     }
     Type ty = object_type(resolve_type(d.ty, span), span);
     if (ty.is(TypeKind::Ref)) {
-        ref_decl(d, ty.elem(), ty.konst, out);
+        ref_decl(d, ty.elem(), ty.konst, out, ty.rvalue);
         return;
     }
     if (ty.is_void() || ty.is(TypeKind::Ostream) || ty.is(TypeKind::NullPtr)) {
@@ -402,7 +569,7 @@ void Sema::var_decl(const ast::VarDecl& d, std::vector<TStmt>& out) {
 
 /// `T& r = x;` becomes `T* r = &x;` – for `const T&` to a temporary
 /// value, the value's lifetime is extended in a hidden variable.
-void Sema::ref_decl(const ast::VarDecl& d, const Type& t, bool c, std::vector<TStmt>& out) {
+void Sema::ref_decl(const ast::VarDecl& d, const Type& t, bool c, std::vector<TStmt>& out, bool rvalue) {
     Span span = d.span;
     const ast::Expr* e = nullptr;
     if (d.init.kind == ast::Init::Assign) e = d.init.expr.get();
@@ -417,35 +584,41 @@ void Sema::ref_decl(const ast::VarDecl& d, const Type& t, bool c, std::vector<TS
         out.push_back(decl_stmt(name, Type::ostream(), vi_expr(v), std::nullopt));
         return;
     }
-    bind_ref(d.name, t, c, v, span, e->span, out);
+    if (rvalue && v->lvalue && !v->xvalue) {
+        fail("an rvalue reference `" + type_name(t) + "&&` cannot be bound to an lvalue (use `std::move`)",
+             e->span);
+    }
+    // `T&& r = std::move(x);` refers to `x`; `T&& r = f();` extends the life of the temporary
+    bind_ref(d.name, t, c, v, span, e->span, out, rvalue);
 }
 
 /// Binds the reference `name` of type `t&` (`const t&` if `c`) to the checked value `v`.
 void Sema::bind_ref(const std::string& local, const Type& t, bool c, const TExprP& v, Span span, Span espan,
-                    std::vector<TStmt>& out) {
-    bool bindable = v->lvalue && (c || !v->konst);
+                    std::vector<TStmt>& out, bool rvalue) {
+    // `T&` does not bind `std::move(x)`; `const T&` and `T&&` do
+    bool bindable = v->lvalue && (c || !v->konst) && (c || rvalue || !v->xvalue);
     TExprP target;
     if (t.is_class() && v->ty.is_class() && is_derived(v->ty.cls, t.cls) && bindable) {
         target = class_value(v, t.cls, espan);
     } else if (t == v->ty && bindable) {
         target = v;
-    } else if (c) {
+    } else if (c || (rvalue && !v->lvalue)) {
         // lifetime extension of a temporary value
         std::string tmp = fresh_temp();
         VarInitP init;
         if (t.is_class())
-            init = vi_expr(class_value(v, t.cls, espan));
+            init = copy_or_move(v, t.cls, espan);
         else if (t.is_scalar())
             init = vi_expr(convert(v, t, espan));
         else fail("invalid reference", span);
         out.push_back(decl_stmt(tmp, t, init, destroy_of(t)));
-        target = mk_lv(TKind::Var, t, true);
+        target = mk_lv(TKind::Var, t, c);
         target->s = tmp;
     } else {
         fail("`" + type_name(v->ty) + "` cannot be bound to `" + type_name(t) + "&`", espan);
     }
     Type pty = Type::ptr(t, false);
-    std::string name = declare_local(local, t, c, LocalMode::Deref, span);
+    std::string name = declare_local(local, t, c, LocalMode::Deref, span, true);
     out.push_back(decl_stmt(name, pty, vi_expr(addr_of(target, pty)), std::nullopt));
 }
 
@@ -497,7 +670,8 @@ TFunction Sema::check_function(FnId fid) {
         }
         std::string cname;
         if (f.implicit) cname = "other";  // implicit copy functions refer to it this way
-        else if (p.name) cname = declare_local(*p.name, lty, konst, mode, p.span);
+        else if (p.name)
+            cname = declare_local(*p.name, lty, konst, mode, p.span, p.ty.is(TypeKind::Ref));
         else {
             cname = "_p" + std::to_string(i);
             tf.unused_params.push_back(cname);
@@ -512,6 +686,8 @@ TFunction Sema::check_function(FnId fid) {
             case Implicit::DefaultCtor: tf.body = ctor_prologue(c, {}, f.span); break;
             case Implicit::CopyCtor: tf.body = implicit_copy(c); break;
             case Implicit::Assign: tf.body = implicit_assign(c, f.span); break;
+            case Implicit::MoveCtor: tf.body = implicit_copy(c, true); break;
+            case Implicit::MoveAssign: tf.body = implicit_assign(c, f.span, true); break;
             case Implicit::Dtor:
                 tf.body = vptr_reset(c);
                 tf.epilogue = dtor_epilogue(c);
@@ -657,38 +833,46 @@ std::vector<TStmt> Sema::ctor_prologue(ClassId c, const std::vector<ast::MemInit
     return out;
 }
 
-TExprP Sema::other_part(ClassId c, const std::string& path, const Type& ty) const {
+TExprP Sema::other_part(ClassId c, const std::string& path, const Type& ty, bool konst) const {
     Type ct = Type::class_(c);
-    auto obj = mk_lv(TKind::Deref, ct, true);
-    obj->a = mk_text(TKind::Var, "other", Type::ptr(ct, true));
-    auto e = mk_lv(TKind::Field, ty, true);
+    auto obj = mk_lv(TKind::Deref, ct, konst);
+    obj->a = mk_text(TKind::Var, "other", Type::ptr(ct, konst));
+    auto e = mk_lv(TKind::Field, ty, konst);
     e->a = obj;
     e->s = path;
     return e;
 }
 
-/// Implicitly generated copy constructor: copy member-wise.
-std::vector<TStmt> Sema::implicit_copy(ClassId c) const {
-    const Class& cls = classes_[c];
+/// Implicit copy constructor (or move constructor, `move`): construct member-wise.
+std::vector<TStmt> Sema::implicit_copy(ClassId c, bool move) {
+    const Class cls = classes_[c];
     std::vector<TStmt> out;
-    if (cls.base) {
-        Type bt = Type::class_(*cls.base);
-        out.push_back(init_stmt(this_part("_base", bt), bt, vi_expr(other_part(c, "_base", bt))));
-    }
+    auto part = [&](const std::string& path, const Type& ty) {
+        TExprP src = other_part(c, path, ty, !move);
+        Type elem = ty;
+        while (elem.is(TypeKind::Array)) elem = elem.elem();
+        VarInitP init;
+        if (ty.is_class()) {
+            init = copy_or_move(move ? as_xvalue(src) : src, ty.cls, cls.span);
+        } else {
+            if (elem.is_class()) require_copyable(elem.cls, cls.span);  // arrays of objects are copied
+            init = vi_expr(src);
+        }
+        out.push_back(init_stmt(this_part(path, ty), ty, init));
+    };
+    if (cls.base) part("_base", Type::class_(*cls.base));
     if (cls.polymorphic) {
         TStmt s = stmt_of(TSK::SetVptr);
         s.e = this_obj();
         s.cls = c;
         out.push_back(s);
     }
-    for (const auto& f : cls.fields) {
-        out.push_back(init_stmt(this_part(f.c_name, f.ty), f.ty, vi_expr(other_part(c, f.c_name, f.ty))));
-    }
+    for (const auto& f : cls.fields) part(f.c_name, f.ty);
     return out;
 }
 
 /// Implicitly generated assignment operator: assign member-wise.
-std::vector<TStmt> Sema::implicit_assign(ClassId c, Span span) {
+std::vector<TStmt> Sema::implicit_assign(ClassId c, Span span, bool move) {
     const Class cls = classes_[c];
     std::vector<std::pair<std::string, Type>> parts;
     if (cls.base) parts.emplace_back("_base", Type::class_(*cls.base));
@@ -696,10 +880,17 @@ std::vector<TStmt> Sema::implicit_assign(ClassId c, Span span) {
     std::vector<TStmt> out;
     for (const auto& [path, ty] : parts) {
         TExprP dst = this_part(path, ty);
-        TExprP src = other_part(c, path, ty);
+        TExprP src = other_part(c, path, ty, !move);
         if (ty.is_class()) {
-            out.push_back(expr_stmt(assign_class(dst, src, span)));
+            out.push_back(expr_stmt(assign_class(dst, move ? as_xvalue(src) : src, span)));
         } else if (ty.is(TypeKind::Array)) {
+            Type elem = ty;
+            while (elem.is(TypeKind::Array)) elem = elem.elem();
+            if (elem.is_class()) {  // the elements are assigned with their `operator=`
+                if (classes_[elem.cls].assign) funcs_[*classes_[elem.cls].assign].used = true;
+                for (FnId m : classes_[elem.cls].methods)
+                    if (funcs_[m].name == "operator=" && !funcs_[m].implicit) funcs_[m].used = true;
+            }
             auto v = vi(VIK::AssignFrom);
             v->e = src;
             out.push_back(init_stmt(dst, ty, v));
@@ -728,10 +919,26 @@ std::vector<TStmt> Sema::vptr_reset(ClassId c) const {
 }
 
 /// After the destructor body: destroy the fields backwards, then the base.
+void Sema::global_object(const std::string& name, std::vector<TStmt>& init, std::vector<TStmt>& destroy) {
+    const GlobalVar g = globals_.at(name);
+    static const ast::Init none;
+    VarInitP vi = init_for(g.ty, g.init ? *g.init : none, g.span);
+    auto var = mk_lv(TKind::Var, g.ty, false);
+    var->s = g.c_name;
+    init.push_back(init_stmt(var, g.ty, vi));
+    if (auto c = destroy_of(g.ty)) {
+        TStmt s = stmt_of(TSK::Destroy);
+        s.e = var;
+        s.cls = *c;
+        destroy.push_back(s);
+    }
+}
+
 std::vector<TStmt> Sema::dtor_epilogue(ClassId c) const {
     const Class& cls = classes_[c];
     std::vector<TStmt> out;
     for (auto it = cls.fields.rbegin(); it != cls.fields.rend(); ++it) {
+        if (it->union_group) continue;  // the class destroys the active member itself (`m.~T()`)
         if (auto fc = destroy_of(it->ty)) {
             TStmt s = stmt_of(TSK::Destroy);
             s.e = this_part(it->c_name, it->ty);

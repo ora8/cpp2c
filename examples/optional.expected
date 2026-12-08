@@ -1,0 +1,10 @@
+4 -> 4
+x -> none
+7 -> 7
+bob 3 ?
+0 1
+0 a long string that does not fit into the small buffer
+7 3
+1 1 1
+-1
+caught: bad optional access

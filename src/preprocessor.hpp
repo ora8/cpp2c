@@ -32,6 +32,7 @@ public:
         files_.push_back({std::move(path), std::move(text)});
         return static_cast<int>(files_.size()) - 1;
     }
+    size_t size() const { return files_.size(); }
     const std::string& path(int file) const { return files_.at(static_cast<size_t>(file)).path; }
     const std::string& text(int file) const { return files_.at(static_cast<size_t>(file)).text; }
 

@@ -144,9 +144,10 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
 - `#include "file"` searches relative to the including file, then in the `-I` paths;
   `#include <file>` searches in the `-I` paths. Known standard headers (`<iostream>`,
   `<cmath>`, …) are skipped, the library is built in. `<string>`, `<vector>`,
-  `<initializer_list>`, `<sstream>`, `<format>`, `<print>` and `<functional>` come from cpp2c's
+  `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
+  `<istream>`, `<optional>`, `<memory>`, `<exception>` and `<stdexcept>` come from cpp2c's
   own library (see below). Other standard headers
-  (`<map>`, `<memory>`, …) are reported as not supported.
+  (`<map>`, `<variant>`, …) are reported as not supported.
 - `#pragma once` and classic include guards
 - `#define` / `#undef` for object-like and function-like macros, with `#` (stringizing), `##`
   (pasting) and `__VA_ARGS__`. Recursion is prevented with "hide sets" as in the standard
@@ -435,6 +436,81 @@ conversion through a constructor template (a lambda is passed where a `std::func
 Not supported: function pointers (wrap a function in a lambda), capturing `*this`, arrays or
 parameter packs.
 
+## Move semantics, `<memory>`, `<optional>` and exceptions
+
+```cpp
+std::unique_ptr<Shape> s = std::make_unique<Circle>(2.0);
+std::vector<std::unique_ptr<Shape>> shapes;
+shapes.push_back(std::move(s));                  // unique_ptr can only be moved
+std::shared_ptr<std::string> a = std::make_shared<std::string>("shared");
+std::weak_ptr<std::string> w = a;
+
+std::optional<int> parse_digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    return std::nullopt;
+}
+
+try {
+    std::cout << parse_digit('x').value();       // throws std::bad_optional_access
+} catch (const std::exception& e) {
+    std::cout << e.what() << "\n";
+}
+```
+
+**Move semantics**
+- rvalue references `T&&` (parameters, local variables, return types), reference collapsing;
+  `std::move` and `std::forward<T>(x)`
+- move constructors and move assignment operators, user-defined or implicit (member-wise,
+  also for aggregates); a user-declared move member deletes the implicit copy members, as in C++
+- overload resolution prefers `T&&` for temporaries and `std::move(x)`, `const T&` for lvalues;
+  a class without a move constructor is copied
+- `return local;` moves (or copies) the local object, like `g++ -fno-elide-constructors`
+
+**Library** (C++ in `lib/`, like the rest of the library)
+- `<memory>`: `unique_ptr` (move only; `get`, `release`, `reset`, `*`, `->`, `if (p)`,
+  comparison with `nullptr`), `shared_ptr` (`use_count`, `reset`, copies share one counter
+  block) and `weak_ptr` (`lock`, `expired`), `make_unique`/`make_shared`; a pointer to a derived
+  class converts to one to its base class
+- `<optional>`: `optional<T>` with the value inside the object (an anonymous union, placement
+  `new` and an explicit destructor call `value_.~T()`), `nullopt`, `has_value`, `value`,
+  `value_or`, `*`, `->`, `emplace`, `reset`, comparisons, `make_optional`
+- `<iostream>`: `std::cin` with `>>` and `getline` (read line by line from stdin, so
+  `getline` after `>>` reads the rest of the line, as in C++), `std::clog`; `std::istream&`
+  parameters accept `std::cin` and string streams
+- `<exception>`, `<stdexcept>`: `exception`, `bad_alloc`, `logic_error`, `domain_error`,
+  `invalid_argument`, `length_error`, `out_of_range`, `runtime_error`, `range_error`,
+  `overflow_error`, `underflow_error`, each with `what()`
+
+**Exceptions**
+- `throw x;` (any number, pointer or object), `throw;` in a handler, `try` with several
+  `catch` clauses (by value, by reference, by base class) and `catch (...)`
+- objects are destroyed on the way to the handler: locals, temporaries, the bases and members
+  that a throwing constructor had already built; the memory of a `new` whose constructor throws
+  is freed
+- an exception that is not caught ends the program with the message of g++
+  (`terminate called after throwing an instance of 'std::out_of_range'` / `what():  ...`)
+
+In C, exceptions use `setjmp`/`longjmp`. Every `try` block is a `setjmp`; `throw` copies the
+value to the heap and jumps to the innermost `try`, whose handlers compare type descriptors
+(`struct cpp_type`, linked to the base class). Objects with a destructor register themselves
+in a cleanup stack while they exist, and the jump destroys everything registered since that
+`try`. The variables of a function with `try` become `volatile`, as C requires for values
+changed before a `longjmp`. Programs without `throw` and `try` get none of this.
+
+**Other language features from this work**
+- global objects of class type, constructed before `main` (in the order of definition) and
+  destroyed after it, also on `return` from `main`; global objects of the library (`std::cin`)
+  exist only if they are used
+- placement `new (address) T(...)` and explicit destructor calls `x.~T()`
+- overloaded unary `*` and `->` (`operator->` is applied repeatedly, as in C++)
+- `noexcept` is accepted (and ignored), `override` on destructors
+
+Not supported: exception specifications other than `noexcept`, function-`try` blocks,
+`throw` inside an expression (only as a statement), `std::exception_ptr`, `std::terminate`
+handlers; deduction of forwarding references (`template <class T> f(T&& x)` deduces `T`
+as for `const T&`), so `make_unique`/`make_shared` take their arguments by value;
+`unique_ptr<T[]>`, custom deleters and `enable_shared_from_this`.
+
 ## Nested classes
 
 ```cpp
@@ -519,7 +595,7 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
 - `int`, `long`, `unsigned`, `char`, `bool`, `double`, …, pointers, arrays of numbers and pointers
 - `if`, `while`, `do … while`, `for`, range-based `for`, `break`, `continue`, `?:` (also with
   objects), `auto`, `auto&`, `static_cast`, C casts
-- `std::cout`/`std::cerr` with `<<` and `std::endl`, `printf`, some functions from
+- `std::cout`/`std::cerr`/`std::clog` with `<<` and `std::endl`, `std::cin` (see above), `printf`, some functions from
   `<cmath>`/`<cstdlib>`
 - `using namespace std;` and `std::` are accepted
 
@@ -600,16 +676,17 @@ behaving like the first error to the outside); `all()` returns all of them.
 ## Limitations
 
 Not supported: the standard library apart from `<string>`, `<vector>`, `<initializer_list>`,
-`<sstream>`, `<format>`, `<print>` and `<functional>` (no `<map>`, `<memory>`, `<optional>`, …),
+`<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
+`<memory>`, `<exception>` and `<stdexcept>` (no `<map>`, `<variant>`, `<algorithm>`, …),
 function pointers,
 methods of partial specializations outside the class, forward declarations of
 specializations, several packs in one function template, the general comma operator
 (only in fold expressions), member class templates, specializations of member templates,
 methods of nested classes of a class template outside the class,
 dependent names of template parameters (`typename T::x`), multiple and virtual inheritance, `namespace` (except
-`std`), `enum`, named unions, `switch`, exceptions, move semantics (`T&&`),
-`++`/`--` as overloaded operators, conversion operators other than `operator bool`, nested brace lists, global objects
-of class type, static local variables, `sizeof`.
+`std`), `enum`, named unions, `switch`, the limits of exceptions and move semantics listed above,
+`++`/`--` as overloaded operators, conversion operators other than `operator bool`, nested brace lists,
+static local variables, `sizeof`.
 
 The order in which function arguments are evaluated is unspecified in C++.
 cpp2c works from left to right, g++ often from right to left. With arguments that have
@@ -636,7 +713,7 @@ side effects the output may therefore differ.
 | `src/arena.hpp`           | arena allocator for AST and TIR nodes                                |
 | `src/compiler.*`          | interface `cpp2c::compile()`                                         |
 | `src/std_headers.hpp`     | `builtin_header()`: the embedded headers from `lib/` (`std_headers.cpp` is generated by CMake) |
-| `lib/`                    | the standard library of cpp2c in C++: `string`, `vector`, `initializer_list`, `sstream`, `format`, `print`, `functional` |
+| `lib/`                    | the standard library of cpp2c in C++: `string`, `vector`, `initializer_list`, `sstream`, `format`, `print`, `functional`, `iostream`, `istream`, `optional`, `memory`, `exception`, `stdexcept` |
 | `src/main.cpp`            | command-line program                                                 |
 
 Errors are thrown as `cpp2c::CompileError` (with position) and printed by the main
@@ -678,6 +755,10 @@ dispatch instead of a virtual `accept()`. The derived visitor is found with C++2
 | `lambdas.cpp`      | captures, `[=]`/`[&]`/`[this]`, `mutable`, generic lambdas, lambdas in templates |
 | `functional.cpp`   | `std::function` (callbacks, recursion, copies), `std::plus<>`, `std::invoke` |
 | `nested.cpp`       | `Bank::Account` with access to `Bank`, `List<T>::Node`/`Iterator`, three levels |
+| `moves.cpp`        | rvalue references, `std::move`, move constructor and assignment, implicit moves |
+| `ownership.cpp`    | `std::unique_ptr`, `std::shared_ptr`, `std::weak_ptr`, a linked list of `unique_ptr` |
+| `optional.cpp`     | `std::optional`, `std::nullopt`, `value_or`, `emplace`, `std::bad_optional_access` |
+| `exceptions.cpp`   | `throw`/`try`/`catch`, unwinding with destructors, `throw;`, `<stdexcept>`, a small test runner |
 | `semantic_errors.cpp` | intentionally faulty: six semantic errors in one pass, follow-up errors suppressed (output in `semantic_errors.errors`) |
 | `syntax_errors.cpp` | intentionally faulty: six syntax errors, the parser continues after each (output in `syntax_errors.errors`) |
 | `preprocessor_errors.cpp` | intentionally faulty: 13 errors in directives, macro calls and literals (output in `preprocessor_errors.errors`) |
@@ -699,8 +780,8 @@ A small test framework of its own (`tests/test.hpp`), no external dependencies:
   objects, assignment, `continue` with objects in the loop body, templates (inheritance,
   deduction, object arrays), specializations with objects, compile-time constants,
   variadic templates (overloading, partial ordering, objects in packs), member templates
-  (inheritance, hiding, constructor templates)
-  and `#include` with `-I`/`-D`
+  (inheritance, hiding, constructor templates), global objects, exceptions (in constructors,
+  order of handlers, rethrow, uncaught) and `#include` with `-I`/`-D`
 
 Individual tests can be selected by part of their name, e.g. `./build/integration_tests slicing`.
 

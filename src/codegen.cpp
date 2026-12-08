@@ -79,6 +79,7 @@ struct cpp_sstream {
     size_t len;
     size_t pos; /* read position */
     bool fail, eof;
+    FILE *in;   /* `std::cin`: further input is read from here line by line; else NULL */
 };
 
 static CPP_UNUSED void cpp_ss_open(struct cpp_sstream *s, const char *text) {
@@ -87,6 +88,7 @@ static CPP_UNUSED void cpp_ss_open(struct cpp_sstream *s, const char *text) {
     s->pos = 0;
     s->fail = false;
     s->eof = false;
+    s->in = NULL;
     s->out = open_memstream(&s->buf, &s->len);
     if (!s->out) {
         fputs("cpp2c: cannot create a string stream\n", stderr);
@@ -99,6 +101,34 @@ static CPP_UNUSED void *cpp_ss_new(const char *text) {
     struct cpp_sstream *s = cpp_new(sizeof *s);
     cpp_ss_open(s, text);
     return s;
+}
+
+/* `std::cin`: an input stream whose text grows by a line of stdin whenever it is used up. */
+static CPP_UNUSED void *cpp_ss_new_stdin(void) {
+    struct cpp_sstream *s = cpp_ss_new("");
+    s->in = stdin;
+    return s;
+}
+
+/* Appends the next line of the input; false at its end (or for a string stream). */
+static CPP_UNUSED bool cpp_ss_more(struct cpp_sstream *s) {
+    if (!s->in) return false;
+    fflush(stdout); /* as `cin` is tied to `cout`: a prompt appears before the input */
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t n = getline(&line, &cap, s->in);
+    if (n > 0) fwrite(line, 1, (size_t)n, s->out);
+    free(line);
+    fflush(s->out);
+    return n > 0;
+}
+
+/* The read position is at the end of the text and there is no more input. */
+static CPP_UNUSED bool cpp_ss_at_end(struct cpp_sstream *s) {
+    fflush(s->out);
+    while (s->pos >= s->len)
+        if (!cpp_ss_more(s)) return true;
+    return false;
 }
 
 static CPP_UNUSED void cpp_ss_free(void *p) {
@@ -138,14 +168,15 @@ static CPP_UNUSED void cpp_ss_clear(void *p) {
 /* Skips white space before a value; at the end the stream fails (like `>>` in C++). */
 static CPP_UNUSED bool cpp_ss_skip(struct cpp_sstream *s) {
     if (s->fail) return false;
-    fflush(s->out);
-    while (s->pos < s->len && isspace((unsigned char)s->buf[s->pos])) s->pos++;
-    if (s->pos >= s->len) {
-        s->eof = true;
-        s->fail = true;
-        return false;
+    for (;;) {
+        if (cpp_ss_at_end(s)) {
+            s->eof = true;
+            s->fail = true;
+            return false;
+        }
+        if (!isspace((unsigned char)s->buf[s->pos])) return true;
+        s->pos++;
     }
-    return true;
 }
 
 /* After a number: `end` is where it stopped; no digits or out of range → fail. */
@@ -155,7 +186,7 @@ static CPP_UNUSED bool cpp_ss_number_end(struct cpp_sstream *s, const char *end)
         return false;
     }
     s->pos = (size_t)(end - s->buf);
-    if (s->pos >= s->len) s->eof = true;
+    if (cpp_ss_at_end(s)) s->eof = true;
     return true;
 }
 
@@ -215,7 +246,7 @@ static CPP_UNUSED bool cpp_ss_read_word(void *p, size_t *start, size_t *n) {
     *start = s->pos;
     while (s->pos < s->len && !isspace((unsigned char)s->buf[s->pos])) s->pos++;
     *n = s->pos - *start;
-    if (s->pos >= s->len) s->eof = true;
+    if (cpp_ss_at_end(s)) s->eof = true;
     return true;
 }
 
@@ -223,17 +254,22 @@ static CPP_UNUSED bool cpp_ss_read_word(void *p, size_t *start, size_t *n) {
 static CPP_UNUSED bool cpp_ss_read_line(void *p, size_t *start, size_t *n) {
     struct cpp_sstream *s = p;
     if (s->fail) return false;
-    fflush(s->out);
-    if (s->pos >= s->len) {
+    if (cpp_ss_at_end(s)) {
         s->eof = true;
         s->fail = true;
         return false;
     }
     *start = s->pos;
-    while (s->pos < s->len && s->buf[s->pos] != '\n') s->pos++;
+    while (s->buf[s->pos] != '\n') {
+        s->pos++;
+        if (s->pos >= s->len && !cpp_ss_more(s)) {
+            *n = s->pos - *start;
+            s->eof = true;
+            return true;
+        }
+    }
     *n = s->pos - *start;
-    if (s->pos < s->len) s->pos++;
-    else s->eof = true;
+    s->pos++;
     return true;
 }
 
@@ -477,18 +513,171 @@ std::string addr(const std::string& lv) {
     return "&" + lv;
 }
 
+/// `s` is a C identifier: a letter or `_`, then letters, digits and `_` (ASCII only,
+/// independent of the locale). Generated code uses it to reuse plain names without a temporary.
 bool is_ident(const std::string& s) {
-    if (s.empty()) return false;
-    for (char c : s)
-        if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_')) return false;
-    return true;
+    auto letter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; };
+    auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    if (s.empty() || !letter(s[0])) return false;
+    return std::ranges::all_of(s, [&](char c) { return letter(c) || digit(c); });
 }
 
 bool ends_with_jump(const std::vector<TStmt>& list) {
     if (list.empty()) return false;
     TSK k = list.back().kind;
-    return k == TSK::Return || k == TSK::ReturnClass || k == TSK::Break || k == TSK::Continue;
+    return k == TSK::Return || k == TSK::ReturnClass || k == TSK::Break || k == TSK::Continue ||
+           k == TSK::Throw;
 }
+
+/// Run time of exceptions; only part of the output if the program uses `throw` or `try`.
+const char* const EXCEPTIONS = R"(
+/* ---- Exceptions ----
+   `throw` hands a copy of the value on the heap to cpp_throw. It destroys the objects that were
+   constructed since the innermost `try` (newest first) and jumps there with longjmp; the
+   handlers compare the type descriptor with theirs, base classes included. Objects with a
+   destructor register themselves in cpp_cl while they exist. */
+#include <setjmp.h>
+
+/* A recursion that ends with `throw` ends in a call for the C compiler. */
+#if defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 12)
+#pragma GCC diagnostic ignored "-Winfinite-recursion"
+#endif
+
+struct cpp_type {
+    const char *name; /* as g++ names it */
+    const struct cpp_type *base;
+};
+
+struct cpp_cleanup {
+    void *obj;
+    void (*dtor)(void *);
+};
+static struct cpp_cleanup *cpp_cl; /* objects with a destructor, in the order of construction */
+static size_t cpp_cl_n, cpp_cl_cap;
+
+static CPP_UNUSED void cpp_cl_push(void *obj, void (*dtor)(void *)) {
+    if (cpp_cl_n == cpp_cl_cap) {
+        cpp_cl_cap = cpp_cl_cap ? 2 * cpp_cl_cap : 64;
+        cpp_cl = realloc(cpp_cl, cpp_cl_cap * sizeof *cpp_cl);
+        if (!cpp_cl) {
+            fputs("cpp2c: out of memory\n", stderr);
+            abort();
+        }
+    }
+    cpp_cl[cpp_cl_n].obj = obj;
+    cpp_cl[cpp_cl_n].dtor = dtor;
+    cpp_cl_n++;
+}
+
+/* The object is destroyed the normal way: forget it (it is almost always the newest). */
+static CPP_UNUSED void cpp_cl_drop(void *obj) {
+    for (size_t i = cpp_cl_n; i-- > 0;) {
+        if (cpp_cl[i].obj == obj) {
+            memmove(cpp_cl + i, cpp_cl + i + 1, (cpp_cl_n - i - 1) * sizeof *cpp_cl);
+            cpp_cl_n--;
+            return;
+        }
+    }
+}
+
+struct cpp_exc {
+    void *obj;
+    const struct cpp_type *type;
+    void (*dtor)(void *);
+    const char *what; /* `what()` of a std::exception, else NULL */
+    bool rethrown;
+    struct cpp_exc *outer; /* the exception handled further out */
+};
+
+struct cpp_try {
+    jmp_buf buf;
+    struct cpp_try *prev;
+    size_t depth; /* cpp_cl_n when the `try` block started */
+};
+
+static struct cpp_try *cpp_try_top;   /* innermost `try` block that is running */
+static struct cpp_exc *cpp_in_flight; /* thrown, on its way to a handler */
+static struct cpp_exc *cpp_handling;  /* caught: its handler is running */
+
+static CPP_UNUSED void cpp_try_enter(struct cpp_try *t) {
+    t->prev = cpp_try_top;
+    t->depth = cpp_cl_n;
+    cpp_try_top = t;
+}
+
+static CPP_UNUSED _Noreturn void cpp_raise(struct cpp_exc *x) {
+    struct cpp_try *t = cpp_try_top;
+    if (!t) { /* as g++: no handler, no unwinding */
+        fprintf(stderr, "terminate called after throwing an instance of '%s'\n", x->type->name);
+        if (x->what) fprintf(stderr, "  what():  %s\n", x->what);
+        abort();
+    }
+    while (cpp_cl_n > t->depth) {
+        struct cpp_cleanup c = cpp_cl[--cpp_cl_n];
+        c.dtor(c.obj);
+    }
+    cpp_try_top = t->prev;
+    cpp_in_flight = x;
+    longjmp(t->buf, 1);
+}
+
+static CPP_UNUSED _Noreturn void cpp_throw(void *obj, const struct cpp_type *type, void (*dtor)(void *),
+                                           const char *what) {
+    struct cpp_exc *x = cpp_new(sizeof *x);
+    x->obj = obj;
+    x->type = type;
+    x->dtor = dtor;
+    x->what = what;
+    x->rethrown = false;
+    x->outer = NULL;
+    cpp_raise(x);
+}
+
+/* Is the thrown type `t` or derived from it? */
+static CPP_UNUSED bool cpp_exc_is(const struct cpp_exc *x, const struct cpp_type *t) {
+    for (const struct cpp_type *k = x->type; k; k = k->base)
+        if (k == t) return true;
+    return false;
+}
+
+/* The handler of `p` ends: destroy the exception (unless it was thrown on with `throw;`). */
+static CPP_UNUSED void cpp_exc_release(void *p) {
+    struct cpp_exc *x = p;
+    cpp_handling = x->outer;
+    if (x->rethrown) {
+        x->rethrown = false;
+        return;
+    }
+    if (x->dtor) x->dtor(x->obj);
+    free(x->obj);
+    free(x);
+}
+
+/* A handler starts. The exception registers like an object: if the handler is left by
+   another exception, it is released as well. */
+static CPP_UNUSED void cpp_catch_begin(struct cpp_exc *x) {
+    x->outer = cpp_handling;
+    cpp_handling = x;
+    cpp_cl_push(x, cpp_exc_release);
+}
+
+static CPP_UNUSED void cpp_catch_end(struct cpp_exc *x) {
+    cpp_cl_drop(x);
+    cpp_exc_release(x);
+}
+
+static CPP_UNUSED void *cpp_exc_current(void) { return cpp_handling->obj; }
+
+static CPP_UNUSED _Noreturn void cpp_rethrow(void) {
+    struct cpp_exc *x = cpp_handling;
+    if (!x) {
+        fputs("terminate called without an active exception\n", stderr);
+        abort();
+    }
+    x->rethrown = true;
+    cpp_raise(x);
+}
+)";
 
 struct LoopInfo {
     size_t depth;
@@ -510,6 +699,7 @@ public:
 
     std::string run() {
         out_ = PRELUDE;
+        if (p_.exceptions) out_ += EXCEPTIONS;
         program();
         return out_;
     }
@@ -524,6 +714,10 @@ private:
     std::vector<std::pair<std::string, ClassId>> temps_;  // of the current full expression
     Type ret_;
     bool has_epilogue_ = false;
+    bool has_try_ = false;                              // the function contains `try` (setjmp)
+    std::vector<std::pair<std::string, Type>> locals_;  // variables declared in the function
+    int try_counter_ = 0;
+    const std::vector<TStmt>* epilogue_ = nullptr;
     bool epilogue_used_ = false;
 
     void line(const std::string& s) {
@@ -667,6 +861,7 @@ private:
             headers.push_back(header(f));
             if (!f.is_main) line(headers.back() + ";");
         }
+        if (p_.exceptions) exception_tables();
 
         bool any_poly = false;
         for (ClassId id : p_.class_order) any_poly = any_poly || p_.classes[id].vtable.has_value();
@@ -713,10 +908,112 @@ private:
         return false;
     }
 
+    /// Type descriptors of thrown and caught types, and a `void (void *)` destructor per class
+    /// (for objects that are destroyed while an exception propagates).
+    void exception_tables() {
+        out_ += "\n/* ---- Exception types and destructors ---- */\n";
+        for (const auto& t : p_.exc_types) {
+            std::string base = t.base.empty() ? "NULL" : "&" + t.base;
+            line("static CPP_UNUSED const struct cpp_type " + t.c_name + " = {\"" + t.display + "\", " +
+                 base + "};");
+        }
+        for (ClassId id = 0; id < p_.classes.size(); ++id) {
+            if (!p_.classes[id].dtor) continue;
+            const std::string& n = class_name(id);
+            line("static CPP_UNUSED void cpp_dtor_" + n + "(void *p) { " +
+                 dtor_call("(*(struct " + n + " *)p)", id) + " }");
+        }
+    }
+
+    std::string dtor_fn(ClassId c) const { return "cpp_dtor_" + class_name(c); }
+
+    /// With exceptions: the object `lv` (just constructed) is destroyed when an exception passes.
+    void track(const std::string& lv, const Type& ty) {
+        if (!p_.exceptions) return;
+        if (ty.is_class()) {
+            if (p_.classes[ty.cls].dtor) line("cpp_cl_push(" + addr(lv) + ", " + dtor_fn(ty.cls) + ");");
+        } else if (ty.is(TypeKind::Array) && ty.elem().is_class() && p_.classes[ty.elem().cls].dtor) {
+            std::string k = fresh("_k");
+            line("for (size_t " + k + " = 0; " + k + " < " + std::to_string(ty.len) + "; " + k +
+                 "++) cpp_cl_push(&" + lv + "[" + k + "], " + dtor_fn(ty.elem().cls) + ");");
+        }
+    }
+
+    /// Destroys a local object (or leaves a `try`/handler: entries `@try`/`@catch`).
+    void destroy_local(const std::string& lv, const Type& ty) {
+        if (lv.starts_with("@try ")) {
+            line("cpp_try_top = " + lv.substr(5) + ".prev;");
+            return;
+        }
+        if (lv.starts_with("@catch ")) {
+            line("cpp_catch_end(" + lv.substr(7) + ");");
+            return;
+        }
+        // `@part x`: a base or member at the end of the constructor: it lives on in the object
+        bool part = lv.starts_with("@part ");
+        std::string o = part ? lv.substr(6) : lv;
+        if (p_.exceptions) {
+            if (ty.is_class() && p_.classes[ty.cls].dtor) line("cpp_cl_drop(" + addr(o) + ");");
+            if (ty.is(TypeKind::Array) && ty.elem().is_class() && p_.classes[ty.elem().cls].dtor) {
+                std::string k = fresh("_k");
+                line("for (size_t " + k + " = 0; " + k + " < " + std::to_string(ty.len) + "; " + k +
+                     "++) cpp_cl_drop(&" + o + "[" + k + "]);");
+            }
+        }
+        if (!part) destroy_typed(o, ty);
+    }
+
+    void destroy_temp(const std::string& lv, ClassId c) {
+        if (p_.exceptions && p_.classes[c].dtor) line("cpp_cl_drop(" + addr(lv) + ");");
+        destroy(lv, c);
+    }
+
+    /// `volatile` for the variables of a function with `try` whose address is not taken:
+    /// after longjmp, C only guarantees the values of those (and gcc warns: -Wclobbered).
+    static bool address_taken(std::string_view text, const std::string& name) {
+        std::string pat = "&" + name;
+        auto ident = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+        for (size_t p = text.find(pat); p != std::string_view::npos; p = text.find(pat, p + 1)) {
+            size_t end = p + pat.size();
+            if ((end >= text.size() || !ident(text[end])) && (p == 0 || text[p - 1] != '&')) return true;
+        }
+        return false;
+    }
+
+    static bool may_be_volatile(const Type& t) { return t.is_arith() || t.is(TypeKind::Ptr) || t.is_class(); }
+
+    void make_volatile(size_t body_start) {
+        std::string_view text = std::string_view(out_).substr(body_start);
+        std::vector<std::pair<std::string, std::string>> repl;
+        for (const auto& [name, ty] : locals_) {
+            if (!may_be_volatile(ty) || address_taken(text, name)) continue;
+            repl.emplace_back(decl(ty, name), decl(ty, "volatile " + name));
+        }
+        for (const auto& [from, to] : repl) {
+            size_t p = body_start;
+            while ((p = out_.find(from, p)) != std::string::npos) {
+                size_t ls = out_.rfind('\n', p);
+                bool line_start = ls != std::string::npos && out_.find_first_not_of(' ', ls + 1) == p;
+                size_t end = p + from.size();
+                bool whole = end < out_.size() && (out_[end] == ' ' || out_[end] == ';');
+                if (line_start && whole) {
+                    out_.replace(p, from.size(), to);
+                    p += to.size();
+                } else {
+                    ++p;
+                }
+            }
+        }
+    }
+
     void function(const TFunction& f, const std::string& head) {
         counter_ = 0;
+        has_try_ = false;
+        locals_.clear();
+        size_t fstart = out_.size();
         ret_ = f.ret;
         has_epilogue_ = !f.epilogue.empty();
+        epilogue_ = &f.epilogue;
         epilogue_used_ = false;
         line(head + " {");
         ++indent_;
@@ -739,6 +1036,20 @@ private:
                 out_.insert(body_start,
                             std::string(static_cast<size_t>(indent_) * 4, ' ') + "(void)" + implicit + ";\n");
             }
+        }
+        if (has_try_) {
+            make_volatile(body_start);
+            // the parameters as well (a `volatile` there does not change the function's type)
+            std::string_view text = std::string_view(out_).substr(body_start);
+            std::string params;
+            for (size_t i = 0; i < f.params.size(); ++i) {
+                const auto& [n, t] = f.params[i];
+                bool v = may_be_volatile(t) && !t.is_class() && !address_taken(text, n);
+                params += (i ? ", " : "") + decl(t, (v ? "volatile " : "") + n);
+            }
+            if (params.empty()) params = "void";
+            std::string sig = decl(f.ret, f.c_name + "(" + params + ")");
+            out_.replace(fstart, head.size(), f.is_main ? sig : "static CPP_UNUSED " + sig);
         }
         --indent_;
         line("}");
@@ -779,14 +1090,16 @@ private:
     }
 
     void register_temp(const std::string& name, ClassId c) {
-        if (p_.classes[c].dtor) temps_.emplace_back(name, c);
+        if (!p_.classes[c].dtor) return;
+        temps_.emplace_back(name, c);
+        track(name, Type::class_(c));
     }
 
     /// End of a full expression: destroy temporary objects.
     void end_full_expr() {
         auto temps = std::move(temps_);
         temps_.clear();
-        for (auto it = temps.rbegin(); it != temps.rend(); ++it) destroy(it->first, it->second);
+        for (auto it = temps.rbegin(); it != temps.rend(); ++it) destroy_temp(it->first, it->second);
     }
 
     /// Destroy the objects of the blocks from `depth` on (without leaving them).
@@ -794,7 +1107,7 @@ private:
         std::vector<std::pair<std::string, Type>> objs;
         for (size_t i = scopes_.size(); i-- > depth;)
             for (auto it = scopes_[i].rbegin(); it != scopes_[i].rend(); ++it) objs.push_back(*it);
-        for (const auto& [o, t] : objs) destroy_typed(o, t);
+        for (const auto& [o, t] : objs) destroy_local(o, t);
     }
 
     void scoped(const std::vector<TStmt>& list) {
@@ -803,7 +1116,7 @@ private:
         auto objs = std::move(scopes_.back());
         scopes_.pop_back();
         if (!ends_with_jump(list))
-            for (auto it = objs.rbegin(); it != objs.rend(); ++it) destroy_typed(it->first, it->second);
+            for (auto it = objs.rbegin(); it != objs.rend(); ++it) destroy_local(it->first, it->second);
     }
 
     /// Runs `f` and captures the generated code separately.
@@ -850,13 +1163,84 @@ private:
     void tstmt_decl(const TStmt& s) {
         decl_stmt(s.name, s.ty, *s.init);
         end_full_expr();
-        if (s.destroy) scopes_.back().emplace_back(s.name, s.ty);
+        locals_.emplace_back(s.name, s.ty);
+        if (s.destroy) {
+            scopes_.back().emplace_back(s.name, s.ty);
+            track(s.name, s.ty);
+        }
+    }
+
+    void tstmt_throw(const TStmt& s) {
+        if (!s.e) {
+            line("cpp_rethrow();");
+            return;
+        }
+        std::string p = expr(s.e);
+        std::string what = s.step ? expr(s.step) : "NULL";
+        std::string dtor = s.ty.is_class() && p_.classes[s.ty.cls].dtor ? dtor_fn(s.ty.cls) : "NULL";
+        line("cpp_throw(" + p + ", &" + s.name + ", " + dtor + ", " + strip_parens(what) + ");");
+        end_full_expr();
+    }
+
+    /// `try`: setjmp marks the place where a `throw` continues (with a value other than 0).
+    void tstmt_try(const TStmt& s) {
+        has_try_ = true;
+        std::string t = "_try" + std::to_string(++try_counter_);
+        std::string x = "_exc" + std::to_string(try_counter_);
+        line("{");
+        ++indent_;
+        line("struct cpp_try " + t + ";");
+        line("cpp_try_enter(&" + t + ");");
+        line("if (setjmp(" + t + ".buf) == 0) {");
+        ++indent_;
+        scopes_.emplace_back();
+        scopes_.back().emplace_back("@try " + t, Type::void_());
+        scoped(s.body);
+        scopes_.pop_back();
+        if (!ends_with_jump(s.body)) line("cpp_try_top = " + t + ".prev;");
+        --indent_;
+        line("} else {");
+        ++indent_;
+        line("struct cpp_exc *" + x + " = cpp_in_flight;");
+        bool all = false;
+        for (size_t i = 0; i < s.catches.size(); ++i) {
+            const TCatch& c = s.catches[i];
+            all = c.type.empty();
+            std::string test = all ? "" : "cpp_exc_is(" + x + ", &" + c.type + ")";
+            if (i == 0)
+                line(all ? "{" : "if (" + test + ") {");
+            else
+                line(all ? "} else {" : "} else if (" + test + ") {");
+            ++indent_;
+            line("cpp_catch_begin(" + x + ");");
+            scopes_.emplace_back();
+            scopes_.back().emplace_back("@catch " + x, Type::void_());
+            scoped(c.body);
+            scopes_.pop_back();
+            if (!ends_with_jump(c.body)) line("cpp_catch_end(" + x + ");");
+            --indent_;
+            if (all) break;
+        }
+        if (!all) {
+            line("} else {");
+            line("    cpp_raise(" + x + "); /* no handler here: on to the next `try` */");
+        }
+        line("}");
+        --indent_;
+        line("}");
+        --indent_;
+        line("}");
     }
 
     void tstmt_init(const TStmt& s) {
         std::string d = expr(s.e);
         apply_init(d, s.ty, *s.init);
         end_full_expr();
+        // with exceptions: if the constructor throws later, this base or member is destroyed
+        if (p_.exceptions && !scopes_.empty()) {
+            track(d, s.ty);
+            scopes_.back().emplace_back("@part " + d, s.ty);
+        }
     }
 
     void tstmt_set_vptr(const TStmt& s) {
@@ -962,6 +1346,7 @@ private:
                 line(decl(ret_, t) + " = " + val + ";");
                 end_full_expr();
                 destroy_scopes_from(0);
+                if (has_epilogue_) stmts(*epilogue_);  // `main`: destroy the global objects
                 line("return " + t + ";");
             } else {
                 line("return " + val + ";");
@@ -1033,7 +1418,7 @@ private:
         }
         auto objs = std::move(scopes_.back());
         scopes_.pop_back();
-        for (auto it = objs.rbegin(); it != objs.rend(); ++it) destroy_typed(it->first, it->second);
+        for (auto it = objs.rbegin(); it != objs.rend(); ++it) destroy_local(it->first, it->second);
         --indent_;
         line("}");
     }
@@ -1172,7 +1557,7 @@ private:
                 class_into(branch, dest);
                 std::vector<std::pair<std::string, ClassId>> t(temps_.begin() + static_cast<long>(mark), temps_.end());
                 temps_.resize(mark);
-                for (auto it = t.rbegin(); it != t.rend(); ++it) destroy(it->first, it->second);
+                for (auto it = t.rbegin(); it != t.rend(); ++it) destroy_temp(it->first, it->second);
                 --indent_;
             }
             line("}");
@@ -1338,12 +1723,25 @@ private:
             }
             return t;
         }
-        line(decl(e->ty, t) + " = cpp_new(sizeof(" + cty(ty) + "));");
+        if (e->c)
+            line(decl(e->ty, t) + " = (" + cty(e->ty) + ")" + expr(e->c) + ";");  // placement new
+        else
+            line(decl(e->ty, t) + " = cpp_new(sizeof(" + cty(ty) + "));");
+        // with exceptions: if the constructor throws, the memory is freed again
+        bool guard = p_.exceptions && !e->c && ty.is_class();
+        if (guard) line("cpp_cl_push(" + t + ", free);");
         apply_init("(*" + t + ")", ty, *e->init);
+        if (guard) line("cpp_cl_drop(" + t + ");");
         return t;
     }
 
     std::string texpr_delete(const TExprP& e) { return delete_expr(e); }
+
+    /// `x.~T()`: the object stays where it is, only its destructor runs
+    std::string texpr_destroy(const TExprP& e) {
+        destroy(expr(e->a), e->cls);
+        return "((void)0)";
+    }
 
     /// `std::initializer_list<X>`: the elements in a hidden array (objects are destroyed at
     /// the end of the full expression, like other temporaries), then the list object itself.
@@ -1412,7 +1810,7 @@ private:
         out_ += pre;
         ++indent_;
         line(t + " = " + b + ";");
-        for (auto it = new_temps.rbegin(); it != new_temps.rend(); ++it) destroy(it->first, it->second);
+        for (auto it = new_temps.rbegin(); it != new_temps.rend(); ++it) destroy_temp(it->first, it->second);
         --indent_;
         line("}");
         return t;
@@ -1463,7 +1861,7 @@ private:
             ++indent_;
             if (!t.empty()) line(t + " = " + v + ";");
             else if (!v.empty()) line(v + ";");
-            for (auto it = temps.rbegin(); it != temps.rend(); ++it) destroy(it->first, it->second);
+            for (auto it = temps.rbegin(); it != temps.rend(); ++it) destroy_temp(it->first, it->second);
             --indent_;
         };
         branch(pa, av, ta);

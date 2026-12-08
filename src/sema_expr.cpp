@@ -227,6 +227,15 @@ TExprP Sema::truth(const TExprP& v, Span span) {
     return make_call(f, v, {}, false, span);
 }
 
+/// `std::move(e)`: a copy of the node that is marked as movable. A temporary already is.
+TExprP Sema::as_xvalue(const TExprP& e) {
+    if (!e->lvalue) return e;
+    TExprP x = mk(e->kind, e->ty);
+    *x = *e;
+    x->xvalue = true;
+    return x;
+}
+
 /// Converting constructor of `cls` for the value `e` (a "user-defined conversion" in C++):
 /// a constructor that is not `explicit` and can be called with `e` as its only argument
 /// through a standard conversion. Only one conversion is applied, so arguments of class
@@ -273,9 +282,17 @@ bool Sema::template_converts(const TExprP& e, ClassId cls) const {
             continue;
         const ast::AType* t = &c->params[0].ty;
         if (t->kind == ast::AType::Ref) t = t->inner.get();
-        if (t->kind != ast::AType::TParam) continue;
-        if (std::ranges::any_of(tps,
-                                [&](const ast::TemplateParam& p) { return p.name == t->name && !p.is_pack; }))
+        if (t->kind == ast::AType::TParam) {
+            if (std::ranges::any_of(
+                    tps, [&](const ast::TemplateParam& p) { return p.name == t->name && !p.is_pack; }))
+                return true;
+            continue;
+        }
+        // `template <class U> unique_ptr(unique_ptr<U>&& other)`: can `U` be deduced from `e`?
+        std::map<std::string, TemplateValue> b;
+        if (deduce(*t, e->ty, {}, b, true) && std::ranges::all_of(tps, [&](const ast::TemplateParam& p) {
+                return p.is_pack || b.count(p.name);
+            }))
             return true;
     }
     return false;
@@ -302,16 +319,29 @@ std::optional<int> Sema::rank(const TExprP& e, const Type& to) const {
                 return std::nullopt;
             }
             bool const_ok = c || !e->konst;
+            // a temporary or `std::move(x)`: binds to `T&&` (best) or `const T&`, not to `T&`
+            bool movable = !e->lvalue || e->xvalue;
+            if (to.rvalue) {
+                if (!movable || !const_ok) return std::nullopt;
+                if (t.is_class() && et.is_class()) {
+                    if (t.cls == et.cls) return 0;
+                    if (is_derived(et.cls, t.cls)) return 2;
+                    return template_converts(e, t.cls) ? std::optional<int>(3) : std::nullopt;
+                }
+                if (t.is_class()) return converting_ctor(e, t.cls) ? std::optional<int>(3) : std::nullopt;
+                if (t.is_scalar() && (et.is_scalar() || et.is(TypeKind::Array))) return rank(e, t);
+                return std::nullopt;
+            }
             if (t.is_class() && et.is_class()) {
                 if (t.cls != et.cls && !is_derived(et.cls, t.cls)) {
                     return c && template_converts(e, t.cls) ? std::optional<int>(3) : std::nullopt;
                 }
-                if (!(const_ok && (e->lvalue || c))) return std::nullopt;
+                if (!(const_ok && ((e->lvalue && !e->xvalue) || c))) return std::nullopt;
                 if (t.cls == et.cls) return 0;
                 return 2;
             }
             if (t.is_class() && c && converting_ctor(e, t.cls)) return 3;  // user-defined conversion
-            if (t == et && e->lvalue && const_ok) return 0;
+            if (t == et && e->lvalue && !e->xvalue && const_ok) return 0;
             if (c && t.is_scalar() && (et.is_scalar() || et.is(TypeKind::Array))) return rank(e, t);  // temporary value
             return std::nullopt;
         }
@@ -340,6 +370,7 @@ std::optional<int> Sema::rank(const TExprP& e, const Type& to) const {
             if (et.is(TypeKind::Array) && et.elem() == to.elem()) return 0;
             return std::nullopt;
         case TypeKind::Ostream: return et.is(TypeKind::Ostream) ? std::optional<int>(0) : std::nullopt;
+        case TypeKind::NullPtr: return et.is(TypeKind::NullPtr) ? std::optional<int>(0) : std::nullopt;
         default: return std::nullopt;
     }
 }
@@ -412,14 +443,37 @@ TArg Sema::convert_arg(const TExprP& e, const Type& to, Span span) {
             return a;
         }
         bool const_ok = c || !e->konst;
+        if (to.rvalue) {  // `T&&`
+            if (e->lvalue && !e->xvalue) {
+                fail("an rvalue reference `" + type_name(to) +
+                         "` cannot be bound to an lvalue (use `std::move`)",
+                     span);
+            }
+            if (!const_ok) fail("`const` object cannot be bound to a non-const reference", span);
+            if (t.is_class()) {
+                a.kind = ArgK::Ref;
+                a.e = class_value(e, t.cls, span);
+                return a;
+            }
+            if (t == e->ty && e->lvalue) {
+                a.kind = ArgK::Ref;
+                a.e = e;
+                return a;
+            }
+            a.kind = ArgK::RefTemp;
+            a.e = convert(e, t, span);
+            a.ty = t;
+            return a;
+        }
         if (t.is_class() && e->ty.is_class()) {
             if (!const_ok) fail("`const` object cannot be bound to a non-const reference", span);
-            if (!e->lvalue && !c) fail("temporary object cannot be bound to a non-const reference", span);
+            if ((!e->lvalue || e->xvalue) && !c)
+                fail("temporary object cannot be bound to a non-const reference", span);
             a.kind = ArgK::Ref;
             a.e = class_value(e, t.cls, span);
             return a;
         }
-        if (t == e->ty && e->lvalue && const_ok) {
+        if (t == e->ty && e->lvalue && !e->xvalue && const_ok) {
             a.kind = ArgK::Ref;
             a.e = e;
             return a;
@@ -433,10 +487,16 @@ TArg Sema::convert_arg(const TExprP& e, const Type& to, Span span) {
         fail("`" + type_name(e->ty) + "` cannot be bound to `" + type_name(to) + "`", span);
     }
     if (to.is_class()) {
-        if (e->lvalue) require_copyable(to.cls, span);
         a.kind = ArgK::ClassVal;
-        a.e = class_value(e, to.cls, span);
         a.cls = to.cls;
+        VarInitP init = copy_or_move(e, to.cls, span);
+        if (init->kind == VIK::Expr) {
+            a.e = init->e;
+        } else {  // moved: a temporary from the move constructor
+            a.e = mk(TKind::Construct, to);
+            a.e->cls = to.cls;
+            a.e->init = init;
+        }
         return a;
     }
     a.e = convert(e, to, span);
@@ -455,7 +515,7 @@ std::optional<std::vector<int>> Sema::score(FnId f, const TExprP* obj, const std
         // (`T& operator[](size_t)` beats `const T& operator[](size_t) const`).
         int r = (*obj)->ty == Type::class_(*func.cls) ? 0 : 2;
         if (!(*obj)->konst && func.is_const) ++r;
-        ranks.push_back(r);
+        ranks.push_back(2 * r);
     }
     size_t n = func.params.size();
     if (args.size() > n && !func.variadic) return std::nullopt;
@@ -463,9 +523,14 @@ std::optional<std::vector<int>> Sema::score(FnId f, const TExprP* obj, const std
         if (!func.params[i].def) return std::nullopt;
     for (size_t i = 0; i < args.size(); ++i) {
         if (i < n) {
-            auto r = rank(args[i], func.params[i].ty);
+            const Type& pt = func.params[i].ty;
+            auto r = rank(args[i], pt);
             if (!r) return std::nullopt;
-            ranks.push_back(*r);
+            // Tie-breaker of C++: with otherwise equal conversions, a temporary or `std::move(x)`
+            // prefers `T&&` to `const T&` (rank × 2, + 1 for the worse binding).
+            bool movable = !args[i]->lvalue || args[i]->xvalue;
+            bool lref = pt.is(TypeKind::Ref) && !pt.rvalue && !pt.elem().is(TypeKind::Ostream);
+            ranks.push_back(2 * *r + (movable && lref ? 1 : 0));
         } else if (args[i]->ty.is_scalar() || args[i]->ty.is(TypeKind::Array)) {
             ranks.push_back(0);
         } else {
@@ -660,6 +725,7 @@ TExprP Sema::assign_class(const TExprP& dst, const TExprP& src, Span span) {
     if (funcs_[*f].is_deleted) {
         fail("`" + classes_[c].name + "` cannot be assigned (its `operator=` is deleted)", span);
     }
+    funcs_[*f].used = true;
     if (funcs_[*f].implicit == Implicit::Assign) {
         auto e = mk_lv(TKind::ClassAssign, Type::class_(c), false);
         e->a = dst;
@@ -679,9 +745,23 @@ void Sema::require_concrete(ClassId c, Span span) const {
 }
 
 /// Copying an object of class `c` (by-value argument, `auto x = obj;`, `return obj;`).
-void Sema::require_copyable(ClassId c, Span span) const {
+void Sema::require_copyable(ClassId c, Span span) {
     if (copy_deleted(c, false))
         fail("`" + classes_[c].name + "` cannot be copied (its copy constructor is deleted)", span);
+    if (classes_[c].copy_ctor) funcs_[*classes_[c].copy_ctor].used = true;  // translated only when needed
+}
+
+/// A new object of class `c` from `v`: a temporary is constructed in place, `std::move(x)`
+/// uses the move constructor (if there is one), everything else is copied.
+VarInitP Sema::copy_or_move(const TExprP& v, ClassId c, Span span) {
+    TExprP src = class_value(v, c, span);
+    if (!v->lvalue) return vi_expr(src);
+    if (v->xvalue) {
+        if (auto m = classes_[c].move_ctor; m && !funcs_[*m].is_deleted)
+            return ctor_call(*m, {as_xvalue(src)}, span);
+    }
+    require_copyable(c, span);
+    return vi_expr(src);
 }
 
 VarInitP Sema::ctor_call(FnId f, const std::vector<TExprP>& args, Span span) {
@@ -698,7 +778,16 @@ VarInitP Sema::ctor_call(FnId f, const std::vector<TExprP>& args, Span span) {
 
 VarInitP Sema::default_init(ClassId c, Span span) {
     if (classes_[c].default_ctor && funcs_[*classes_[c].default_ctor].is_deleted) {
-        fail("`" + classes_[c].name + "` has no default constructor (a reference field must be initialized)",
+        const auto& fs = classes_[c].fields;
+        bool ref = std::ranges::any_of(fs, [](const FieldInfo& f) { return f.is_ref; });
+        bool uni = std::ranges::any_of(fs, [&](const FieldInfo& f) {
+            return f.union_group && f.ty.is_class() && !classes_[f.ty.cls].trivial_default;
+        });
+        fail("`" + classes_[c].name + "` has no default constructor (" +
+                 (ref   ? "a reference field must be initialized"
+                  : uni ? "a union member has a constructor"
+                        : "a member or base class has no default constructor") +
+                 ")",
              span);
     }
     if (classes_[c].trivial_default) return vi(VIK::None);
@@ -707,10 +796,8 @@ VarInitP Sema::default_init(ClassId c, Span span) {
 }
 
 VarInitP Sema::ctor_init(ClassId c, std::vector<TExprP> args, bool brace, Span span) {
-    if (args.size() == 1 && args[0]->ty.is_class() && is_derived(args[0]->ty.cls, c)) {
-        if (args[0]->lvalue) require_copyable(c, span);
-        return vi_expr(class_value(args[0], c, span));
-    }
+    if (args.size() == 1 && args[0]->ty.is_class() && is_derived(args[0]->ty.cls, c))
+        return copy_or_move(args[0], c, span);
     if (brace && !args.empty()) {
         // `K k = {a, b, c};` with a constructor `K(initializer_list<X>)`: as in C++, that
         // constructor gets the whole list, as `initializer_list<X>` over a hidden array.
@@ -761,9 +848,12 @@ VarInitP Sema::aggregate_init(ClassId c, const std::vector<TExprP>& args, Span s
         VarInitP init;
         if (i < args.size()) {
             if (f.ty.is(TypeKind::Array)) fail("nested initializers are not supported", span);
-            init = f.is_ref          ? ref_field_init(f, args[i], span)
-                   : f.ty.is_class() ? vi_expr(class_value(args[i], f.ty.cls, span))
-                                     : vi_expr(convert(args[i], f.ty, span));
+            init = f.is_ref ? ref_field_init(f, args[i], span)
+                   : f.ty.is_class()
+                       ? (args[i]->ty.is_class() && base_path(args[i]->ty.cls, f.ty.cls)
+                              ? copy_or_move(args[i], f.ty.cls, span)
+                              : ctor_init(f.ty.cls, {args[i]}, false, span))  // converting constructor
+                       : vi_expr(convert(args[i], f.ty, span));
         } else if (f.is_ref) {
             fail("reference field `" + f.name + "` is not initialized", span);
         } else if (f.init) {
@@ -993,6 +1083,8 @@ TExprP Sema::expr_cast(const ast::Expr& e) {
     Span span = e.span;
     Type ty = resolve_type(e.type(), span);
     TExprP v = expr(*e.a);
+    // `(bool)stream`: an explicit conversion may use an `explicit operator bool`
+    if (ty == Type::of(Prim::Bool) && v->ty.unref().is_class()) return truth(v, span);
     const Type& vt = v->ty;
     bool ok = ty.is_void() || (ty.is_arith() && vt.is_arith()) ||
               (ty.is(TypeKind::Ptr) && (vt.is_pointer() || vt.is(TypeKind::Array))) ||
@@ -1040,6 +1132,12 @@ TExprP Sema::expr_new(const ast::Expr& e) {
     }
     auto n = mk(TKind::New, Type::ptr(ty, false));
     n->init = init;
+    if (e.c) {  // placement `new (p) T(...)`: constructs at `p`
+        TExprP place = expr(*e.c);
+        if (!place->ty.is(TypeKind::Ptr))
+            fail("placement `new` needs an address, not `" + type_name(place->ty) + "`", span);
+        n->c = place;
+    }
     return n;
 }
 
@@ -1121,12 +1219,13 @@ TExprP Sema::name_expr(const std::string& name, Span span) {
     if (in_closure_with_this()) return in_enclosing_method([&] { return name_expr(name, span); });
     auto g = globals_.find(name);
     if (g != globals_.end()) {
+        g->second.used = true;
         auto v = mk_lv(TKind::Var, g->second.ty, g->second.konst);
         v->s = g->second.c_name;
         return v;
     }
     if (name == "cout") return mk_text(TKind::Var, "stdout", Type::ostream());
-    if (name == "cerr") return mk_text(TKind::Var, "stderr", Type::ostream());
+    if (name == "cerr" || name == "clog") return mk_text(TKind::Var, "stderr", Type::ostream());
     if (name == "endl") fail("`endl` can only be output with `<<`", span);
     if (free_fns_.count(name)) {
         fail("function `" + name + "` must be called (function pointers are not supported)", span);
@@ -1137,6 +1236,9 @@ TExprP Sema::name_expr(const std::string& name, Span span) {
 TExprP Sema::object_of(const ast::Expr& o, bool arrow, Span span) {
     TExprP v = expr(o);
     if (arrow) {
+        // `p->m` with an object `p`: `p.operator->()->m`, repeated while the result is an object
+        for (int depth = 0; v->ty.unref().is_class() && depth < 16; ++depth)
+            v = overloaded("->", v, nullptr, span);
         if (v->ty.is(TypeKind::Ptr) && v->ty.elem().is_class()) return deref(v, v->ty.elem(), v->ty.konst);
         fail("`->` needs a pointer to an object, not `" + type_name(v->ty) + "`", span);
     }
@@ -1242,6 +1344,13 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
                     }
                 }
             }
+            // `std::move(x)` and `std::forward<T>(x)`: the same object, but it may be moved from
+            if ((n == "move" || (n == "forward" && callee.has_targs)) && args.size() == 1 &&
+                !free_fns_.count(n) && !fn_templates_.count(n)) {
+                if (n == "forward" && resolve_type(callee.targs.at(0).type, span).is(TypeKind::Ref))
+                    return args[0];
+                return as_xvalue(args[0]);
+            }
             if (callee.has_targs) {
                 std::vector<FnId> cands = template_candidates(n, true, callee.targs, args, span);
                 FnId f = resolve(cands, nullptr, args, n, span);
@@ -1265,6 +1374,28 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
             return make_call(f, obj, args, true, span);
         }
         case EK::Member: {
+            if (callee.s1 == "~") {
+                // explicit destructor call `x.~T()` / `p->~T()`; for a number (`T = int`) it does nothing
+                if (!args_ast.empty()) fail("a destructor has no parameters", span);
+                TExprP v = expr(*callee.a);
+                if (callee.flag) {
+                    if (!v->ty.is(TypeKind::Ptr))
+                        fail("`->` needs a pointer, not `" + type_name(v->ty) + "`", span);
+                    v = deref(v, v->ty.elem(), v->ty.konst);
+                }
+                Type t = resolve_type(callee.type(), span);
+                if (!(t == v->ty))
+                    fail("`~" + type_name(t) + "` does not match `" + type_name(v->ty) + "`", span);
+                if (!t.is_class() || classes_[t.cls].trivial_dtor) {
+                    auto c = mk(TKind::Cast, Type::void_());
+                    c->a = mk_text(TKind::Lit, "0", Type::of(Prim::Int));
+                    return c;
+                }
+                auto d = mk(TKind::Destroy, Type::void_());
+                d->a = v;
+                d->cls = t.cls;
+                return d;
+            }
             TExprP obj = object_of(*callee.a, callee.flag, span);
             ClassId oc = obj->ty.cls;
             std::vector<TExprP> margs = exprs(args_ast);
@@ -1298,6 +1429,8 @@ TExprP Sema::unary(UnOp op, const ast::Expr& x, Span span) {
         const char* sym = nullptr;
         if (op == UnOp::Neg) sym = "-";
         else if (op == UnOp::Plus) sym = "+";
+        else if (op == UnOp::Deref)
+            sym = "*";
         else if (op == UnOp::Not) {
             sym = "!";
             if (!find_methods(v->ty.cls, "operator!") && find_methods(v->ty.cls, "operator bool")) {

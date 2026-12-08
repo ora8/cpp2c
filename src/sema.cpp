@@ -9,7 +9,11 @@
 
 namespace cpp2c {
 
-TProgram analyze(const ast::Program& program) { return sema::Sema().run(program); }
+TProgram analyze(const ast::Program& program, std::vector<bool> library) {
+    sema::Sema s;
+    s.library_files = std::move(library);
+    return s.run(program);
+}
 
 namespace sema {
 
@@ -152,6 +156,7 @@ void Sema::add_builtins() {
     Type sizep = Type::ptr(Type::of(Prim::ULong), false);
     std::vector<B> streams = {
         {"cpp_ss_new", {cstr}, vp, false},
+        {"cpp_ss_new_stdin", {}, vp, false},
         {"cpp_ss_free", {vp}, Type::void_(), false},
         {"cpp_ss_stream", {vp}, Type::ostream(), false},
         {"cpp_ss_str", {vp}, cstr, false},
@@ -232,9 +237,10 @@ Type Sema::resolve_type(const ast::AType& t, Span span) {
         }
         case ast::AType::Ref: {
             Type it = resolve_type(*t.inner, span);
-            if (it.is(TypeKind::Ref) || it.is_void() || it.is(TypeKind::Func))
-                fail("invalid reference type", span);
-            return Type::ref(it, t.konst);
+            // reference collapsing (`T&&` with `T = int&` in a template): `int&`
+            if (it.is(TypeKind::Ref)) return t.rvalue ? it : Type::ref(it.elem(), it.konst);
+            if (it.is_void() || it.is(TypeKind::Func)) fail("invalid reference type", span);
+            return t.rvalue ? Type::rref(it, t.konst) : Type::ref(it, t.konst);
         }
         case ast::AType::Func: {
             Type ret = resolve_type(*t.inner, span);
@@ -277,7 +283,7 @@ std::string Sema::type_name(const Type& t) const {
         case TypeKind::Prim: return prim_name(t.prim);
         case TypeKind::Class: return classes_[t.cls].name;
         case TypeKind::Ptr: return (t.konst ? "const " : "") + type_name(*t.inner) + "*";
-        case TypeKind::Ref: return (t.konst ? "const " : "") + type_name(*t.inner) + "&";
+        case TypeKind::Ref: return (t.konst ? "const " : "") + type_name(*t.inner) + (t.rvalue ? "&&" : "&");
         case TypeKind::Array: return type_name(*t.inner) + "[" + std::to_string(t.len) + "]";
         case TypeKind::Ostream: return "std::ostream";
         case TypeKind::NullPtr: return "std::nullptr_t";
@@ -375,11 +381,22 @@ void Sema::declare_item(const ast::Item& item) {
         case ast::IK::Globals:
             for (const auto& d : item.globals) {
                 Type ty = object_type(resolve_type(d.ty, d.span), d.span);
-                if (!(ty.is_scalar() || (ty.is(TypeKind::Array) && ty.elem().is_scalar()))) {
-                    fail("global variables are only allowed for numbers, pointers and arrays of them", d.span);
+                if (ty.is_class()) {
+                    // global object: constructed at the start of `main`, destroyed at its end
+                    require_complete(ty, d.span);
+                    require_concrete(ty.cls, d.span);
+                } else if (!(ty.is_scalar() || (ty.is(TypeKind::Array) && ty.elem().is_scalar()))) {
+                    fail(
+                        "global variables are only allowed for numbers, pointers, objects and arrays of "
+                        "numbers",
+                        d.span);
                 }
                 if (globals_.count(d.name)) fail("`" + d.name + "` is defined more than once", d.span);
-                globals_[d.name] = GlobalVar{c_safe(d.name), ty, d.konst, &d.init, d.span};
+                globals_[d.name] =
+                    GlobalVar{c_safe(d.name), ty, d.konst, &d.init, d.span, global_order_.size()};
+                // as in C++, every object is constructed, even an unused one, but not those of the library
+                auto file = static_cast<size_t>(d.span.file);
+                globals_[d.name].used = !(file < library_files.size() && library_files[file]);
                 global_order_.push_back(d.name);
             }
             return;
@@ -395,10 +412,10 @@ FnId Sema::declare_free(const ast::FuncDecl& f) {
     if (f.is_static) fail("`static` on free functions is not supported", f.span);
     if (f.name.is_operator) {
         const std::string& op = f.name.name;
-        bool ok = op == "!" ? params.size() == 1
-                  : (op == "-" || op == "+") ? (params.size() == 1 || params.size() == 2)
-                  : (op == "=" || op == "[]") ? false
-                                              : params.size() == 2;
+        bool ok = op == "!"                               ? params.size() == 1
+                  : (op == "-" || op == "+" || op == "*") ? (params.size() == 1 || params.size() == 2)
+                  : (op == "=" || op == "[]")             ? false
+                                                          : params.size() == 2;
         if (!ok) fail("`operator" + op + "` has the wrong number of parameters as a free function", f.span);
         bool has_class = std::ranges::any_of(params, [](const Param& p) {
             return p.ty.unref().is_class() || p.ty.unref().is(TypeKind::Ostream);
@@ -425,12 +442,19 @@ FnId Sema::declare_free(const ast::FuncDecl& f) {
         if (f.body) {
             if (e.body) fail("`" + name + "` is defined more than once", f.span);
             e.body = Body{nullptr, f.body.get()};
+            // The definition's parameter names are the ones the body uses.
+            for (size_t i = 0; i < params.size(); ++i) {
+                e.params[i].name = params[i].name;
+                e.params[i].konst = params[i].konst;
+                e.params[i].span = params[i].span;
+            }
+            e.span = f.span;
         }
         bool new_defaults = std::ranges::any_of(params, [](const Param& p) { return p.def; });
         if (new_defaults) {
             bool old_defaults = std::ranges::any_of(e.params, [](const Param& p) { return p.def; });
             if (old_defaults) fail("default arguments may only be given once", f.span);
-            e.params = params;
+            for (size_t i = 0; i < params.size(); ++i) e.params[i].def = params[i].def;
         }
         return existing;
     }
@@ -555,17 +579,15 @@ void Sema::declare_class(const ast::ClassDecl& decl) {
     class_order_.push_back(id);
 }
 
-/// The field just declared belongs to an anonymous union: only types that can simply be
-/// overwritten are allowed, and the field is not initialized unless a constructor does it.
+/// The field just declared belongs to an anonymous union. It is never constructed, copied or
+/// destroyed automatically: a constructor may initialize it, otherwise the class manages it with
+/// placement `new (&m) T(...)` and `m.~T()` (as `std::optional` does).
 void Sema::union_field(ClassId id, int group, Span span) {
     FieldInfo& f = classes_[id].fields.back();
     Type t = f.ty;
     while (t.is(TypeKind::Array)) t = t.elem();
-    bool trivial =
-        t.is_scalar() || (t.is_class() && classes_[t.cls].trivial_copy && classes_[t.cls].trivial_dtor &&
-                          classes_[t.cls].trivial_default && !classes_[t.cls].polymorphic);
-    if (!trivial || f.is_ref || f.ty.is(TypeKind::Ostream)) {
-        fail("`" + f.name + "`: members of a union must be numbers, pointers, arrays or simple structs",
+    if (f.is_ref || f.ty.is(TypeKind::Ostream) || (f.ty.is(TypeKind::Array) && t.is_class())) {
+        fail("`" + f.name + "`: members of a union must be numbers, pointers, arrays of them or objects",
              span);
     }
     if (f.init) fail("members of a union cannot have a default initializer", span);
@@ -639,10 +661,10 @@ FnId Sema::declare_method(ClassId id, const ast::FuncDecl& f, Access access) {
     }
     if (f.name.is_operator) {
         const std::string& op = f.name.name;
-        bool ok = op == "()"                     ? true
-                  : (op == "!" || op == " bool") ? params.empty()
-                  : (op == "-" || op == "+")     ? params.size() <= 1
-                                                 : params.size() == 1;
+        bool ok = op == "()"                                   ? true
+                  : (op == "!" || op == " bool" || op == "->") ? params.empty()
+                  : (op == "-" || op == "+" || op == "*")      ? params.size() <= 1
+                                                               : params.size() == 1;
         if (!ok || f.is_static) fail("`operator" + op + "` has the wrong number of parameters as a method", f.span);
     }
     std::vector<Type> types;
@@ -682,7 +704,10 @@ void Sema::declare_ctor(ClassId id, const ast::CtorDecl& c, Access access) {
     for (FnId f : classes_[id].ctors) {
         if (funcs_[f].param_types() == types) fail("constructor with these parameters is declared more than once", c.span);
     }
-    bool is_copy = types.size() == 1 && types[0].is(TypeKind::Ref) && types[0].elem() == Type::class_(id);
+    bool is_copy = types.size() == 1 && types[0].is(TypeKind::Ref) && !types[0].rvalue &&
+                   types[0].elem() == Type::class_(id);
+    bool is_move = types.size() == 1 && types[0].is(TypeKind::Ref) && types[0].rvalue &&
+                   types[0].elem() == Type::class_(id);
     if (types.size() == 1 && types[0] == Type::class_(id)) {
         fail("copy constructor must take a reference: `T(const T&)`", c.span);
     }
@@ -700,7 +725,10 @@ void Sema::declare_ctor(ClassId id, const ast::CtorDecl& c, Access access) {
     if (c.is_default) {
         if (types.empty()) f.implicit = Implicit::DefaultCtor;
         else if (is_copy) f.implicit = Implicit::CopyCtor;
-        else fail("`= default` only for default and copy constructors", c.span);
+        else if (is_move)
+            f.implicit = Implicit::MoveCtor;
+        else
+            fail("`= default` only for default, copy and move constructors", c.span);
     } else if (c.body) {
         f.body = Body{&c.inits, c.body.get()};
     }
@@ -709,6 +737,7 @@ void Sema::declare_ctor(ClassId id, const ast::CtorDecl& c, Access access) {
     cls.ctors.push_back(fid);
     cls.has_user_ctor = true;
     if (is_copy) cls.copy_ctor = fid;
+    if (is_move) cls.move_ctor = fid;
     if (is_default) cls.default_ctor = fid;
 }
 
@@ -718,7 +747,8 @@ bool Sema::copy_deleted(ClassId c, bool assign) const {
     if (!assign) return k.copy_ctor && funcs_[*k.copy_ctor].is_deleted;
     for (FnId m : k.methods) {
         const Func& f = funcs_[m];
-        if (f.name == "operator=" && f.params.size() == 1 && f.params[0].ty.unref() == Type::class_(c))
+        if (f.name == "operator=" && f.params.size() == 1 && !f.params[0].ty.rvalue &&
+            f.params[0].ty.unref() == Type::class_(c))
             return f.is_deleted;
     }
     return false;
@@ -735,6 +765,10 @@ void Sema::add_implicit_members(ClassId id) {
             while (t.is(TypeKind::Array)) t = t.elem();
             if (t.is_class() && copy_deleted(t.cls, assign)) return true;
             if (assign && f.is_ref) return true;  // a reference cannot be re-seated
+            // a union member that cannot simply be copied bytewise: the class must copy it itself
+            if (f.union_group && t.is_class() &&
+                !(assign ? classes_[t.cls].trivial_assign : classes_[t.cls].trivial_copy))
+                return true;
         }
         return false;
     };
@@ -761,16 +795,48 @@ void Sema::add_implicit_members(ClassId id) {
     if (!classes_[id].has_user_ctor) {
         Func f = base_func(name, FnKind::Ctor);
         f.implicit = Implicit::DefaultCtor;
-        f.is_deleted = std::ranges::any_of(classes_[id].fields, [](const FieldInfo& x) { return x.is_ref; });
+        // also deleted with a union member that has its own constructor: which member would it construct?
+        // and with a base or member without a default constructor (as in C++)
+        auto no_default = [&](ClassId k) {
+            const auto& d = classes_[k].default_ctor;
+            return !d || funcs_[*d].is_deleted;
+        };
+        f.is_deleted =
+            std::ranges::any_of(
+                classes_[id].fields,
+                [&](const FieldInfo& x) {
+                    Type t = x.ty;
+                    while (t.is(TypeKind::Array)) t = t.elem();
+                    return x.is_ref ||
+                           (x.union_group && x.ty.is_class() && !classes_[x.ty.cls].trivial_default) ||
+                           (!x.union_group && !x.init && t.is_class() && no_default(t.cls));
+                }) ||
+            (classes_[id].base && no_default(*classes_[id].base));
         FnId fid = add_func(std::move(f));
         classes_[id].ctors.push_back(fid);
         classes_[id].default_ctor = fid;
     }
+    // What the class declares itself decides which members C++ generates.
+    const bool user_copy = classes_[id].copy_ctor.has_value();
+    const bool user_dtor = classes_[id].dtor.has_value();
+    bool user_copy_assign = false;
+    for (FnId m : classes_[id].methods) {
+        const Func& f = funcs_[m];
+        if (f.name != "operator=" || f.params.size() != 1 || f.params[0].ty.unref() != Type::class_(id))
+            continue;
+        if (f.params[0].ty.rvalue)
+            classes_[id].move_assign = m;
+        else
+            user_copy_assign = true;
+    }
+    // a declared move constructor or move assignment deletes the implicit copy members
+    const bool user_move = classes_[id].move_ctor || classes_[id].move_assign;
     if (!classes_[id].copy_ctor) {
         Func f = base_func(name, FnKind::Ctor);
         f.implicit = Implicit::CopyCtor;
         f.params = {other(self_ref)};
-        f.is_deleted = parts_deleted(false);
+        f.is_deleted = parts_deleted(false) || user_move;
+        f.lazy = true;  // only translated when an object is copied (see require_copyable)
         FnId fid = add_func(std::move(f));
         classes_[id].ctors.push_back(fid);
         classes_[id].copy_ctor = fid;
@@ -780,22 +846,64 @@ void Sema::add_implicit_members(ClassId id) {
         f.implicit = Implicit::Dtor;
         classes_[id].dtor = add_func(std::move(f));
     }
-    bool has_user_assign = false;
-    for (FnId m : classes_[id].methods) {
-        const Func& f = funcs_[m];
-        if (f.name == "operator=" && f.params.size() == 1 && f.params[0].ty.unref() == Type::class_(id)) {
-            has_user_assign = true;
-        }
-    }
-    if (!has_user_assign) {
+    if (!user_copy_assign) {
         Func f = base_func("operator=", FnKind::Method);
         f.implicit = Implicit::Assign;
         f.params = {other(self_ref)};
-        f.is_deleted = parts_deleted(true);
+        f.is_deleted = parts_deleted(true) || user_move;
+        f.lazy = true;  // only translated when an object is assigned (see assign_class)
         f.ret = Type::ref(Type::class_(id), false);
         FnId fid = add_func(std::move(f));
         classes_[id].methods.push_back(fid);
         classes_[id].assign = fid;
+    }
+    // Implicit move members (member-wise moves), as in C++ only without declared copy members,
+    // destructor or move members. They are only generated if a part can really be moved
+    // (otherwise moving is copying) and every part can be moved or copied.
+    const Class& c = classes_[id];
+    if (user_copy || user_copy_assign || user_dtor || user_move) return;
+    if (std::ranges::any_of(c.fields, [](const FieldInfo& f) { return f.union_group > 0 || f.is_ref; }))
+        return;
+    std::vector<ClassId> parts;
+    if (c.base) parts.push_back(*c.base);
+    for (const FieldInfo& f : c.fields) {
+        Type t = f.ty;
+        while (t.is(TypeKind::Array)) t = t.elem();
+        if (t.is_class()) parts.push_back(t.cls);
+    }
+    auto movable = [&](bool assign) {
+        bool any = false;
+        for (ClassId p : parts) {
+            const auto& m = assign ? classes_[p].move_assign : classes_[p].move_ctor;
+            if (m && !funcs_[*m].is_deleted)
+                any = true;
+            else if (copy_deleted(p, assign))
+                return false;
+        }
+        return any;
+    };
+    Type self_rref = Type::rref(Type::class_(id), false);
+    auto moved_from = [&] {
+        Param p = other(self_rref);
+        p.konst = false;
+        return p;
+    };
+    if (movable(false)) {
+        Func f = base_func(name, FnKind::Ctor);
+        f.implicit = Implicit::MoveCtor;
+        f.params = {moved_from()};
+        FnId fid = add_func(std::move(f));
+        classes_[id].ctors.push_back(fid);
+        classes_[id].move_ctor = fid;
+    }
+    if (movable(true)) {
+        Func f = base_func("operator=", FnKind::Method);
+        f.implicit = Implicit::MoveAssign;
+        f.params = {moved_from()};
+        f.ret = Type::ref(Type::class_(id), false);
+        FnId fid = add_func(std::move(f));
+        classes_[id].methods.push_back(fid);
+        classes_[id].move_assign = fid;
     }
 }
 
@@ -886,6 +994,7 @@ void Sema::compute_traits(ClassId id) {
     std::vector<ClassId> parts;
     if (c.base) parts.push_back(*c.base);
     for (const auto& f : c.fields) {
+        if (f.union_group) continue;  // never constructed, copied or destroyed automatically
         if (f.ty.is_class()) parts.push_back(f.ty.cls);
         if (f.ty.is(TypeKind::Array) && f.ty.elem().is_class()) parts.push_back(f.ty.elem().cls);
     }
@@ -994,7 +1103,7 @@ std::string Sema::type_code(const Type& t) const {
             return "?";
         case TypeKind::Class: return classes_[t.cls].c_name;
         case TypeKind::Ptr: return type_code(*t.inner) + "p";
-        case TypeKind::Ref: return (t.konst ? "c" : "") + type_code(*t.inner) + "r";
+        case TypeKind::Ref: return (t.konst ? "c" : "") + type_code(*t.inner) + (t.rvalue ? "rr" : "r");
         case TypeKind::Array: return type_code(*t.inner) + "a";
         case TypeKind::Ostream: return "os";
         case TypeKind::NullPtr: return "n";
@@ -1078,6 +1187,8 @@ TProgram Sema::check_all() {
                     case Implicit::CopyCtor: needed = !c.trivial_copy; break;
                     case Implicit::Assign: needed = !c.trivial_assign; break;
                     case Implicit::Dtor: needed = !c.trivial_dtor; break;
+                    case Implicit::MoveCtor:
+                    case Implicit::MoveAssign: needed = true; break;
                     default: needed = false;
                 }
             }
@@ -1099,6 +1210,7 @@ TProgram Sema::check_all() {
             progress = true;
             for (const auto& name : global_order_) {
                 const GlobalVar g = globals_.at(name);
+                if (g.ty.is_class()) continue;  // objects: below, once they are used
                 guarded([&] {
                     prog.globals.push_back(TGlobal{g.c_name, g.ty, constant_init(g.ty, g.init, g.konst, g.span)});
                 });
@@ -1114,9 +1226,43 @@ TProgram Sema::check_all() {
                 });
             }
         }
+        // global objects that are used: their construction may use further functions
+        for (const auto& name : global_order_) {
+            GlobalVar& g = globals_.at(name);
+            if (!g.ty.is_class() || !g.used || g.prepared) continue;
+            g.prepared = true;
+            progress = true;
+            cx_ = Ctx{};
+            guarded([&] {
+                std::vector<TStmt> init, destroy;
+                global_object(name, init, destroy);
+                global_objects_.emplace_back(g.order, std::move(init), std::move(destroy));
+                prog.globals.push_back(TGlobal{g.c_name, g.ty, nullptr});
+            });
+        }
+    }
+    if (!global_objects_.empty()) {
+        // as in C++: constructed in the order of definition before `main` runs, destroyed in reverse order
+        std::ranges::sort(global_objects_, {}, [](const auto& t) { return std::get<0>(t); });
+        for (auto& f : prog.functions) {
+            if (!f.is_main) continue;
+            std::vector<TStmt> body, epilogue;
+            for (auto& [order, init, destroy] : global_objects_)
+                body.insert(body.end(), init.begin(), init.end());
+            body.insert(body.end(), f.body.begin(), f.body.end());
+            epilogue = f.epilogue;
+            for (auto it = global_objects_.rbegin(); it != global_objects_.rend(); ++it) {
+                const auto& destroy = std::get<2>(*it);
+                epilogue.insert(epilogue.end(), destroy.begin(), destroy.end());
+            }
+            f.body = std::move(body);
+            f.epilogue = std::move(epilogue);
+        }
     }
     for (ClassId id = 0; id < classes_.size(); ++id) prog.classes.push_back(layout(id));
     prog.class_order = class_order_;
+    prog.exceptions = exceptions_;
+    prog.exc_types = exc_types_;
     return prog;
 }
 
@@ -1219,7 +1365,8 @@ ClassLayout Sema::layout(ClassId id) const {
         for (FnId m : c.methods) {
             const Func& f = funcs_[m];
             if (!f.implicit && f.name == "operator=" && f.params.size() == 1 &&
-                f.params[0].ty.is(TypeKind::Ref) && f.params[0].ty.elem() == Type::class_(id)) {
+                f.params[0].ty.is(TypeKind::Ref) && !f.params[0].ty.rvalue &&
+                f.params[0].ty.elem() == Type::class_(id)) {
                 l.assign_any = f.c_name;
             }
         }

@@ -94,6 +94,7 @@ bool assign_op_of(const Token& t, bool& has_op, BinOp& op) {
 
 bool is_type_keyword(const Token& t) {
     if (t.is_ident("size_t")) return true;  // `size_t` = `unsigned long` (LP64), as in <cstddef>
+    if (t.is_ident("nullptr_t")) return true;  // the type of `nullptr`
     if (t.kind != TokKind::Kw) return false;
     switch (t.kw) {
         case Kw::Void:
@@ -325,6 +326,16 @@ private:
             return true;
         }
         return false;
+    }
+
+    /// At `(` after a declarator name at namespace scope: does a parameter
+    /// list follow (a function) or constructor arguments (a variable)?
+    bool params_follow() {
+        size_t save = pos_;
+        bump();
+        bool params = at(P::RParen) || at(P::Ellipsis) || looks_like_type();
+        pos_ = save;
+        return params;
     }
 
     bool looks_like_type() const {
@@ -675,7 +686,7 @@ private:
             has_spec_args = true;
         }
         if (in_template) fn_templates_.insert(name.display());
-        if (at(P::LParen)) {
+        if (at(P::LParen) && (name.is_operator || has_spec_args || params_follow())) {
             Item it;
             it.kind = IK::Function;
             it.span = sp;
@@ -719,7 +730,8 @@ private:
                     case P::StarEq:
                     case P::SlashEq:
                     case P::Shl:
-                    case P::Shr: n.name = p_symbol(t.p); return n;
+                    case P::Shr:
+                    case P::Arrow: n.name = p_symbol(t.p); return n;
                     default: break;
                 }
             }
@@ -801,6 +813,12 @@ private:
         bool is_unsigned = false, is_signed = false, is_short = false, has_int = false;
         int longs = 0;
         std::optional<Kw> single;
+        if (peek().is_ident("nullptr_t")) {
+            bump();
+            AType r = AType::simple(AType::Resolved);
+            r.resolved = make_ref_count_ptr<const Type>(Type::nullptr_());
+            return r;
+        }
         while (is_type_keyword(peek())) {
             if (peek().is_ident("size_t")) {
                 bump();
@@ -868,9 +886,12 @@ private:
             t = AType::wrap(AType::Ptr, t, cur);
             cur = eat_kw(Kw::Const);
         }
-        if (at(P::AndAnd)) error("rvalue references (`&&`) are not supported");
         if (eat(P::Amp)) {
             t = AType::wrap(AType::Ref, t, cur);
+            cur = false;
+        } else if (eat(P::AndAnd)) {  // rvalue reference `T&&`
+            t = AType::wrap(AType::Ref, t, cur);
+            t.rvalue = true;
             cur = false;
         }
         return {t, cur};
@@ -926,6 +947,22 @@ private:
     }
 
     /// Rest of a function starting at `(`: parameters, qualifiers, body.
+    /// `noexcept` or `noexcept(expr)` after the parameters: accepted and ignored (a function
+    /// that throws anyway is not terminated, unlike in C++).
+    void skip_noexcept() {
+        if (!eat_kw(Kw::Noexcept) || !at(P::LParen)) return;
+        int depth = 0;
+        do {
+            if (at(P::LParen))
+                ++depth;
+            else if (at(P::RParen))
+                --depth;
+            else if (peek().kind == TokKind::Eof)
+                error("`)` expected");
+            bump();
+        } while (depth > 0);
+    }
+
     FuncDecl func_rest(FnName name, AType ret, Span sp) {
         FuncDecl f;
         f.name = std::move(name);
@@ -933,6 +970,7 @@ private:
         f.span = sp;
         f.params = params();
         f.is_const = eat_kw(Kw::Const);
+        skip_noexcept();
         f.is_override = eat_kw(Kw::Override);
         if (eat(P::Assign)) {
             if (eat_kw(Kw::Delete)) {
@@ -954,6 +992,7 @@ private:
         CtorDecl c;
         c.span = sp;
         c.params = params();
+        skip_noexcept();
         if (eat(P::Assign)) {
             if (eat_kw(Kw::Delete))
                 c.is_deleted = true;
@@ -994,6 +1033,8 @@ private:
         d.is_virtual = is_virtual;
         expect(P::LParen);
         expect(P::RParen);
+        skip_noexcept();
+        if (eat_kw(Kw::Override)) d.is_virtual = true;  // `~D() override`: the base destructor is virtual
         if (eat(P::Assign)) {
             if (!eat_kw(Kw::Default)) error("only `= default` is allowed here");
             expect(P::Semi);
@@ -1354,7 +1395,8 @@ private:
                    t.kw == Kw::Typename;
         }
         auto decl_follows = [](const Token& n) {
-            return n.is_ident() || n.is_p(P::Star) || n.is_p(P::Amp) || n.is_kw(Kw::Const);
+            return n.is_ident() || n.is_p(P::Star) || n.is_p(P::Amp) || n.is_p(P::AndAnd) ||
+                   n.is_kw(Kw::Const);
         };
         // read `A::Unknown x;` as a declaration, so that the message fits
         auto unknown_nested = [&](size_t k) {
@@ -1486,11 +1528,46 @@ private:
             expect(P::Semi);
             return s;
         }
+        if (eat_kw(Kw::Try)) {
+            s->kind = SK::Try;
+            if (!at(P::LBrace)) error("`{` expected after `try`");
+            s->block = block();
+            if (!peek().is_kw(Kw::Catch)) error("`catch` expected after the `try` block");
+            while (peek().is_kw(Kw::Catch)) {
+                Catch c;
+                c.span = span();
+                bump();
+                expect(P::LParen);
+                if (eat(P::Ellipsis)) {
+                    c.all = true;
+                } else {
+                    auto [base, k0] = base_type(false);
+                    auto [t, k] = declarator_type(base, k0);
+                    c.param.ty = t;
+                    c.param.konst = k;
+                    c.param.span = c.span;
+                    if (peek().is_ident()) c.param.name = ident();
+                }
+                expect(P::RParen);
+                if (!at(P::LBrace)) error("`{` expected after `catch (...)`");
+                c.body = block();
+                if (c.all && peek().is_kw(Kw::Catch)) error("`catch (...)` must be the last handler");
+                s->catches.push_back(std::move(c));
+            }
+            return s;
+        }
         if (eat_kw(Kw::Return)) {
             s->kind = SK::Return;
             if (!at(P::Semi)) {
-                if (at(P::LBrace)) error("`return {...}` is not supported");
-                s->e = expr();
+                if (at(P::LBrace)) {  // `return {...};`: kept as the initializer of decls[0]
+                    VarDecl d;
+                    d.span = span();
+                    d.init.kind = Init::Brace;
+                    d.init.list = brace_list();
+                    s->decls.push_back(std::move(d));
+                } else {
+                    s->e = expr();
+                }
             }
             expect(P::Semi);
             return s;
@@ -1659,8 +1736,17 @@ private:
             e->a = unary();
             return e;
         }
+        if (eat_kw(Kw::Throw)) {  // `throw x` / `throw` (rethrow)
+            ExprP e = mk(EK::Throw, sp);
+            if (!at(P::Semi) && !at(P::RParen) && !at(P::Comma) && !at(P::Colon)) e->a = assign();
+            return e;
+        }
         if (eat_kw(Kw::New)) {
             ExprP e = mk(EK::New, sp);
+            if (eat(P::LParen)) {  // placement `new (address) T(...)`
+                e->c = assign();
+                expect(P::RParen);
+            }
             auto [base, k0] = base_type(false);
             AType t = base;
             bool cur = k0;
@@ -1670,6 +1756,7 @@ private:
             }
             e->set_type(t);
             if (eat(P::LBracket)) {  // `new T[n]`, optionally `new T[n]()` (value-initialized)
+                if (e->c) error("placement `new` of arrays is not supported");
                 e->b = expr();
                 expect(P::RBracket);
                 if (eat(P::LParen)) {
@@ -1729,6 +1816,13 @@ private:
                 n = mk(EK::Member, sp);
                 n->flag = arrow;
                 n->a = std::move(e);
+                if (eat(P::Tilde)) {  // explicit destructor call `x.~T()`
+                    n->s1 = "~";
+                    n->set_type(cast_type());
+                    if (!at(P::LParen)) error("`(` expected after a destructor name");
+                    e = std::move(n);
+                    continue;
+                }
                 bool forced = eat_kw(Kw::Template);  // `obj.template f<T>()`
                 n->s1 = ident();
                 if ((forced && at(P::Lt)) || (member_templates_.count(n->s1) && targs_follow())) {
@@ -1807,8 +1901,10 @@ private:
             if (peek().is_ident("mutable")) {
                 bump();
                 l.is_mutable = true;
-            } else if (peek().is_ident("constexpr") || peek().is_ident("noexcept")) {
+            } else if (peek().is_ident("constexpr")) {
                 bump();
+            } else if (peek().is_kw(Kw::Noexcept)) {
+                skip_noexcept();
             } else {
                 break;
             }

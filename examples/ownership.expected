@@ -1,0 +1,20 @@
+circle 12
+square 9
+circle 3
+1 circle
+2
+3 2 1 
+2 shared 6
+3 0
+1
+2 75
+1 1
+~Circle 2
+~Shape
+end
+~Circle 5
+~Shape
+~Square 3
+~Shape
+~Circle 1
+~Shape
