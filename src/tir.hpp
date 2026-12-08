@@ -66,6 +66,7 @@ enum class TKind {
     Comma,        // a, b (from fold expressions)
     InitList,     // std::initializer_list (class cls) over a hidden array of args (element type args[i].ty)
     Destroy,      // explicit destructor call `a.~T()` (class cls)
+    BraceArgs,    // `{args}` as an argument: only during overload resolution, replaced by convert_arg
 };
 
 enum class PrintK { Fmt, Str, Endl };
@@ -211,6 +212,7 @@ struct TProgram {
     std::vector<ClassId> class_order;   // definition order
     std::vector<TGlobal> globals;
     std::vector<TFunction> functions;
+    bool statics = false;            // static local objects: destroyed at the end of `main`
     bool exceptions = false;         // `throw` or `try` is used: the run time of exceptions is needed
     std::vector<ExcType> exc_types;  // bases before derived classes
 };

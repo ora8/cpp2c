@@ -506,7 +506,64 @@ std::optional<ClassId> Sema::destroy_of(const Type& ty) const {
     return std::nullopt;
 }
 
+/// `static T x = init;` in a function: the variable lives at file scope (`f__x`). A constant
+/// number is initialized as in C; otherwise a flag `f__x_done` makes the first pass initialize it
+/// (as in C++: when the declaration is reached the first time). Objects are destroyed at the
+/// end of `main`, in reverse order of construction and before the global objects.
+void Sema::static_local(const ast::VarDecl& d, std::vector<TStmt>& out) {
+    Span span = d.span;
+    if (d.ty.kind == ast::AType::Auto || d.ty.kind == ast::AType::Ref) {
+        fail("static local variables need a type (not `auto`, no reference)", span);
+    }
+    Type ty = object_type(resolve_type(d.ty, span), span);
+    if (ty.is_class()) {
+        require_complete(ty, span);
+        require_concrete(ty.cls, span);
+    } else if (!(ty.is_scalar() || (ty.is(TypeKind::Array) && ty.elem().is_scalar()))) {
+        fail("static local variables are only allowed for numbers, pointers, objects and arrays of numbers",
+             span);
+    }
+    if (ty.is(TypeKind::Array) && ty.len == 0) {
+        if (d.init.kind != ast::Init::Brace || d.init.list.empty())
+            fail("array without a length needs an initializer list", span);
+        ty = Type::array(ty.elem(), d.init.list.size());
+    }
+    if (d.konst && d.init.kind == ast::Init::None && !ty.is_class()) {
+        fail("`const` variable `" + d.name + "` must be initialized", span);
+    }
+    std::string base = (cx_.fid ? funcs_[*cx_.fid].c_name : std::string("f")) + "__" + d.name;
+    std::string c = base;
+    for (int k = 2; !static_names_.insert(c).second; ++k) c = base + "_" + std::to_string(k);
+    // the name refers to the object from here on (also in its own initializer, as in C++)
+    auto& scope = cx_.scopes.back();
+    if (scope.count(d.name)) fail("`" + d.name + "` is already declared in this block", span);
+    scope[d.name] = Local{ty, d.konst, c, LocalMode::Direct, false, true};
+    VarInitP init =
+        d.init.kind == ast::Init::None && !ty.is_class() ? vi(VIK::None) : init_for(ty, d.init, span);
+    auto var = mk_lv(TKind::Var, ty, false);
+    var->s = c;
+    bool literal = init->kind == VIK::None || (init->kind == VIK::Expr && init->e->kind == TKind::Lit);
+    if (!ty.is_class() && literal) {
+        static_globals_.push_back(TGlobal{c, ty, init->kind == VIK::None ? nullptr : init->e});
+        return;
+    }
+    static_globals_.push_back(TGlobal{c, ty, nullptr});
+    static_globals_.push_back(TGlobal{c + "_done", Type::of(Prim::Bool), nullptr});
+    TStmt first = stmt_of(TSK::If);
+    first.e = mk_text(TKind::Lit, "!" + c + "_done", Type::of(Prim::Bool));
+    first.body.push_back(init_stmt(var, ty, init));
+    first.body.push_back(expr_stmt(mk_text(TKind::Lit, c + "_done = true", Type::void_())));
+    if (auto destroy = destroy_of(ty)) {
+        static_objects_ = true;
+        first.body.push_back(expr_stmt(
+            mk_text(TKind::Lit, "cpp_static_push(&" + c + ", cpp_dtor_" + classes_[*destroy].c_name + ")",
+                    Type::void_())));
+    }
+    out.push_back(first);
+}
+
 void Sema::var_decl(const ast::VarDecl& d, std::vector<TStmt>& out) {
+    if (d.is_static) return static_local(d, out);
     Span span = d.span;
     auto single = [&](const char* what) -> const ast::Expr& {
         if (d.init.kind == ast::Init::Assign) return *d.init.expr;
@@ -635,6 +692,7 @@ TFunction Sema::check_function(FnId fid) {
     cx_.this_const = f.is_const;
     cx_.ret = f.ret;
     cx_.fn_name = f.name;
+    cx_.ns = f.cls ? classes_[*f.cls].ns : f.ns;
     TFunction tf;
     tf.c_name = f.c_name;
     if (has_this) {
@@ -784,6 +842,7 @@ std::vector<TStmt> Sema::ctor_prologue(ClassId c, const std::vector<ast::MemInit
         if (const ast::MemInit* mi = find(*base_name)) init = ctor_init(b, exprs(mi->args), false, mi->span);
         else init = default_init(b, span);
         out.push_back(init_stmt(this_part("_base", Type::class_(b)), Type::class_(b), init));
+        out.back().name = "@part";  // with exceptions: destroyed if the constructor throws
     }
     if (cls.polymorphic) {
         TStmt s = stmt_of(TSK::SetVptr);
@@ -828,7 +887,10 @@ std::vector<TStmt> Sema::ctor_prologue(ClassId c, const std::vector<ast::MemInit
         } else {
             init = vi(VIK::None);
         }
-        if (init->kind != VIK::None) out.push_back(init_stmt(this_part(f.c_name, f.ty), f.ty, init));
+        if (init->kind != VIK::None) {
+            out.push_back(init_stmt(this_part(f.c_name, f.ty), f.ty, init));
+            out.back().name = "@part";
+        }
     }
     return out;
 }
@@ -859,6 +921,7 @@ std::vector<TStmt> Sema::implicit_copy(ClassId c, bool move) {
             init = vi_expr(src);
         }
         out.push_back(init_stmt(this_part(path, ty), ty, init));
+        out.back().name = "@part";
     };
     if (cls.base) part("_base", Type::class_(*cls.base));
     if (cls.polymorphic) {

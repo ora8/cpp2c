@@ -5,8 +5,10 @@
 // enumerator.
 #pragma once
 
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -145,6 +147,7 @@ enum class EK : uint8_t {
     Comma,       // a, b (only from fold expressions)
     Lambda,      // [captures](params) -> ret { body } (lambda)
     Throw,       // throw a; `throw;` (rethrow) without a
+    BraceList,   // `{args}` as a function argument: initializes the parameter (`v.push_back({1, "a"})`)
 };
 
 struct Lambda;
@@ -196,6 +199,7 @@ struct VarDecl {
     std::string name;
     AType ty;
     bool konst = false;
+    bool is_static = false;  // static local variable
     Init init;
     Span span;
 };
@@ -267,6 +271,7 @@ struct FuncDecl {
     bool is_const = false, is_virtual = false, is_override = false, is_pure = false,
          is_static = false;
     bool is_deleted = false;  // `= delete`
+    std::string ns;           // free function: the namespace it is declared in (`a::b`; empty: global)
     Span span;
 };
 
@@ -382,6 +387,11 @@ struct Item {
 struct Program {
     std::shared_ptr<Arena> arena;  // owns the Expr and Stmt nodes; must come first (is destroyed last)
     std::vector<Item> items;
+    // Namespaces: names declared in a namespace are qualified (`test::Case`, `a::b::f`).
+    std::set<std::string> namespaces;                            // all of them, qualified
+    std::map<std::string, std::vector<std::string>> using_dirs;  // namespace → `using namespace X;` in it
+    std::map<std::string, std::map<std::string, std::string>>
+        using_decls;  // namespace → `using X::n;`: n → X::n
 };
 
 }  // namespace cpp2c::ast

@@ -7,6 +7,7 @@
 
 #include "preprocessor.hpp"
 
+#include <deque>
 #include <map>
 #include <set>
 #include <unordered_set>
@@ -140,20 +141,85 @@ public:
         } catch (const Stop&) {
         } catch (const Diagnostics::LimitReached&) {
         }
+        prog.namespaces.insert(namespaces_.begin(), namespaces_.end());
+        prog.using_dirs = using_dirs_;
+        for (const auto& [ns, m] : using_decls_) prog.using_decls[ns].insert(m.begin(), m.end());
         return prog;
+    }
+
+    // ----- Namespaces --------------------------------------------------------
+
+    /// `namespace a { ... }`, `namespace a::b { ... }`, `namespace { ... }` (its names belong to
+    /// the enclosing namespace: one translation unit needs no internal linkage),
+    /// `namespace x = a::b;` (replaced before parsing).
+    void namespace_def(Program& prog) {
+        Span sp = span();
+        bump();  // namespace
+        std::string q = cur_ns();
+        if (!at(P::LBrace)) {
+            std::string n = ident();
+            if (eat(P::Assign)) {  // alias: its uses were replaced by the token pass
+                while (!at(P::Semi) && peek().kind != TokKind::Eof) bump();
+                expect(P::Semi);
+                return;
+            }
+            q = qualify(n);
+            for (size_t p = q.find("::"); p != std::string::npos; p = q.find("::", p + 2))
+                namespaces_.insert(q.substr(0, p));
+            namespaces_.insert(q);
+        }
+        if (!class_scope_.empty()) fail("a namespace cannot be declared inside a class", sp);
+        expect(P::LBrace);
+        struct Pop {
+            std::vector<std::string>& s;
+            size_t n;
+            ~Pop() { s.resize(n); }
+        } pop{ns_stack_, ns_stack_.size()};
+        if (q != cur_ns()) ns_stack_.push_back(q);
+        while (!eat(P::RBrace)) {
+            if (peek().kind == TokKind::Eof) fail("`}` missing at the end of the namespace", sp);
+            if (eat(P::Semi)) continue;
+            attempt([&] { top_item(prog); });
+        }
+    }
+
+    /// After `using`: `using namespace a;` or `using a::name;` (at namespace scope or in a block;
+    /// in a block it applies to the whole enclosing namespace).
+    void using_rest() {
+        auto is_ns = [&](const std::string& x) { return namespaces_.count(x) > 0; };
+        if (eat_kw(Kw::Namespace)) {
+            Span sp = span();
+            std::string n = ident();
+            if (n != "std") {  // the names of `std::` are global in cpp2c
+                auto q = resolve(n, is_ns);
+                if (!q) fail("unknown namespace `" + n + "`", sp);
+                auto& dirs = using_dirs_[cur_ns()];
+                if (std::ranges::find(dirs, *q) == dirs.end()) dirs.push_back(*q);
+            }
+            expect(P::Semi);
+            return;
+        }
+        Span sp = span();
+        std::string n = ident();
+        if (at(P::Assign)) error("type aliases (`using T = ...;`) are not supported");
+        size_t k = n.rfind("::");
+        if (k != std::string::npos) {
+            std::string simple = n.substr(k + 2);
+            auto q = resolve(n.substr(0, k), is_ns);
+            if (!q) fail("unknown namespace `" + n.substr(0, k) + "`", sp);
+            using_decls_[cur_ns()][simple] = *q + "::" + simple;
+            if (classes_.count(*q + "::" + simple)) simple_class_names_.emplace(simple);
+        }
+        // `using std::cout;`: `std::` names are global anyway
+        expect(P::Semi);
     }
 
     const Diagnostics& diagnostics() const { return diag_; }
 
 private:
     void top_item(Program& prog) {
-        if (eat_kw(Kw::Using)) {
-            if (!eat_kw(Kw::Namespace)) error("only `using namespace std;` is supported");
-            std::string n = ident();
-            if (n != "std") error("only the namespace `std` is known");
-            expect(P::Semi);
-            return;
-        }
+        if (eat_kw(Kw::Using)) return using_rest();
+        if (peek().is_kw(Kw::Namespace)) return namespace_def(prog);
         if (peek().is_kw(Kw::Template)) {
             prog.items.push_back(template_decl());
             return;
@@ -252,7 +318,56 @@ private:
     std::vector<std::string> class_scope_;    // enclosing classes while parsing
     NameSet class_templates_, fn_templates_, member_templates_;
 
-    bool is_template_name(std::string_view n) const { return fn_templates_.count(n) || member_templates_.count(n); }
+    // ----- Namespaces: names declared in a namespace are qualified (`test::Case`) -----
+    std::vector<std::string> ns_stack_;  // enclosing namespaces, qualified (`a`, `a::b`)
+    std::set<std::string, std::less<>> namespaces_;
+    std::map<std::string, std::vector<std::string>> using_dirs_;
+    std::map<std::string, std::map<std::string, std::string, std::less<>>> using_decls_;
+
+    std::string cur_ns() const { return ns_stack_.empty() ? std::string() : ns_stack_.back(); }
+    std::string qualify(const std::string& n) const {
+        return ns_stack_.empty() ? n : ns_stack_.back() + "::" + n;
+    }
+
+    /// Looks up `n` (also `a::n`) as C++ does: in the enclosing classes, then in the enclosing
+    /// namespaces from the innermost one outwards, with their `using` declarations and directives.
+    template <class Has>
+    std::optional<std::string> resolve(std::string_view n, Has has) const {
+        for (auto it = class_scope_.rbegin(); it != class_scope_.rend(); ++it) {
+            std::string q = *it + "::";
+            q += n;
+            if (has(q)) return q;
+        }
+        // `n` in the namespace `p`: declared there, by `using p2::n;` there, or (`using namespace x;`) in `x`
+        auto in = [&](auto& self, const std::string& p, int depth) -> std::optional<std::string> {
+            std::string q = p.empty() ? std::string(n) : p + "::" + std::string(n);
+            if (has(q)) return q;
+            if (auto d = using_decls_.find(p); d != using_decls_.end())
+                if (auto a = d->second.find(n); a != d->second.end() && has(a->second)) return a->second;
+            if (auto u = using_dirs_.find(p); u != using_dirs_.end() && depth < 8)
+                for (const auto& x : u->second)
+                    if (auto r = self(self, x, depth + 1)) return r;
+            return std::nullopt;
+        };
+        std::string p = cur_ns();
+        for (;;) {
+            if (auto r = in(in, p, 0)) return r;
+            if (p.empty()) return std::nullopt;
+            size_t k = p.rfind("::");
+            p = k == std::string::npos ? std::string() : p.substr(0, k);
+        }
+    }
+
+    std::optional<std::string> template_class(std::string_view n) const {
+        return resolve(n, [&](const std::string& q) { return class_templates_.count(q) > 0; });
+    }
+    /// Reads the name of a class template (qualified).
+    std::string template_name() { return *template_class(bump().text); }
+
+    bool is_template_name(std::string_view n) const {
+        return member_templates_.count(n) ||
+               resolve(n, [&](const std::string& q) { return fn_templates_.count(q) > 0; }).has_value();
+    }
 
     /// `<` after a function name: template arguments if `(` follows them.
     bool targs_follow() const {
@@ -294,7 +409,9 @@ private:
         bool ty = false;
         return tparam_kind(t, ty) && ty;
     }
-    bool is_class_template(const Token& t) const { return t.is_ident() && class_templates_.count(t.text) > 0; }
+    bool is_class_template(const Token& t) const {
+        return t.is_ident() && template_class(t.text).has_value();
+    }
 
     /// `peek(i)` is `<`: position right after the matching `>` (0 if there are no template arguments).
     size_t skip_angles(size_t i) const {
@@ -523,14 +640,8 @@ private:
     std::optional<std::string> lookup_class(std::string_view n) const {
         // Pre-filter: if no class (not even a nested one) has this name, `n` is not a
         // class name – without building `Class::n` for every enclosing class.
-        if (!simple_class_names_.count(n)) return std::nullopt;
-        for (auto it = class_scope_.rbegin(); it != class_scope_.rend(); ++it) {
-            std::string q = *it + "::";
-            q += n;
-            if (classes_.count(q)) return q;
-        }
-        if (classes_.count(n)) return std::string(n);
-        return std::nullopt;
+        if (!simple_class_names_.count(last_part(n))) return std::nullopt;
+        return resolve(n, [&](const std::string& q) { return classes_.count(q) > 0; });
     }
 
     bool is_class(const Token& t) const { return t.is_ident() && lookup_class(t.text).has_value(); }
@@ -595,7 +706,7 @@ private:
                 Item it;
                 it.kind = IK::OutOfLine;
                 it.span = sp;
-                it.class_name = bump().text;
+                it.class_name = template_name();
                 it.class_targs = template_args();
                 expect(P::ColonColon);
                 Inject inject(classes_, it.class_name, &simple_class_names_);
@@ -650,7 +761,7 @@ private:
             Item it;
             it.span = sp;
             if (tmpl_qual) {
-                it.class_name = bump().text;
+                it.class_name = template_name();
                 it.class_targs = template_args();
             } else {
                 it.class_name = qualified_class();
@@ -679,6 +790,9 @@ private:
         }
 
         FnName name = fn_name();
+        const std::string plain = name.name;
+        // in a namespace: `test::run_all` (operators stay global: they are found by their argument types)
+        if (!name.is_operator) name.name = qualify(name.name);
         bool has_spec_args = false;
         std::vector<TemplateArg> spec_args;
         if (in_template && at(P::Lt) && fn_templates_.count(name.display())) {
@@ -694,6 +808,7 @@ private:
             it.func.has_spec_args = has_spec_args;
             it.func.spec_args = std::move(spec_args);
             it.func.is_static = spec.is_static;
+            it.func.ns = cur_ns();
             if (it.func.is_const || it.func.is_override || it.func.is_pure) {
                 fail("`const`, `override` and `= 0` are only allowed for methods", sp);
             }
@@ -703,7 +818,8 @@ private:
         Item it;
         it.kind = IK::Globals;
         it.span = sp;
-        it.globals = var_decls_rest(name.name, ty, konst, base, konst0, sp);
+        it.globals = var_decls_rest(plain, ty, konst, base, konst0, sp);
+        for (auto& d : it.globals) d.name = qualify(d.name);
         return it;
     }
 
@@ -761,7 +877,7 @@ private:
             t.name = bump().text;
         } else if (is_class_template(p) && peek(1).is_p(P::Lt)) {
             t = AType::simple(AType::TemplateId);
-            t.name = bump().text;
+            t.name = template_name();
             t.targs = template_args();
             // `List<T>::Node`: nested class of an instance
             std::string rel;
@@ -1064,6 +1180,10 @@ private:
             while (eat(P::ColonColon)) q += "::" + ident();
             if (!classes_.count(q)) fail("`" + q + "` is not declared in the enclosing class", c.span);
             c.name = q;
+        } else if (at(P::Lt) && template_class(c.name)) {
+            c.name = *template_class(c.name);  // specialization of a template of an enclosing namespace
+        } else {
+            c.name = qualify(c.name);
         }
         const std::string simple = last_component(c.name);
         if (at(P::Lt)) {
@@ -1097,7 +1217,7 @@ private:
             b.span = span();
             if (is_class_template(peek()) && peek(1).is_p(P::Lt)) {
                 b.type = AType::simple(AType::TemplateId);
-                b.name = bump().text;
+                b.name = template_name();
                 b.type.name = b.name;
                 b.type.targs = template_args();
             } else {
@@ -1369,6 +1489,13 @@ private:
     std::vector<ExprP> call_args() {
         std::vector<ExprP> args;
         while (!at(P::RParen)) {
+            if (at(P::LBrace)) {  // `f({1, 2})`: initializes the parameter
+                ExprP b = mk(EK::BraceList, span());
+                b->args = brace_list();
+                args.push_back(std::move(b));
+                if (!eat(P::Comma)) break;
+                continue;
+            }
             args.push_back(list_item());
             if (!eat(P::Comma)) break;
         }
@@ -1424,7 +1551,8 @@ private:
 
     /// `for_init`: in the parentheses of `for`, where `T x : range` starts a range-based loop.
     StmtP decl_stmt(bool for_init = false) {
-        if (peek().is_kw(Kw::Static)) error("static local variables are not supported");
+        bool is_static = eat_kw(Kw::Static);
+        if (is_static && for_init) error("`static` is not allowed here");
         Span sp = span();
         auto [base, k0] = base_type(false);
         auto [ty, k] = declarator_type(base, k0);
@@ -1446,6 +1574,7 @@ private:
         s->kind = SK::Decl;
         s->span = sp;
         s->decls = var_decls_rest(name, ty, k, base, k0, sp);
+        for (auto& d : s->decls) d.is_static = is_static;
         return s;
     }
 
@@ -1458,6 +1587,11 @@ private:
             return s;
         }
         if (eat(P::Semi)) {
+            s->kind = SK::Empty;
+            return s;
+        }
+        if (eat_kw(Kw::Using)) {  // `using namespace a;` / `using a::f;`
+            using_rest();
             s->kind = SK::Empty;
             return s;
         }
@@ -2015,7 +2149,7 @@ private:
         }
         if (is_class_template(peek()) && peek(1).is_p(P::Lt)) {
             AType tid = AType::simple(AType::TemplateId);
-            tid.name = bump().text;
+            tid.name = template_name();
             tid.targs = template_args();
             if (eat(P::ColonColon)) {
                 ExprP e = mk(EK::Scoped, sp);
@@ -2083,6 +2217,57 @@ private:
     }
 };
 
+/// Namespaces: `a::b::name` becomes one identifier token `a::b::name` when `a` and `b` are
+/// namespaces (the parser looks it up like a name, relative to the enclosing namespaces);
+/// namespace aliases (`namespace x = a::b;`) are replaced by their target; `::name`
+/// (the global namespace) becomes `name`.
+void merge_namespace_names(std::vector<Token>& raw, std::deque<std::string>& names) {
+    std::set<std::string_view, std::less<>> simple;  // names of namespaces (each component)
+    std::map<std::string_view, std::string, std::less<>> alias;
+    for (size_t i = 0; i + 1 < raw.size(); ++i) {
+        if (!raw[i].is_kw(Kw::Namespace)) continue;
+        size_t k = i + 1;
+        while (raw[k].is_ident()) {
+            simple.insert(raw[k].text);
+            if (!raw[k + 1].is_p(P::ColonColon)) break;
+            k += 2;
+        }
+        if (raw[i + 1].is_ident() && raw[i + 2].is_p(P::Assign)) {  // alias
+            std::string target;
+            for (k = i + 3; k < raw.size() && (raw[k].is_ident() || raw[k].is_p(P::ColonColon)); ++k)
+                target += raw[k].is_ident() ? std::string(raw[k].text) : "::";
+            alias[raw[i + 1].text] = target;
+        }
+    }
+    if (simple.empty()) return;
+    size_t out = 0;
+    for (size_t i = 0; i < raw.size(); ++i) {
+        Token t = std::move(raw[i]);
+        bool prev_name =
+            out > 0 && (raw[out - 1].is_ident() || raw[out - 1].is_p(P::Gt) || raw[out - 1].is_p(P::Shr));
+        if (t.is_p(P::ColonColon) && !prev_name && i + 1 < raw.size() && raw[i + 1].is_ident())
+            continue;  // `::x`
+        bool after_ns_kw = out > 0 && raw[out - 1].is_kw(Kw::Namespace);
+        bool is_alias = !after_ns_kw && alias.count(t.text);
+        if (t.is_ident() && (simple.count(t.text) || is_alias) && i + 2 < raw.size() &&
+            raw[i + 1].is_p(P::ColonColon) && raw[i + 2].is_ident()) {
+            std::string q = is_alias ? alias.find(t.text)->second : std::string(t.text);
+            size_t j = i;
+            while (j + 2 < raw.size() && raw[j + 1].is_p(P::ColonColon) && raw[j + 2].is_ident() &&
+                   (j == i || simple.count(raw[j].text))) {
+                q += "::" + std::string(raw[j + 2].text);
+                j += 2;
+            }
+            names.push_back(std::move(q));
+            t.text = names.back();
+            t.raw = names.back();
+            i = j;
+        }
+        raw[out++] = std::move(t);
+    }
+    raw.erase(raw.begin() + static_cast<std::ptrdiff_t>(out), raw.end());
+}
+
 }  // namespace
 
 Program parse(std::vector<Token> raw) {
@@ -2125,6 +2310,8 @@ Program parse(std::vector<Token> raw) {
     }
     raw.erase(raw.begin() + static_cast<std::ptrdiff_t>(out), raw.end());
     bad.raise_if_any();
+    std::deque<std::string> names;  // spellings of merged tokens; outlive the parser
+    merge_namespace_names(raw, names);
     if (raw.empty() || raw.back().kind != TokKind::Eof) raw.emplace_back();
     // All Expr and Stmt nodes go into this arena; the program keeps it alive.
     auto arena = std::make_shared<Arena>();

@@ -433,8 +433,10 @@ function types such as `int(int, double)` as template arguments (also in partial
 specializations: `template <class R, class... A> class K<R(A...)>`), reference fields, and
 conversion through a constructor template (a lambda is passed where a `std::function` is expected).
 
-Not supported: function pointers (wrap a function in a lambda), capturing `*this`, arrays or
-parameter packs.
+A function name used as a value (`std::function<int(int)> f = twice;`, `apply(twice, 5)`)
+becomes a lambda without captures that calls the function (`[](int a) { return twice(a); }`);
+overloaded functions cannot be used this way. Not supported: function pointer types, capturing
+`*this`, arrays or parameter packs.
 
 ## Move semantics, `<memory>`, `<optional>` and exceptions
 
@@ -510,6 +512,54 @@ Not supported: exception specifications other than `noexcept`, function-`try` bl
 handlers; deduction of forwarding references (`template <class T> f(T&& x)` deduces `T`
 as for `const T&`), so `make_unique`/`make_shared` take their arguments by value;
 `unique_ptr<T[]>`, custom deleters and `enable_shared_from_this`.
+
+## Namespaces and static local variables
+
+```cpp
+namespace geo {
+struct Point { int x, y; };
+int dot(const Point& a, const Point& b) { return a.x * b.x + a.y * b.y; }
+namespace detail { int scale = 2; }
+}  // namespace geo
+
+namespace g = geo;
+std::vector<Case>& registry() {
+    static std::vector<Case> cases;              // created on the first call
+    return cases;
+}
+int main() {
+    using namespace geo;
+    registry().push_back({"dot", run_dot});      // `{...}` argument, function as a callback
+    return dot({1, 2}, {3, 4}) * g::detail::scale;
+}
+```
+
+**Namespaces**
+- `namespace a { ... }`, nested namespaces, `namespace a::b { ... }`, reopening a namespace,
+  unnamed namespaces (their names belong to the enclosing namespace) and aliases
+  (`namespace g = a::b;`)
+- qualified names `a::b::f`, `::f`, out-of-class definitions (`int a::f() { ... }`,
+  `a::K::K() { ... }`, `int a::K::count = 0;`)
+- lookup as in C++: from the innermost namespace outwards, also from methods of classes in a
+  namespace and from lambdas; `using namespace a;` and `using a::name;` at namespace scope and in
+  blocks (in a block they apply to the whole enclosing namespace)
+- classes, class and function templates, functions and global variables (also objects) in
+  namespaces. In C, `a::b::f` becomes `a_b_f`. Operators declared in a namespace are global (they
+  are found by their argument types anyway).
+
+**Static local variables**
+- `static T x = init;` in functions, methods, function templates (one per instance) and lambdas
+  (they use it without capturing it, as in C++)
+- C file-scope storage named after the function (`registry__cases`). A number with a literal
+  initializer is initialized as in C; anything else on the first pass through the declaration,
+  guarded by a flag (`registry__cases_done`)
+- objects are destroyed at the end of `main`, in reverse order of construction and before the
+  global objects, as in g++
+
+**Also new:** `{...}` as a function argument initializes the parameter
+(`v.push_back({1, "a"})`, `sum({1, 2, 3})` for a `const std::vector<int>&`), and `static` on free
+functions is accepted (it changes nothing in a single translation unit). `tests/test.hpp`, the
+test framework of cpp2c itself, is translated unchanged.
 
 ## Nested classes
 
@@ -678,15 +728,15 @@ behaving like the first error to the outside); `all()` returns all of them.
 Not supported: the standard library apart from `<string>`, `<vector>`, `<initializer_list>`,
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>` and `<stdexcept>` (no `<map>`, `<variant>`, `<algorithm>`, …),
-function pointers,
+function pointer types,
 methods of partial specializations outside the class, forward declarations of
 specializations, several packs in one function template, the general comma operator
 (only in fold expressions), member class templates, specializations of member templates,
 methods of nested classes of a class template outside the class,
-dependent names of template parameters (`typename T::x`), multiple and virtual inheritance, `namespace` (except
-`std`), `enum`, named unions, `switch`, the limits of exceptions and move semantics listed above,
+dependent names of template parameters (`typename T::x`), multiple and virtual inheritance, `inline namespace`,
+type aliases (`using T = ...`), `enum`, named unions, `switch`, the limits of exceptions and move semantics listed above,
 `++`/`--` as overloaded operators, conversion operators other than `operator bool`, nested brace lists,
-static local variables, `sizeof`.
+`sizeof`.
 
 The order in which function arguments are evaluated is unspecified in C++.
 cpp2c works from left to right, g++ often from right to left. With arguments that have
@@ -759,6 +809,7 @@ dispatch instead of a virtual `accept()`. The derived visitor is found with C++2
 | `ownership.cpp`    | `std::unique_ptr`, `std::shared_ptr`, `std::weak_ptr`, a linked list of `unique_ptr` |
 | `optional.cpp`     | `std::optional`, `std::nullopt`, `value_or`, `emplace`, `std::bad_optional_access` |
 | `exceptions.cpp`   | `throw`/`try`/`catch`, unwinding with destructors, `throw;`, `<stdexcept>`, a small test runner |
+| `namespaces.cpp`   | namespaces, aliases, `using`, a static local registry, functions as callbacks, `{...}` arguments |
 | `semantic_errors.cpp` | intentionally faulty: six semantic errors in one pass, follow-up errors suppressed (output in `semantic_errors.errors`) |
 | `syntax_errors.cpp` | intentionally faulty: six syntax errors, the parser continues after each (output in `syntax_errors.errors`) |
 | `preprocessor_errors.cpp` | intentionally faulty: 13 errors in directives, macro calls and literals (output in `preprocessor_errors.errors`) |
@@ -781,7 +832,8 @@ A small test framework of its own (`tests/test.hpp`), no external dependencies:
   deduction, object arrays), specializations with objects, compile-time constants,
   variadic templates (overloading, partial ordering, objects in packs), member templates
   (inheritance, hiding, constructor templates), global objects, exceptions (in constructors,
-  order of handlers, rethrow, uncaught) and `#include` with `-I`/`-D`
+  order of handlers, rethrow, uncaught), namespaces, static locals, `tests/test.hpp` itself
+  and `#include` with `-I`/`-D`
 
 Individual tests can be selected by part of their name, e.g. `./build/integration_tests slicing`.
 

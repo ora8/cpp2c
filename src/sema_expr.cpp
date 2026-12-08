@@ -98,6 +98,11 @@ const Local* Sema::lookup_local(const std::string& name) const {
         auto f = it->find(name);
         if (f != it->end()) return &f->second;
     }
+    // in a lambda: static locals of the enclosing function (they are not captured)
+    if (cx_.cls && cx_.cls < classes_.size()) {
+        const auto& st = classes_[*cx_.cls].static_locals;
+        if (auto f = st.find(name); f != st.end()) return &f->second;
+    }
     return nullptr;
 }
 
@@ -306,7 +311,46 @@ TExprP Sema::convert_to_class(const TExprP& e, ClassId cls, Span span) {
     return c;
 }
 
+TExprP Sema::expr_brace_list(const ast::Expr& e) {
+    auto x = mk(TKind::BraceArgs, Type::void_());
+    for (const auto& a : e.args) {
+        TArg t;
+        t.e = expr(*a);
+        x->args.push_back(t);
+    }
+    return x;
+}
+
+std::optional<int> Sema::brace_rank(const TExprP& e, const Type& to) const {
+    if (to.is(TypeKind::Ref) && !to.konst && !to.rvalue) return std::nullopt;  // a temporary
+    const Type& t = to.is(TypeKind::Ref) ? to.elem() : to;
+    size_t n = e->args.size();
+    if (t.is_scalar()) {
+        if (n == 0) return 0;
+        return n == 1 ? rank(e->args[0].e, t) : std::nullopt;
+    }
+    if (!t.is_class()) return std::nullopt;
+    const Class& k = classes_[t.cls];
+    if (k.aggregate) return n <= k.fields.size() ? std::optional<int>(3) : std::nullopt;
+    for (FnId f : k.ctors) {
+        const Func& fn = funcs_[f];
+        if (fn.is_explicit || fn.is_deleted) continue;  // `{...}` here is copy-list-initialization
+        const auto& ps = fn.params;
+        if (ps.size() == 1) {  // `initializer_list<T>`: any number of elements
+            const Type& pt = ps[0].ty.is(TypeKind::Ref) ? ps[0].ty.elem() : ps[0].ty;
+            if (pt.is_class() && classes_[pt.cls].tmpl && *classes_[pt.cls].tmpl == "initializer_list")
+                return 3;
+        }
+        if (ps.size() >= n && std::all_of(ps.begin() + static_cast<std::ptrdiff_t>(n), ps.end(),
+                                          [](const Param& p) { return p.def != nullptr; }))
+            return 3;
+    }
+    if (std::ranges::any_of(k.member_templates, [](const MemberTemplate& m) { return m.is_ctor; })) return 3;
+    return std::nullopt;
+}
+
 std::optional<int> Sema::rank(const TExprP& e, const Type& to) const {
+    if (e->kind == TKind::BraceArgs) return brace_rank(e, to);
     const Type& et = e->ty;
     switch (to.kind) {
         case TypeKind::Ref: {
@@ -423,6 +467,21 @@ TExprP Sema::class_value(const TExprP& e, ClassId to, Span span) const {
 }
 
 TArg Sema::convert_arg(const TExprP& e, const Type& to, Span span) {
+    if (e->kind == TKind::BraceArgs) {  // `{args}`: a temporary of the parameter's type
+        const Type& t = to.is(TypeKind::Ref) ? to.elem() : to;
+        std::vector<TExprP> elems;
+        for (const auto& a : e->args) elems.push_back(a.e);
+        if (t.is_class()) {
+            auto tmp = mk(TKind::Construct, Type::class_(t.cls));
+            tmp->cls = t.cls;
+            tmp->init = ctor_init(t.cls, elems, true, span);
+            return convert_arg(tmp, to, span);
+        }
+        if (elems.size() > 1) fail("too many initializers for `" + type_name(t) + "`", span);
+        return convert_arg(
+            elems.empty() ? convert(mk_text(TKind::Lit, "0", Type::of(Prim::Int)), t, span) : elems[0], to,
+            span);
+    }
     if (const Type& target = to.is(TypeKind::Ref) ? to.elem() : to;
         target.is_class() && !e->ty.is_class() && converting_ctor(e, target.cls)) {
         return convert_arg(convert_to_class(e, target.cls, span), to, span);
@@ -544,7 +603,9 @@ FnId Sema::pick(const std::vector<Scored>& cands, const std::string& what, const
                 Span span) const {
     if (cands.empty()) {
         std::string types;
-        for (size_t i = 0; i < args.size(); ++i) types += (i ? ", " : "") + type_name(args[i]->ty);
+        for (size_t i = 0; i < args.size(); ++i)
+            types += (i ? ", " : "") +
+                     (args[i]->kind == TKind::BraceArgs ? std::string("{...}") : type_name(args[i]->ty));
         fail("no matching overload of `" + what + "` for (" + types + ")", span);
     }
     auto not_worse = [](const std::vector<int>& r, const std::vector<int>& s) {
@@ -1217,7 +1278,8 @@ TExprP Sema::name_expr(const std::string& name, Span span) {
     }
     // a lambda that captured `this`: members of the enclosing class
     if (in_closure_with_this()) return in_enclosing_method([&] { return name_expr(name, span); });
-    auto g = globals_.find(name);
+    const std::string q = find_ns(name);
+    auto g = globals_.find(q);
     if (g != globals_.end()) {
         g->second.used = true;
         auto v = mk_lv(TKind::Var, g->second.ty, g->second.konst);
@@ -1227,9 +1289,7 @@ TExprP Sema::name_expr(const std::string& name, Span span) {
     if (name == "cout") return mk_text(TKind::Var, "stdout", Type::ostream());
     if (name == "cerr" || name == "clog") return mk_text(TKind::Var, "stderr", Type::ostream());
     if (name == "endl") fail("`endl` can only be output with `<<`", span);
-    if (free_fns_.count(name)) {
-        fail("function `" + name + "` must be called (function pointers are not supported)", span);
-    }
+    if (free_fns_.count(q)) return function_value(q, span);
     fail("unknown name `" + name + "`", span);
 }
 
@@ -1351,16 +1411,17 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
                     return args[0];
                 return as_xvalue(args[0]);
             }
+            const std::string q = find_ns(n);  // `f`, `ns::f`, also through `using`
             if (callee.has_targs) {
-                std::vector<FnId> cands = template_candidates(n, true, callee.targs, args, span);
+                std::vector<FnId> cands = template_candidates(q, true, callee.targs, args, span);
                 FnId f = resolve(cands, nullptr, args, n, span);
                 return make_call(f, nullptr, args, false, span);
             }
-            auto it = free_fns_.find(n);
-            if (it == free_fns_.end() && !fn_templates_.count(n)) fail("unknown function `" + n + "`", span);
+            auto it = free_fns_.find(q);
+            if (it == free_fns_.end() && !fn_templates_.count(q)) fail("unknown function `" + n + "`", span);
             std::vector<FnId> fs;
             if (it != free_fns_.end()) fs = it->second;
-            for (FnId f : template_candidates(n, false, {}, args, span)) fs.push_back(f);
+            for (FnId f : template_candidates(q, false, {}, args, span)) fs.push_back(f);
             FnId f = resolve(fs, nullptr, args, n, span);
             return make_call(f, nullptr, args, false, span);
         }

@@ -387,6 +387,7 @@ struct Subst {
         r.name = d.name;
         r.ty = type(d.ty);
         r.konst = d.konst;
+        r.is_static = d.is_static;
         r.init = init(d.init);
         r.span = d.span;
         return r;
@@ -484,6 +485,7 @@ struct Subst {
         r.is_pure = f.is_pure;
         r.is_deleted = f.is_deleted;
         r.is_static = f.is_static;
+        r.ns = f.ns;
         r.span = f.span;
         return r;
     }
@@ -626,7 +628,7 @@ public:
 
     // global `const int`
     int64_t expr_name(const Expr& e) {
-        auto g = s_.globals_.find(e.s1);
+        auto g = s_.globals_.find(s_.find_ns(e.s1));
         if (g != s_.globals_.end() && g->second.konst && g->second.ty.is_integer() && g->second.init &&
             g->second.init->kind != ast::Init::None) {
             const ast::Init& in = *g->second.init;
@@ -799,11 +801,12 @@ ClassId Sema::instantiate_class(const std::string& name, const std::vector<Templ
     std::string key = template_key(vals);
     if (auto f = ct.instances.find(key); f != ct.instances.end()) return f->second;
 
-    std::string c_name = name + "_" + key;
+    std::string c_name = c_flat(name) + "_" + key;
     while (class_ids_.count(c_name)) c_name += "_";
     ClassId id = classes_.size();
     Class c;
     c.name = template_display(name, vals);
+    c.ns = ns_of(name);
     c.c_name = c_name;
     c.key = c_name;
     c.tmpl = name;
@@ -949,6 +952,9 @@ ClassId Sema::closure_class(const ast::Lambda& l, const std::vector<ClosureField
     c.key = key;
     c.span = l.span;
     c.is_closure = true;
+    c.ns = cx_.ns;
+    c.static_locals = std::move(lambda_statics_);
+    lambda_statics_.clear();
     c.lambda_scope = access_class();
     c.lambda_this = this_cls;
     c.lambda_this_const = this_const;
@@ -1084,6 +1090,7 @@ FnId Sema::instantiate_function(const std::string& name, size_t index, const std
     f.from_variadic = !tparams.empty() && tparams.back().is_pack;
     f.lazy = true;
     f.context = ctx;
+    f.ns = fd.ns;
     std::string base = fd.name.is_operator ? "op_" + op_word(fd.name.name, f.params.size() == 1) : c_safe(name);
     f.c_name = base + (several ? "_t" + std::to_string(index) : "") + "_" + key;
     (void)span;

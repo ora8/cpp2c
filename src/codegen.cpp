@@ -530,6 +530,37 @@ bool ends_with_jump(const std::vector<TStmt>& list) {
 }
 
 /// Run time of exceptions; only part of the output if the program uses `throw` or `try`.
+const char* const STATICS = R"(
+/* ---- Static local objects ----
+   Registered when they are constructed; destroyed at the end of `main` in reverse order. */
+struct cpp_static {
+    void *obj;
+    void (*dtor)(void *);
+};
+static struct cpp_static *cpp_statics;
+static size_t cpp_statics_n;
+
+static CPP_UNUSED void cpp_static_push(void *obj, void (*dtor)(void *)) {
+    cpp_statics = realloc(cpp_statics, (cpp_statics_n + 1) * sizeof *cpp_statics);
+    if (!cpp_statics) {
+        fputs("cpp2c: out of memory\n", stderr);
+        abort();
+    }
+    cpp_statics[cpp_statics_n].obj = obj;
+    cpp_statics[cpp_statics_n].dtor = dtor;
+    cpp_statics_n++;
+}
+
+static CPP_UNUSED void cpp_statics_run(void) {
+    while (cpp_statics_n > 0) {
+        struct cpp_static s = cpp_statics[--cpp_statics_n];
+        s.dtor(s.obj);
+    }
+    free(cpp_statics);
+    cpp_statics = NULL;
+}
+)";
+
 const char* const EXCEPTIONS = R"(
 /* ---- Exceptions ----
    `throw` hands a copy of the value on the heap to cpp_throw. It destroys the objects that were
@@ -700,6 +731,7 @@ public:
     std::string run() {
         out_ = PRELUDE;
         if (p_.exceptions) out_ += EXCEPTIONS;
+        if (p_.statics) out_ += STATICS;
         program();
         return out_;
     }
@@ -861,7 +893,7 @@ private:
             headers.push_back(header(f));
             if (!f.is_main) line(headers.back() + ";");
         }
-        if (p_.exceptions) exception_tables();
+        if (p_.exceptions || p_.statics) exception_tables();
 
         bool any_poly = false;
         for (ClassId id : p_.class_order) any_poly = any_poly || p_.classes[id].vtable.has_value();
@@ -1237,7 +1269,7 @@ private:
         apply_init(d, s.ty, *s.init);
         end_full_expr();
         // with exceptions: if the constructor throws later, this base or member is destroyed
-        if (p_.exceptions && !scopes_.empty()) {
+        if (p_.exceptions && !scopes_.empty() && s.name == "@part") {
             track(d, s.ty);
             scopes_.back().emplace_back("@part " + d, s.ty);
         }
@@ -1436,8 +1468,9 @@ private:
 
     void expr_stmt(const TExprP& e) {
         std::string s = expr(e);
-        bool skip = s.empty() || e->kind == TKind::Print || e->kind == TKind::Construct || e->kind == TKind::Var ||
-                    e->kind == TKind::Lit || (e->ty.is_class() && !e->lvalue) ||
+        bool skip = s.empty() || e->kind == TKind::Print || e->kind == TKind::Construct ||
+                    e->kind == TKind::Var || (e->kind == TKind::Lit && !e->ty.is_void()) ||
+                    (e->ty.is_class() && !e->lvalue) ||
                     (e->kind == TKind::ClassAssign && !p_.classes[e->cls].assign);
         if (skip) return;
         bool direct = e->kind == TKind::Call || e->kind == TKind::VCall || e->kind == TKind::Assign ||
@@ -1745,6 +1778,10 @@ private:
 
     /// `std::initializer_list<X>`: the elements in a hidden array (objects are destroyed at
     /// the end of the full expression, like other temporaries), then the list object itself.
+    std::string texpr_brace_args(const TExprP&) {
+        throw std::logic_error("cpp2c: `{...}` argument left over");
+    }
+
     std::string texpr_init_list(const TExprP& e) {
         const Type& elem = e->args[0].ty;
         std::string arr = fresh("_il");

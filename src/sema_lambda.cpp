@@ -233,8 +233,13 @@ TExprP Sema::expr_lambda(const ast::Expr& e) {
 
     bool needs_this = free.uses_this;
     Span this_span = free.this_span;
+    std::map<std::string, Local> statics;
     for (const auto& [n, span] : free.names) {
         if (captured(n)) continue;
+        if (const Local* l = lookup_local(n); l && l->is_static) {  // used directly, as in C++
+            statics[n] = *l;
+            continue;
+        }
         if (TExprP v = source(n, span)) {
             if (l.def == ast::Lambda::None) {
                 // a constant needs no capture in C++: copying it changes nothing
@@ -283,6 +288,7 @@ TExprP Sema::expr_lambda(const ast::Expr& e) {
     if (auto it = closures_.find(&e); it != closures_.end()) {
         c = it->second;
     } else {
+        lambda_statics_ = std::move(statics);
         c = closure_class(l, fields, capture_this ? this_cls : std::nullopt, this_const);
         closures_[&e] = c;
     }
@@ -291,6 +297,61 @@ TExprP Sema::expr_lambda(const ast::Expr& e) {
     x->cls = c;
     x->init = aggregate_init(c, values, e.span);
     return x;
+}
+
+/// `std::function<void()> f = run;` or `apply(run)`: cpp2c has no function pointers, so a
+/// function used as a value becomes a lambda without captures that calls it:
+/// `[](A a) { return run(a); }` (one closure class per function).
+TExprP Sema::function_value(const std::string& q, Span span) {
+    const std::vector<FnId>& fs = free_fns_.at(q);
+    if (fs.size() != 1) fail("the overloaded function `" + q + "` cannot be used as a value", span);
+    FnId f = fs[0];
+    auto it = function_values_.find(f);
+    if (it == function_values_.end()) {
+        ensure_return_type(f, span);
+        auto resolved = [](const Type& t) {
+            ast::AType a = ast::AType::simple(ast::AType::Resolved);
+            a.resolved = make_ref_count_ptr<const Type>(t);
+            return a;
+        };
+        auto node = [&](ast::EK kind) {
+            auto e = make_arena_unique<ast::Expr>();
+            e->kind = kind;
+            e->span = span;
+            return e;
+        };
+        ast::Lambda l;
+        l.span = span;
+        l.fn.name.is_operator = true;
+        l.fn.name.name = "()";
+        l.fn.is_const = true;
+        l.fn.span = span;
+        ast::ExprP call = node(ast::EK::Call);
+        call->a = node(ast::EK::Name);
+        call->a->s1 = q;
+        for (size_t i = 0; i < funcs_[f].params.size(); ++i) {
+            ast::ParamDecl p;
+            p.name = "arg" + std::to_string(i);
+            p.ty = resolved(funcs_[f].params[i].ty);
+            p.span = span;
+            l.fn.params.push_back(std::move(p));
+            call->args.push_back(node(ast::EK::Name));
+            call->args.back()->s1 = "arg" + std::to_string(i);
+        }
+        const Type ret = funcs_[f].ret;
+        l.fn.ret = resolved(ret);
+        auto st = make_arena_unique<ast::Stmt>();
+        st->span = span;
+        st->kind = ret.is_void() ? ast::SK::Expr : ast::SK::Return;
+        st->e = std::move(call);
+        l.fn.body = std::make_unique<ast::Block>();
+        l.fn.body->span = span;
+        l.fn.body->stmts.push_back(std::move(st));
+        ast::ExprP e = node(ast::EK::Lambda);
+        e->lambda = make_ref_count_ptr<const ast::Lambda>(std::move(l));
+        it = function_values_.emplace(f, std::move(e)).first;
+    }
+    return expr_lambda(*it->second);
 }
 
 }  // namespace cpp2c::sema

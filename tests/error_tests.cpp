@@ -415,4 +415,18 @@ TEST(exceptions) {
         ok("#include <stdexcept>\nint main() { try { throw std::runtime_error(\"x\"); } catch (...) { } }"));
 }
 
+TEST(namespaces_and_static_locals) {
+    expect("namespace a { int f() { return 1; } } int main() { return a::g(); }", "unknown function `a::g`");
+    expect("namespace a { int f() { return 1; } } int main() { return f(); }", "unknown function `f`");
+    expect("namespace a { struct S {}; } int main() { S s; }", "unknown type `S`");
+    expect("using namespace nowhere; int main() {}", "unknown namespace `nowhere`");
+    expect("int main() { static auto x = 1; return x; }", "static local variables need a type");
+    expect("int f(int); int f(double); int main() { auto h = f; return 0; }",
+           "the overloaded function `f` cannot be used as a value");
+    expect("void take(int& r); int main() { take({1}); }", "no matching overload of `take` for ({...})");
+    CHECK(
+        ok("namespace a { namespace b { int f() { return 1; } } } namespace c = a::b;"
+           "int main() { using namespace a; static int n = b::f(); return n + c::f(); }"));
+}
+
 TEST_MAIN

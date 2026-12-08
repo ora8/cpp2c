@@ -41,6 +41,8 @@ using FnId = std::size_t;
 
 /// Makes a C++ identifier safe to use as a C identifier.
 std::string c_safe(const std::string& name);
+/// `a::b::K` → `a_b_K` (names of namespaces in C).
+std::string c_flat(const std::string& name);
 std::string op_word(const std::string& sym, bool unary);
 
 struct FieldInfo {
@@ -131,6 +133,21 @@ struct MemberTemplate {
     std::map<std::string, FnId> instances;
 };
 
+/// How a local variable is stored in the C code.
+enum class LocalMode {
+    Direct,  // directly
+    Deref,   // as a pointer (references, class parameters by value)
+};
+
+struct Local {
+    Type ty;
+    bool konst = false;
+    std::string c_name;
+    LocalMode mode = LocalMode::Direct;
+    bool is_ref = false;     // a reference (not an object of its own: `return r;` does not move)
+    bool is_static = false;  // static local variable: lambdas use it without capturing it
+};
+
 struct Class {
     std::string name;    // for messages, for instances e.g. `Stack<int>`
     std::string c_name;  // name in C, e.g. `Stack_i`
@@ -158,6 +175,8 @@ struct Class {
          trivial_assign = false, aggregate = false;
     // Closure class of a lambda
     bool is_closure = false;
+    std::string ns;  // namespace of the class (`a::b`; empty: global): scope of its methods
+    std::map<std::string, Local> static_locals;  // closure: static locals of the enclosing function it uses
     std::optional<ClassId> lambda_scope;  // class whose method contains the lambda (for access rights)
     std::optional<ClassId> lambda_this;   // captured `this` (field `__this`): its class
     bool lambda_this_const = false;
@@ -211,6 +230,7 @@ struct Func {
     bool lazy = false;           // translate only if used (template instances)
     bool used = false;
     std::string context;         // suffix for error messages, e.g. "in the instantiation of ..."
+    std::string ns;              // free function: the namespace it is declared in
     Span span;
 
     std::vector<Type> param_types() const {
@@ -232,20 +252,6 @@ struct GlobalVar {
     bool prepared = false;  // objects: initialization already translated
 };
 
-/// How a local variable is stored in the C code.
-enum class LocalMode {
-    Direct,  // directly
-    Deref,   // as a pointer (references, class parameters by value)
-};
-
-struct Local {
-    Type ty;
-    bool konst = false;
-    std::string c_name;
-    LocalMode mode = LocalMode::Direct;
-    bool is_ref = false;  // a reference (not an object of its own: `return r;` does not move)
-};
-
 /// Context of the function currently being checked.
 struct Ctx {
     std::optional<size_t> fid;  // function being checked
@@ -257,6 +263,7 @@ struct Ctx {
     std::vector<std::map<std::string, Local>> scopes{1};
     int loops = 0;
     std::string fn_name;
+    std::string ns;   // namespace whose names are visible without qualification
     TExprP this_ptr;  // set: `this` is this pointer (members of the enclosing class in a lambda)
 };
 
@@ -412,6 +419,16 @@ private:
     std::vector<Param> resolve_params(const std::vector<ast::ParamDecl>& params);
     FnId add_func(Func f);
     void declare_item(const ast::Item& item);
+
+    // ----- Namespaces -----
+    std::set<std::string> namespaces_;
+    std::map<std::string, std::vector<std::string>> using_dirs_;
+    std::map<std::string, std::map<std::string, std::string>> using_decls_;
+    /// `a::b::f` → `a::b` (the namespace part of a qualified name; classes are skipped).
+    std::string ns_of(const std::string& q) const;
+    /// A function, function template or global variable named `n` as seen from the current
+    /// namespace: `a::b::n`, `a::n`, `n`, or through `using`. Unchanged if there is none.
+    std::string find_ns(const std::string& n) const;
     FnId declare_free(const ast::FuncDecl& f);
     void declare_class(const ast::ClassDecl& decl);
     ClassId register_nested(ClassId outer, const ast::ClassDecl& decl, Access access);
@@ -449,6 +466,8 @@ private:
     void check_access(ClassId owner, Access access, const std::string& what, Span span) const;
     void require_defined(ClassId owner, const StaticInfo& st, Span span) const;
     std::optional<int> rank(const TExprP& e, const Type& to) const;
+    /// `{args}` as an argument for a parameter of type `to`
+    std::optional<int> brace_rank(const TExprP& e, const Type& to) const;
     TExprP convert(const TExprP& e, const Type& to, Span span);
     TExprP class_value(const TExprP& e, ClassId to, Span span) const;
     TExprP as_xvalue(const TExprP& e);
@@ -498,6 +517,7 @@ private:
     TExprP expr_sizeof_pack(const ast::Expr& e);
     TExprP expr_comma(const ast::Expr& e);
     TExprP expr_lambda(const ast::Expr& e);
+    TExprP expr_brace_list(const ast::Expr& e);
     TExprP expr_throw(const ast::Expr& e);
     TExprP cond(const ast::Expr& e);
     TExprP name_expr(const std::string& name, Span span);
@@ -551,6 +571,14 @@ private:
     std::set<std::string> exc_type_names_;
     std::optional<ClassId> destroy_of(const Type& ty) const;
     void var_decl(const ast::VarDecl& d, std::vector<TStmt>& out);
+    void static_local(const ast::VarDecl& d, std::vector<TStmt>& out);
+    std::vector<TGlobal> static_globals_;  // storage of static local variables (and their guards)
+    std::set<std::string> static_names_;
+    std::map<std::string, Local> lambda_statics_;  // for the next closure class
+    /// A function name used as a value: a lambda without captures that calls it.
+    TExprP function_value(const std::string& q, Span span);
+    std::map<FnId, ast::ExprP> function_values_;
+    bool static_objects_ = false;  // static local objects with a destructor exist
     void ref_decl(const ast::VarDecl& d, const Type& t, bool c, std::vector<TStmt>& out, bool rvalue = false);
     void bind_ref(const std::string& name, const Type& t, bool c, const TExprP& v, Span span, Span espan,
                   std::vector<TStmt>& out, bool rvalue = false);

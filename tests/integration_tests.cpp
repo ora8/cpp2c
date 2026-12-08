@@ -1001,4 +1001,369 @@ TEST(uncaught_exception_terminates_like_gpp) {
                                 "  what():  index 7\n"));
 }
 
+TEST(namespaces_nested_aliases_and_using) {
+    like_gpp("namespaces", R"cpp(#include <iostream>
+#include <string>
+#include <vector>
+
+                                 namespace geo {
+                                 const double scale = 2.0;
+                                 int created = 0;
+
+                                 struct Point {
+                                     double x, y;
+                                     Point(double x, double y) : x(x), y(y) { ++created; }
+                                     double norm2() const { return x * x + y * y; }
+                                 };
+
+                                 double dot(const Point& a, const Point& b) {
+                                     return a.x * b.x + a.y * b.y;
+                                 }
+                                 Point scaled(const Point& p) {
+                                     return Point(p.x * scale, p.y * scale);
+                                 }
+
+                                 std::ostream& operator<<(std::ostream& os, const Point& p) {
+                                     return os << "(" << p.x << ", " << p.y << ")";
+                                 }
+
+                                 template <typename T>
+                                 T twice(T v) {
+                                     return v + v;
+                                 }
+
+                                 template <typename T>
+                                 class Box {
+                                 public:
+                                     explicit Box(T v) : v_(v) {}
+                                     T get() const { return twice(v_); }
+
+                                 private:
+                                     T v_;
+                                 };
+
+                                 namespace detail {
+                                 int helper(int x) {
+                                     return x * 10;
+                                 }
+                                 }  // namespace detail
+
+                                 int use_helper(int x) {
+                                     return detail::helper(x) + 1;
+                                 }
+                                 }  // namespace geo
+
+                                 namespace util::text {
+                                 std::string shout(const std::string& s) {
+                                     return s + "!";
+                                 }
+                                 }  // namespace util::text
+
+                                 namespace geo {
+                                 int more() {
+                                     return use_helper(2) + created;
+                                 }
+                                 }  // namespace geo
+
+                                 int helper(int x) {
+                                     return x;
+                                 }  // a different one
+
+                                 namespace g = geo;
+
+                                 int main() {
+                                     geo::Point p(1, 2);
+                                     geo::Point q = geo::scaled(p);
+                                     std::cout << p << " " << q << " " << geo::dot(p, q) << " " << q.norm2() << "\n";
+                                     std::cout << geo::twice(21) << " " << geo::Box<int>(4).get() << " "
+                                               << geo::Box<std::string>("ab").get() << "\n";
+                                     std::cout << geo::use_helper(3) << " " << helper(3) << " "
+                                               << geo::detail::helper(1) << " " << g::more() << "\n";
+                                     std::cout << util::text::shout("hi") << " " << geo::created << " " << g::scale << "\n";
+                                     {
+                                         using namespace geo;
+                                         Point r(3, 4);
+                                         std::cout << r.norm2() << " " << dot(r, r) << "\n";
+                                     }
+                                     using util::text::shout;
+                                     std::cout << shout("done") << "\n";
+                                 })cpp");
+}
+
+TEST(namespaces_out_of_line_members_inheritance_and_exceptions) {
+    like_gpp("namespaces_members", R"cpp(#include <iostream>
+#include <string>
+#include <functional>
+#include <stdexcept>
+
+                                         namespace zoo {
+                                         class Animal {
+                                         public:
+                                             explicit Animal(const std::string& n);
+                                             virtual ~Animal() {}
+                                             virtual std::string sound() const = 0;
+                                             std::string name() const;
+                                             static int count;
+                                             struct Tag {
+                                                 int id;
+                                                 std::string label() const;
+                                             };
+
+                                         private:
+                                             std::string name_;
+                                         };
+
+                                         std::string describe(const Animal& a);
+                                         int answer();
+
+                                         template <typename T>
+                                         class Pair {
+                                         public:
+                                             Pair(T a, T b);
+                                             T sum() const;
+
+                                         private:
+                                             T a_, b_;
+                                         };
+                                         }  // namespace zoo
+
+                                         int zoo::Animal::count = 0;
+                                         zoo::Animal::Animal(const std::string& n) : name_(n) {
+                                             ++count;
+                                         }
+                                         std::string zoo::Animal::name() const {
+                                             return name_;
+                                         }
+                                         std::string zoo::Animal::Tag::label() const {
+                                             return "tag" + std::to_string(id);
+                                         }
+                                         int zoo::answer() {
+                                             return 42;
+                                         }
+
+                                         namespace zoo {
+                                         std::string describe(const Animal& a) {
+                                             return a.name() + " says " + a.sound();
+                                         }
+                                         template <typename T>
+                                         Pair<T>::Pair(T a, T b) : a_(a), b_(b) {}
+                                         template <typename T>
+                                         T Pair<T>::sum() const {
+                                             return a_ + b_;
+                                         }
+                                         }  // namespace zoo
+
+                                         namespace farm {
+                                         class Cow : public zoo::Animal {
+                                         public:
+                                             Cow() : zoo::Animal("cow") {}
+                                             std::string sound() const override { return "moo"; }
+                                         };
+
+                                         struct Error {
+                                             int code;
+                                         };
+
+                                         using zoo::describe;
+
+                                         int apply(const std::function<int(int)>& f) {
+                                             return f(zoo::answer());
+                                         }
+
+                                         int run() {
+                                             int base = 1;
+                                             return apply([&](int x) { return x + base + zoo::Animal::count; });
+                                         }
+
+                                         Cow global_cow;
+                                         }  // namespace farm
+
+                                         using namespace farm;
+
+                                         int main() {
+                                             Cow c;
+                                             std::cout << describe(c) << " " << zoo::Animal::count << "\n";
+                                             zoo::Animal::Tag t{7};
+                                             std::cout << t.label() << " " << zoo::Pair<int>(3, 4).sum() << " " << run() << "\n";
+                                             std::cout << global_cow.name() << "\n";
+                                             try {
+                                                 throw farm::Error{5};
+                                             } catch (const Error& e) {
+                                                 std::cout << "caught " << e.code << "\n";
+                                             }
+                                             zoo::Animal* p = new Cow();
+                                             std::cout << p->sound() << "\n";
+                                             delete p;
+                                         })cpp");
+}
+
+TEST(static_local_variables) {
+    like_gpp("static_locals", R"cpp(#include <iostream>
+#include <string>
+#include <vector>
+
+                                    struct Noisy {
+                                        std::string name;
+                                        Noisy(const char* n) : name(n) { std::cout << "ctor " << name << "\n"; }
+                                        ~Noisy() { std::cout << "dtor " << name << "\n"; }
+                                    };
+
+                                    Noisy global("global");
+
+                                    int counter() {
+                                        static int n = 0;
+                                        return ++n;
+                                    }
+
+                                    int fib_calls() {
+                                        static int calls = counter() * 100;  // not a constant: initialized on
+                                                                             // the first call
+                                        return ++calls;
+                                    }
+
+                                    std::vector<std::string>& registry() {
+                                        static std::vector<std::string> names;
+                                        return names;
+                                    }
+
+                                    const Noisy& lazy(bool use) {
+                                        if (!use) {
+                                            static Noisy never("never");
+                                            return never;
+                                        }
+                                        static Noisy once("once");
+                                        return once;
+                                    }
+
+                                    template <typename T>
+                                    int per_type() {
+                                        static int k = 0;
+                                        return ++k;
+                                    }
+
+                                    struct Widget {
+                                        static Widget& instance() {
+                                            static Widget w;
+                                            return w;
+                                        }
+                                        int hits = 0;
+                                    };
+
+                                    int main() {
+                                        std::cout << "main\n";
+                                        counter();
+                                        counter();
+                                        std::cout << counter() << " " << fib_calls() << " " << fib_calls() << "\n";
+                                        registry().push_back("a");
+                                        registry().push_back("b");
+                                        std::cout << registry().size() << "\n";
+                                        std::cout << lazy(true).name << " " << lazy(true).name << "\n";
+                                        std::cout << per_type<int>() << per_type<int>() << per_type<double>() << "\n";
+                                        Widget::instance().hits++;
+                                        Widget::instance().hits++;
+                                        std::cout << Widget::instance().hits << "\n";
+                                        static Noisy in_main("in_main");
+                                        static const char* text = "text";
+                                        static double table[3] = {1.5, 2.5, 3.5};
+                                        std::cout << text << " " << table[1] << "\n";
+                                        auto f = [] {
+                                            static int calls = 0;
+                                            return ++calls;
+                                        };
+                                        f();
+                                        std::cout << f() << "\n";
+                                        std::cout << "end\n";
+                                    })cpp");
+    like_gpp("static_locals_in_lambdas", R"cpp(#include <iostream>
+                                               int f() {
+                                                   static int n = 0;
+                                                   auto a = [] { return ++n; };
+                                                   auto b = [=] { return ++n; };
+                                                   a();
+                                                   b();
+                                                   return n;
+                                               }
+                                               int main() {
+                                                   std::cout << f() << f() << "\n";
+                                               })cpp");
+}
+
+TEST(function_names_as_values_and_brace_arguments) {
+    like_gpp("function_values", R"cpp(#include <functional>
+#include <iostream>
+#include <string>
+                                      namespace util {
+                                      int twice(int x) {
+                                          return 2 * x;
+                                      }
+                                      std::string greet(const std::string& n) {
+                                          return "hi " + n;
+                                      }
+                                      }  // namespace util
+                                      void hello() {
+                                          std::cout << "hello\n";
+                                      }
+                                      template <typename F>
+                                      int apply(F f, int x) {
+                                          return f(x);
+                                      }
+                                      int main() {
+                                          std::function<int(int)> f = util::twice;
+                                          std::function<std::string(const std::string&)> g = util::greet;
+                                          std::function<void()> h = hello;
+                                          h();
+                                          std::cout << f(4) << " " << g("bob") << " " << apply(util::twice, 5) << "\n";
+                                          std::function<void()> empty;
+                                          try {
+                                              empty();
+                                          } catch (const std::bad_function_call& e) {
+                                              std::cout << e.what() << "\n";
+                                          }
+                                      })cpp");
+    like_gpp("brace_arguments", R"cpp(#include <iostream>
+#include <string>
+#include <vector>
+                                      struct P {
+                                          int x;
+                                          std::string s;
+                                      };
+                                      struct Q {
+                                          Q(int a, int b) : v(a * 10 + b) {}
+                                          int v;
+                                      };
+                                      int sum(const std::vector<int>& v) {
+                                          int s = 0;
+                                          for (int x : v) s += x;
+                                          return s;
+                                      }
+                                      int q(Q x) {
+                                          return x.v;
+                                      }
+                                      int one(int x) {
+                                          return x;
+                                      }
+                                      std::string both(const P& p, Q z) {
+                                          return p.s + std::to_string(p.x + z.v);
+                                      }
+                                      int main() {
+                                          std::vector<P> ps;
+                                          ps.push_back({1, "one"});
+                                          ps.push_back({2, "two"});
+                                          std::cout << ps.size() << " " << ps[1].s << " " << sum({1, 2, 3, 4})
+                                                    << " " << q({3, 4}) << " " << one({7}) << "\n";
+                                          std::cout << both({5, "x"}, {1, 2}) << "\n";
+                                      })cpp");
+}
+
+TEST(own_test_framework_header) {
+    // tests/test.hpp: namespaces, a static local registry, functions registered as callbacks
+    std::string out = like_gpp("uses_test_hpp", R"(#include "test.hpp"
+        int add(int a, int b) { return a + b; }
+        TEST(addition) { CHECK(add(1, 2) == 3); CHECK_EQ(add(2, 2), 4); }
+        TEST(strings) { std::string s = "ab"; CHECK_EQ(s + "c", std::string("abc")); }
+        TEST_MAIN)",
+                               std::string(CPP2C_SOURCE_DIR) + "/tests");
+    CHECK_EQ(out, std::string("ok     addition\nok     strings\n\n2 of 2 tests passed\n"));
+}
+
 TEST_MAIN

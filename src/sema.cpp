@@ -42,7 +42,56 @@ bool starts_with(const std::string& s, const std::string& p) { return s.rfind(p,
 
 }  // namespace
 
+std::string c_flat(const std::string& name) {
+    std::string out;
+    for (size_t i = 0; i < name.size(); ++i) {
+        if (name.compare(i, 2, "::") == 0) {
+            out += '_';
+            ++i;
+        } else {
+            out += name[i];
+        }
+    }
+    return out;
+}
+
+std::string Sema::ns_of(const std::string& q) const {
+    std::string p = q;
+    for (;;) {
+        size_t k = p.rfind("::");
+        if (k == std::string::npos) return "";
+        p = p.substr(0, k);
+        if (namespaces_.count(p)) return p;
+    }
+}
+
+std::string Sema::find_ns(const std::string& n) const {
+    auto has = [&](const std::string& q) {
+        return globals_.count(q) || free_fns_.count(q) || fn_templates_.count(q);
+    };
+    // `n` in the namespace `p`: declared there, by `using p2::n;` there, or (`using namespace x;`) in `x`
+    std::function<std::optional<std::string>(const std::string&, int)> in =
+        [&](const std::string& p, int depth) -> std::optional<std::string> {
+        std::string q = p.empty() ? n : p + "::" + n;
+        if (has(q)) return q;
+        if (auto d = using_decls_.find(p); d != using_decls_.end())
+            if (auto a = d->second.find(n); a != d->second.end() && has(a->second)) return a->second;
+        if (auto u = using_dirs_.find(p); u != using_dirs_.end() && depth < 8)
+            for (const auto& x : u->second)
+                if (auto r = in(x, depth + 1)) return r;
+        return std::nullopt;
+    };
+    std::string p = cx_.ns;
+    for (;;) {
+        if (auto r = in(p, 0)) return *r;
+        if (p.empty()) return n;
+        size_t k = p.rfind("::");
+        p = k == std::string::npos ? "" : p.substr(0, k);
+    }
+}
+
 std::string c_safe(const std::string& name) {
+    if (name.find("::") != std::string::npos) return c_flat(name);
     // hash set instead of linear search: c_safe runs for every local name and every field.
     static const std::unordered_set<std::string_view> reserved_names(std::begin(C_RESERVED), std::end(C_RESERVED));
     bool reserved = reserved_names.count(name) > 0;
@@ -74,14 +123,20 @@ TProgram Sema::run(const ast::Program& program) {
     auto arena = std::make_shared<Arena>();
     ArenaScope scope(*arena);
     add_builtins();
+    namespaces_ = program.namespaces;
+    using_dirs_ = program.using_dirs;
+    using_decls_ = program.using_decls;
     for (const auto& item : program.items) {
-        if (item.kind == ast::IK::Class && !item.is_template && !class_ids_.count(item.cls.name) &&
-            item.cls.name.find("::") == std::string::npos) {
-            class_ids_[item.cls.name] = classes_.size();
+        // top-level classes, also those of namespaces (`test::Case`); not nested ones (`Outer::Inner`)
+        const std::string& n = item.cls.name;
+        if (item.kind == ast::IK::Class && !item.is_template && !class_ids_.count(n) &&
+            (n.find("::") == std::string::npos || namespaces_.count(n.substr(0, n.rfind("::"))))) {
+            class_ids_[n] = classes_.size();
             Class c;
-            c.name = item.cls.name;
-            c.c_name = item.cls.name;
-            c.key = item.cls.name;
+            c.name = n;
+            c.c_name = c_flat(n);
+            c.key = n;
+            c.ns = ns_of(n);
             c.span = item.cls.span;
             classes_.push_back(std::move(c));
         }
@@ -409,7 +464,7 @@ FnId Sema::declare_free(const ast::FuncDecl& f) {
     bool auto_ret = f.ret.kind == ast::AType::Auto;
     Type ret = auto_ret ? Type::void_() : object_type(resolve_type(f.ret, f.span), f.span);
     if (ret.is(TypeKind::Array)) fail("functions cannot return arrays", f.span);
-    if (f.is_static) fail("`static` on free functions is not supported", f.span);
+    // `static` (internal linkage) changes nothing in a program of one translation unit
     if (f.name.is_operator) {
         const std::string& op = f.name.name;
         bool ok = op == "!"                               ? params.size() == 1
@@ -466,6 +521,7 @@ FnId Sema::declare_free(const ast::FuncDecl& f) {
     func.params = std::move(params);
     func.ret = ret;
     func.auto_ret = auto_ret;
+    func.ns = f.ns;
     if (f.body) func.body = Body{nullptr, f.body.get()};
     FnId id = add_func(std::move(func));
     free_fns_[name].push_back(id);
@@ -482,6 +538,7 @@ ClassId Sema::register_nested(ClassId outer, const ast::ClassDecl& decl, Access 
     c.c_name = classes_[outer].c_name + "_" + simple;
     c.key = decl.name;
     c.outer = outer;
+    c.ns = classes_[outer].ns;
     c.member_access = access;
     c.span = decl.span;
     ClassId id = classes_.size();
@@ -507,6 +564,7 @@ void Sema::declare_class(const ast::ClassDecl& decl) {
         ~CtxGuard() { ref = std::move(saved); }
     } guard{cx_, std::move(cx_)};
     cx_ = Ctx{};
+    cx_.ns = classes_[id].ns;
     if (classes_[id].defined) fail("class `" + decl.name + "` is defined more than once", decl.span);
     if (decl.base) {
         if (decl.base->access != Access::Public) {
@@ -1211,6 +1269,7 @@ TProgram Sema::check_all() {
             for (const auto& name : global_order_) {
                 const GlobalVar g = globals_.at(name);
                 if (g.ty.is_class()) continue;  // objects: below, once they are used
+                cx_.ns = ns_of(name);
                 guarded([&] {
                     prog.globals.push_back(TGlobal{g.c_name, g.ty, constant_init(g.ty, g.init, g.konst, g.span)});
                 });
@@ -1233,6 +1292,7 @@ TProgram Sema::check_all() {
             g.prepared = true;
             progress = true;
             cx_ = Ctx{};
+            cx_.ns = ns_of(name);
             guarded([&] {
                 std::vector<TStmt> init, destroy;
                 global_object(name, init, destroy);
@@ -1258,6 +1318,16 @@ TProgram Sema::check_all() {
             f.body = std::move(body);
             f.epilogue = std::move(epilogue);
         }
+    }
+    prog.globals.insert(prog.globals.end(), static_globals_.begin(), static_globals_.end());
+    if (static_objects_) {
+        prog.statics = true;
+        // destroyed before the global objects (which were constructed before them)
+        TStmt run;  // `cpp_statics_run();`
+        run.kind = TSK::Expr;
+        run.e = mk_text(TKind::Lit, "cpp_statics_run()", Type::void_());
+        for (auto& f : prog.functions)
+            if (f.is_main) f.epilogue.insert(f.epilogue.begin(), run);
     }
     for (ClassId id = 0; id < classes_.size(); ++id) prog.classes.push_back(layout(id));
     prog.class_order = class_order_;

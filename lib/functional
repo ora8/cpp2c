@@ -5,8 +5,16 @@
 // stored (a lambda, a function object) is copied into a `__callable_impl<F, R, Args...>`
 // on the heap, and the `function` only knows its base class `__callable<R, Args...>`.
 // Calls go through the virtual `call`, copies through the virtual `clone`. (cpp2c has
-// no function pointers: wrap a plain function in a lambda, `[](int x) { return f(x); }`.)
+// no function pointers: a function name used as a value becomes a lambda that calls it.)
 #pragma once
+
+#include <exception>
+
+/// Thrown when an empty `std::function` is called.
+class bad_function_call : public exception {
+public:
+    const char* what() const override { return "bad_function_call"; }
+};
 
 template <typename R, typename... Args>
 class __callable {
@@ -56,11 +64,7 @@ public:
     }
 
     R operator()(Args... args) const {
-        if (!c_) {
-            cerr << "terminate called after throwing an instance of 'std::bad_function_call'\n"
-                 << "  what():  bad_function_call\n";
-            abort();
-        }
+        if (!c_) throw bad_function_call();
         return c_->call(args...);
     }
     explicit operator bool() const { return c_ != nullptr; }
