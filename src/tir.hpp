@@ -157,6 +157,7 @@ struct ClassLayout {
     std::optional<ClassId> base;
     bool owns_vptr = false;
     std::vector<std::pair<std::string, Type>> fields;
+    std::vector<int> union_groups;  // per field: > 0 = member of an anonymous union
     std::optional<std::vector<VSlot>> vtable;
     std::optional<std::string> copy;    // missing = trivial (struct assignment)
     std::optional<std::string> assign;  // implicit assignment; missing = trivial

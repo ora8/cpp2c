@@ -82,6 +82,7 @@ public:
             case EK::Fold: return self.expr_fold(e, args...);
             case EK::SizeofPack: return self.expr_sizeof_pack(e, args...);
             case EK::Comma: return self.expr_comma(e, args...);
+            case EK::Lambda: return self.expr_lambda(e, args...);
         }
         detail::bad_kind();
     }
@@ -111,6 +112,7 @@ public:
     R expr_fold(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
     R expr_sizeof_pack(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
     R expr_comma(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
+    R expr_lambda(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
 };
 
 /// Visitor over statements (`SK`). Handlers: `stmt_<kind>(const Stmt&, Args...)`.

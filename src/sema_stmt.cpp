@@ -369,7 +369,7 @@ void Sema::var_decl(const ast::VarDecl& d, std::vector<TStmt>& out) {
         bind_ref(d.name, v->ty, d.ty.konst || v->konst, v, span, span, out);
         return;
     }
-    Type ty = resolve_type(d.ty, span);
+    Type ty = object_type(resolve_type(d.ty, span), span);
     if (ty.is(TypeKind::Ref)) {
         ref_decl(d, ty.elem(), ty.konst, out);
         return;
@@ -390,9 +390,13 @@ void Sema::var_decl(const ast::VarDecl& d, std::vector<TStmt>& out) {
     if (d.konst && d.init.kind == ast::Init::None && !ty.is_class()) {
         fail("`const` variable `" + d.name + "` must be initialized", span);
     }
+    // An object is in scope in its own initializer, as in C++: a lambda can capture it
+    // (`std::function<int(int)> fib = [&](int n) { ... fib(n - 1) ... };`).
+    std::string name;
+    if (ty.is_class()) name = declare_local(d.name, ty, d.konst, LocalMode::Direct, span);
     VarInitP init = init_for(ty, d.init, span);
     auto destroy = destroy_of(ty);
-    std::string name = declare_local(d.name, ty, d.konst, LocalMode::Direct, span);
+    if (!ty.is_class()) name = declare_local(d.name, ty, d.konst, LocalMode::Direct, span);
     out.push_back(decl_stmt(name, ty, init, destroy));
 }
 
@@ -613,9 +617,20 @@ std::vector<TStmt> Sema::ctor_prologue(ClassId c, const std::vector<ast::MemInit
     }
     for (const auto& f : cls.fields) {
         VarInitP init;
-        if (const ast::MemInit* mi = find(f.name)) {
-            if (f.ty.is_class()) {
-                init = ctor_init(f.ty.cls, exprs(mi->args), false, mi->span);
+        if (f.union_group && find(f.name)) {
+            for (const auto& g : cls.fields)
+                if (&g != &f && g.union_group == f.union_group && find(g.name)) {
+                    fail("only one member of a union can be initialized", find(f.name)->span);
+                }
+        }
+        if (f.union_group && !find(f.name)) {
+            init = vi(VIK::None);
+        } else if (const ast::MemInit* mi = find(f.name)) {
+            if (f.is_ref) {
+                if (mi->args.size() != 1) fail("a reference field needs exactly one initializer", mi->span);
+                init = ref_field_init(f, expr(*mi->args[0]), mi->args[0]->span);
+            } else if (f.ty.is_class()) {
+                init = ctor_init(f.ty.cls, exprs(mi->args), mi->brace, mi->span);
             } else if (f.ty.is(TypeKind::Array)) {
                 fail("array fields cannot appear in the initializer list", mi->span);
             } else if (mi->args.empty()) {
@@ -625,6 +640,8 @@ std::vector<TStmt> Sema::ctor_prologue(ClassId c, const std::vector<ast::MemInit
             } else {
                 fail("too many initializers", mi->span);
             }
+        } else if (f.is_ref) {
+            fail("reference field `" + f.name + "` is not initialized", span);
         } else if (f.init) {
             init = init_for(f.ty, *f.init, f.span);
         } else if (f.ty.is_class()) {

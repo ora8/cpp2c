@@ -144,8 +144,8 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
 - `#include "file"` searches relative to the including file, then in the `-I` paths;
   `#include <file>` searches in the `-I` paths. Known standard headers (`<iostream>`,
   `<cmath>`, …) are skipped, the library is built in. `<string>`, `<vector>`,
-  `<initializer_list>`, `<sstream>`, `<format>` and `<print>` come from cpp2c's own library
-  (see below). Other standard headers
+  `<initializer_list>`, `<sstream>`, `<format>`, `<print>` and `<functional>` come from cpp2c's
+  own library (see below). Other standard headers
   (`<map>`, `<memory>`, …) are reported as not supported.
 - `#pragma once` and classic include guards
 - `#define` / `#undef` for object-like and function-like macros, with `#` (stringizing), `##`
@@ -341,9 +341,12 @@ like user code: `vector<int>` becomes `struct vector_i` with functions such as
 - `string`: construction from `const char*`, copy, `+`, `+=`, `==`/`!=`/`<`/…, also with
   `const char*`, `size`/`length`/`empty`, `[]`, `c_str`, `push_back`/`pop_back`, `substr`,
   `find` (character or string, `string::npos`), `compare`, `reserve`/`resize`/`clear`,
-  `begin`/`end`, `<<` on `std::cout`, `to_string(long)`. Short strings (up to 15 characters)
-  live in the object itself, without `malloc` ("small string optimization", as in libstdc++);
-  longer ones grow geometrically on the heap.
+  `begin`/`end`, `<<` on `std::cout`, `to_string(long)`. A `string` is 24 bytes: an anonymous
+  union of `char small_[24]` and `{heap_, size_, cap_}`. Strings of up to 23 characters live in
+  the object itself, without `malloc` ("small string optimization"; libstdc++ keeps only 15,
+  in 32 bytes). The last byte holds `23 - length`, which is the terminating `'\0'` of a full
+  small string; the top bit of `cap_` (the same byte on x86-64) marks a heap string. Longer
+  strings grow geometrically on the heap, so `capacity()` differs from g++.
 - `vector<T>`: `vector()`, `vector(n)`, `vector(n, value)`, brace lists (`{1, 2, 3}`), copy,
   `push_back`/`pop_back`, `[]`, `front`/`back`, `size`/`empty`/`capacity`,
   `reserve`/`resize`/`clear`, `begin`/`end` (pointers), `insert`/`erase` at a position, `==`/`!=`
@@ -381,8 +384,56 @@ The library needed a few language features, which user code can use as well:
 - overloading on `const`: `T& operator[](size_t)` next to `const T& operator[](size_t) const`
 - `= delete` for constructors and methods; implicit copy constructors and assignment operators
   are deleted when those of a base class or field are
+- reference fields (`int& r;`, `const std::string& name;`, `std::ostream& out;`): stored as
+  pointers, bound in the constructor's initializer list or by an aggregate initializer; such a
+  class has no implicit default constructor and no implicit assignment
+- anonymous unions in classes (`union { char small_[16]; Large large_; };`) of numbers,
+  pointers, arrays and simple structs; they become C11 anonymous unions
+- `operator()`: objects can be called like functions, also in templates (`f(x)` with `F f`)
 - `explicit operator bool()`, used in conditions, with `!`, `&&` and `||`
 - operators `>>`, unnamed parameters
+
+## Lambdas and `<functional>`
+
+```cpp
+int total = 0;
+std::vector<int> v = {1, 2, 3};
+each(v, [&](int x) { total += x; });          // template <class F> void each(..., F f)
+auto adder = [n = 10](auto x) { return x + n; };
+std::function<int(int)> fib = [&fib](int n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); };
+std::function<int(int, int)> op = std::plus<int>();
+```
+
+A lambda becomes a closure class, as in C++: each capture is a field, the body is its
+`operator()` (`const` unless the lambda is `mutable`), and the lambda expression creates an
+object of that class:
+
+```c
+struct lambda__1 { int *total; };             /* [&] captured `total` by reference */
+static void lambda__1_op_call(struct lambda__1 *this, int x) { (*this->total) += x; }
+```
+
+- captures by value (`[x]`), by reference (`[&x]`), init captures (`[n = 0]`), `[=]` and `[&]`
+  (they capture exactly the variables the body uses), `[this]` (members of the enclosing class
+  are found through it; private members are accessible)
+- `mutable`, a trailing return type (`-> int`), otherwise the return type is deduced
+- generic lambdas: `auto` parameters (also `const auto&` and `auto...`) and
+  `[]<typename T>(T x)` make `operator()` a member template
+- lambdas in templates, nested lambdas, lambdas returned from functions (`auto`)
+- `std::function<R(Args...)>`: from lambdas and function objects, copy and assignment, `if (f)`;
+  calling an empty one ends the program like `std::bad_function_call`. It is ordinary C++ in
+  `lib/functional`: type erasure with a virtual base class `__callable<R, Args...>`.
+- `std::plus`, `minus`, `multiplies`, `divides`, `modulus`, `negate`, `equal_to`, `not_equal_to`,
+  `less`, `greater`, `less_equal`, `greater_equal` (also as `std::plus<>`), `logical_and`/`or`/`not`,
+  `std::invoke(f, args...)`
+
+The language features underneath can be used directly as well: `operator()` for any class,
+function types such as `int(int, double)` as template arguments (also in partial
+specializations: `template <class R, class... A> class K<R(A...)>`), reference fields, and
+conversion through a constructor template (a lambda is passed where a `std::function` is expected).
+
+Not supported: function pointers (wrap a function in a lambda), capturing `*this`, arrays or
+parameter packs.
 
 ## Nested classes
 
@@ -461,7 +512,7 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
   exact, promotion, conversion, conversion through a constructor; ambiguities are detected),
   and of methods on `const`
 - operator overloading as a method or free function: `+ - * / % == != < <= > >= ! = += -=
-  *= /= [] << >>`, also `ostream& operator<<(ostream&, const T&)`, and `operator bool`
+  *= /= [] () << >>`, also `ostream& operator<<(ostream&, const T&)`, and `operator bool`
 
 **Other**
 - references `T&`/`const T&` as parameters, local variables and return values
@@ -549,13 +600,14 @@ behaving like the first error to the outside); `all()` returns all of them.
 ## Limitations
 
 Not supported: the standard library apart from `<string>`, `<vector>`, `<initializer_list>`,
-`<sstream>`, `<format>` and `<print>` (no `<map>`, `<memory>`, `<functional>`, …),
+`<sstream>`, `<format>`, `<print>` and `<functional>` (no `<map>`, `<memory>`, `<optional>`, …),
+function pointers,
 methods of partial specializations outside the class, forward declarations of
 specializations, several packs in one function template, the general comma operator
 (only in fold expressions), member class templates, specializations of member templates,
 methods of nested classes of a class template outside the class,
 dependent names of template parameters (`typename T::x`), multiple and virtual inheritance, `namespace` (except
-`std`), `enum`, `switch`, exceptions, lambdas, move semantics (`T&&`), `operator()`,
+`std`), `enum`, named unions, `switch`, exceptions, move semantics (`T&&`),
 `++`/`--` as overloaded operators, conversion operators other than `operator bool`, nested brace lists, global objects
 of class type, static local variables, `sizeof`.
 
@@ -575,6 +627,7 @@ side effects the output may therefore differ.
 | `src/sema.cpp`            | classes, inheritance, vtable layout, implicit members, name mangling |
 | `src/sema_expr.cpp`       | name resolution, conversions, overload resolution, operators         |
 | `src/sema_stmt.cpp`       | statements, constructor prologue, destructor epilogue, references    |
+| `src/sema_lambda.cpp`     | lambdas: captures, closure classes                                   |
 | `src/sema_template.cpp`   | instantiation (copy with substitution, pack expansion, folds), deduction, specializations and partial ordering, constants |
 | `src/tir.hpp`             | typed intermediate representation (C++ concepts already resolved)    |
 | `src/visitor.hpp`         | visitors over AST and TIR nodes (static dispatch on the node kind)   |
@@ -583,7 +636,7 @@ side effects the output may therefore differ.
 | `src/arena.hpp`           | arena allocator for AST and TIR nodes                                |
 | `src/compiler.*`          | interface `cpp2c::compile()`                                         |
 | `src/std_headers.hpp`     | `builtin_header()`: the embedded headers from `lib/` (`std_headers.cpp` is generated by CMake) |
-| `lib/`                    | the standard library of cpp2c in C++: `string`, `vector`, `initializer_list`, `sstream`, `format`, `print` |
+| `lib/`                    | the standard library of cpp2c in C++: `string`, `vector`, `initializer_list`, `sstream`, `format`, `print`, `functional` |
 | `src/main.cpp`            | command-line program                                                 |
 
 Errors are thrown as `cpp2c::CompileError` (with position) and printed by the main
@@ -622,6 +675,8 @@ dispatch instead of a virtual `accept()`. The derived visitor is found with C++2
 | `member_templates.cpp` | method and constructor templates, definition with two headers, `obj.template f<N>()` |
 | `containers.cpp`   | `std::string` and `std::vector` from cpp2c's own library, brace lists, range-based `for` |
 | `text.cpp`         | `std::ostringstream`/`std::istringstream`, `std::format`, `std::print`/`std::println` |
+| `lambdas.cpp`      | captures, `[=]`/`[&]`/`[this]`, `mutable`, generic lambdas, lambdas in templates |
+| `functional.cpp`   | `std::function` (callbacks, recursion, copies), `std::plus<>`, `std::invoke` |
 | `nested.cpp`       | `Bank::Account` with access to `Bank`, `List<T>::Node`/`Iterator`, three levels |
 | `semantic_errors.cpp` | intentionally faulty: six semantic errors in one pass, follow-up errors suppressed (output in `semantic_errors.errors`) |
 | `syntax_errors.cpp` | intentionally faulty: six syntax errors, the parser continues after each (output in `syntax_errors.errors`) |

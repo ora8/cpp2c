@@ -5,15 +5,26 @@
 // Small string optimization, as in the real libraries: up to `small_capacity` characters
 // live in the array `small_` inside the object (on the stack for a local string) and
 // need no heap memory at all. Only longer strings get a block from `new char[]`.
-// The object stores no pointer to its own `small_`, so copying its bytes stays harmless:
-// `buf()` chooses the array or the heap block by the capacity. The characters always end
-// with a `'\0'`, so `c_str()` is free; `cap_` counts the characters without that terminator.
+//
+// Layout, 24 bytes: `small_` uses all of the storage of the heap representation
+//
+//     union { char small_[24]; Large large_; };      Large = { heap_, size_, cap_ }
+//
+// A small string holds up to 23 characters. Its last byte `small_[23]` stores
+// `small_capacity - length`: with 23 characters that is 0 and so also the terminating
+// `'\0'` (the same trick as folly's fbstring). On the heap, `cap_` carries the flag bit
+// `large_flag` (its top bit). On x86-64 (little endian, the target of cpp2c) the top byte
+// of `cap_` is `small_[23]`, whose values 0..23 never have that bit: the bit tells the two
+// representations apart.
+// The object stores no pointer to its own `small_`, so copying its bytes stays harmless.
+// The characters always end with a `'\0'`, so `c_str()` is free.
 #pragma once
 
 class string {
 public:
     static const size_t npos = 18446744073709551615ul;  // (size_t)-1, "no position"
-    static const size_t small_capacity = 15;
+    static const size_t small_capacity = 23;
+    static const size_t large_flag = 9223372036854775808ul;  // top bit of `cap_`: on the heap
 
     string() { init(0); }
     string(const char* s) { assign_chars(s, strlen(s)); }
@@ -22,26 +33,26 @@ public:
         init(n);
         char* d = buf();
         for (size_t i = 0; i < n; ++i) d[i] = c;
-        size_ = n;
         d[n] = '\0';
+        set_size(n);
     }
-    string(const string& other) { assign_chars(other.buf(), other.size_); }
+    string(const string& other) { assign_chars(other.buf(), other.size()); }
     ~string() {
-        if (on_heap()) delete[] heap_;
+        if (on_heap()) delete[] large_.heap_;
     }
 
     string& operator=(const string& other) {
         if (this != &other) {
-            reserve(other.size_);
-            copy_chars(other.buf(), other.size_);
+            reserve(other.size());
+            copy_chars(other.buf(), other.size());
         }
         return *this;
     }
 
-    size_t size() const { return size_; }
-    size_t length() const { return size_; }
-    size_t capacity() const { return cap_; }
-    bool empty() const { return size_ == 0; }
+    size_t size() const { return on_heap() ? large_.size_ : small_capacity - (unsigned char)small_[small_capacity]; }
+    size_t length() const { return size(); }
+    size_t capacity() const { return on_heap() ? large_.cap_ - large_flag : small_capacity; }
+    bool empty() const { return size() == 0; }
     const char* c_str() const { return buf(); }
     const char* data() const { return buf(); }
 
@@ -49,54 +60,60 @@ public:
     const char& operator[](size_t i) const { return buf()[i]; }
     char& front() { return buf()[0]; }
     const char& front() const { return buf()[0]; }
-    char& back() { return buf()[size_ - 1]; }
-    const char& back() const { return buf()[size_ - 1]; }
+    char& back() { return buf()[size() - 1]; }
+    const char& back() const { return buf()[size() - 1]; }
 
     char* begin() { return buf(); }
-    char* end() { return buf() + size_; }
+    char* end() { return buf() + size(); }
     const char* begin() const { return buf(); }
-    const char* end() const { return buf() + size_; }
+    const char* end() const { return buf() + size(); }
 
     void reserve(size_t n) {
-        if (n <= cap_) return;
+        if (n <= capacity()) return;
+        size_t len = size();
         char* bigger = new char[n + 1];
         const char* old = buf();
-        for (size_t i = 0; i <= size_; ++i) bigger[i] = old[i];
-        if (on_heap()) delete[] heap_;
-        heap_ = bigger;
-        cap_ = n;
+        for (size_t i = 0; i <= len; ++i) bigger[i] = old[i];
+        // only now: `large_` overlaps the characters of a small string
+        if (on_heap()) delete[] large_.heap_;
+        large_.heap_ = bigger;
+        large_.size_ = len;
+        large_.cap_ = n + large_flag;
     }
     void resize(size_t n, char c = '\0') {
         reserve(n);
         char* d = buf();
-        for (size_t i = size_; i < n; ++i) d[i] = c;
-        size_ = n;
+        for (size_t i = size(); i < n; ++i) d[i] = c;
         d[n] = '\0';
+        set_size(n);
     }
     void clear() {
-        size_ = 0;
         buf()[0] = '\0';
+        set_size(0);
     }
     void push_back(char c) {
-        grow(size_ + 1);
+        size_t len = size();
+        grow(len + 1);
         char* d = buf();
-        d[size_] = c;
-        ++size_;
-        d[size_] = '\0';
+        d[len] = c;
+        d[len + 1] = '\0';
+        set_size(len + 1);
     }
     void pop_back() {
-        --size_;
-        buf()[size_] = '\0';
+        size_t len = size() - 1;
+        buf()[len] = '\0';
+        set_size(len);
     }
 
     string& append(const string& s) {
-        size_t n = s.size_;  // `s` may be `*this`: read the size before growing
-        grow(size_ + n);
+        size_t n = s.size();  // `s` may be `*this`: read the size before growing
+        size_t len = size();
+        grow(len + n);
         char* d = buf();
         const char* src = s.buf();
-        for (size_t i = 0; i < n; ++i) d[size_ + i] = src[i];
-        size_ = size_ + n;
-        d[size_] = '\0';
+        for (size_t i = 0; i < n; ++i) d[len + i] = src[i];
+        d[len + n] = '\0';
+        set_size(len + n);
         return *this;
     }
     string& operator+=(const string& s) { return append(s); }
@@ -106,32 +123,38 @@ public:
     }
 
     string substr(size_t pos, size_t len = npos) const {
-        if (pos > size_) return string();
-        if (len > size_ - pos) len = size_ - pos;
+        size_t total = size();
+        if (pos > total) return string();
+        if (len > total - pos) len = total - pos;
         return string(buf() + pos, len);
     }
 
     size_t find(char c, size_t pos = 0) const {
         const char* d = buf();
-        for (size_t i = pos; i < size_; ++i)
+        size_t len = size();
+        for (size_t i = pos; i < len; ++i)
             if (d[i] == c) return i;
         return npos;
     }
     size_t find(const string& s, size_t pos = 0) const {
-        if (s.size_ > size_) return npos;
+        size_t m = s.size();
+        size_t len = size();
+        if (m > len) return npos;
         const char* d = buf();
         const char* t = s.buf();
-        for (size_t i = pos; i + s.size_ <= size_; ++i) {
+        for (size_t i = pos; i + m <= len; ++i) {
             size_t k = 0;
-            while (k < s.size_ && d[i + k] == t[k]) ++k;
-            if (k == s.size_) return i;
+            while (k < m && d[i + k] == t[k]) ++k;
+            if (k == m) return i;
         }
         return npos;
     }
 
     /// <0, 0 or >0, as `strcmp` (bytes compared as `unsigned char`)
     int compare(const string& s) const {
-        size_t n = size_ < s.size_ ? size_ : s.size_;
+        size_t la = size();
+        size_t lb = s.size();
+        size_t n = la < lb ? la : lb;
         const char* d = buf();
         const char* t = s.buf();
         for (size_t i = 0; i < n; ++i) {
@@ -139,33 +162,43 @@ public:
             int b = (unsigned char)t[i];
             if (a != b) return a < b ? -1 : 1;
         }
-        if (size_ == s.size_) return 0;
-        return size_ < s.size_ ? -1 : 1;
+        if (la == lb) return 0;
+        return la < lb ? -1 : 1;
     }
 
 private:
-    char small_[16];  // small_capacity characters + '\0', inside the object
-    char* heap_;      // only used when cap_ > small_capacity
-    size_t size_;
-    size_t cap_;
+    struct Large {
+        char* heap_;   // the characters, from `new char[capacity + 1]`
+        size_t size_;
+        size_t cap_;   // capacity + large_flag
+    };
+    union {
+        char small_[24];  // up to 23 characters, then `small_capacity - length` (= '\0' when full)
+        Large large_;
+    };
 
-    bool on_heap() const { return cap_ > small_capacity; }
-    char* buf() { return on_heap() ? heap_ : small_; }
-    const char* buf() const { return on_heap() ? heap_ : small_; }
+    bool on_heap() const { return (large_.cap_ & large_flag) != 0; }
+    char* buf() { return on_heap() ? large_.heap_ : small_; }
+    const char* buf() const { return on_heap() ? large_.heap_ : small_; }
+    void set_size(size_t n) {
+        if (on_heap()) large_.size_ = n;
+        else small_[small_capacity] = (char)(small_capacity - n);
+    }
 
     /// room for `n` characters; grows at least to twice the capacity, so that
     /// appending character by character stays linear on the whole
     void grow(size_t n) {
-        if (n > cap_) reserve(n > 2 * cap_ ? n : 2 * cap_);
+        size_t cap = capacity();
+        if (n > cap) reserve(n > 2 * cap ? n : 2 * cap);
     }
     /// empty string with room for `cap` characters
     void init(size_t cap) {
-        heap_ = nullptr;
-        size_ = 0;
-        cap_ = small_capacity;
         if (cap > small_capacity) {
-            heap_ = new char[cap + 1];
-            cap_ = cap;
+            large_.heap_ = new char[cap + 1];
+            large_.size_ = 0;
+            large_.cap_ = cap + large_flag;
+        } else {
+            small_[small_capacity] = (char)small_capacity;  // small and empty
         }
         buf()[0] = '\0';
     }
@@ -178,7 +211,7 @@ private:
         char* d = buf();
         for (size_t i = 0; i < n; ++i) d[i] = s[i];
         d[n] = '\0';
-        size_ = n;
+        set_size(n);
     }
 };
 

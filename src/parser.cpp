@@ -261,6 +261,7 @@ private:
     }
     std::vector<std::map<std::string, bool, std::less<>>> tparams_;  // name → is a type parameter
     int no_gt_ = 0;  // > 0: `>` ends template arguments instead of comparing
+    int union_groups_ = 0;  // number of anonymous unions so far
 
     /// Makes a name a class name for the duration of a block
     /// (injected class name `K` in the body of `template<...> class K`).
@@ -344,6 +345,7 @@ private:
             if (looks_like_type()) {
                 a.is_type = true;
                 a.type = cast_type();
+                if (at(P::LParen)) a.type = function_type(std::move(a.type));
             } else {
                 a.is_type = false;
                 ++no_gt_;
@@ -355,6 +357,25 @@ private:
             if (close_angle()) return out;
             expect(P::Comma);
         }
+    }
+
+    /// Function type `R(Args...)` after its return type, as in `std::function<int(int, int)>`.
+    AType function_type(AType ret) {
+        expect(P::LParen);
+        AType f = AType::simple(AType::Func);
+        f.inner = make_ref_count_ptr<const AType>(std::move(ret));
+        if (peek().is_kw(Kw::Void) && peek(1).is_p(P::RParen)) bump();
+        while (!at(P::RParen)) {
+            TemplateArg p;
+            p.is_type = true;
+            p.type = cast_type();
+            p.pack_expand = eat(P::Ellipsis);
+            if (peek().is_ident() && !is_type_param(peek())) bump();  // parameter name, as in `int(int x)`
+            f.targs.push_back(std::move(p));
+            if (!eat(P::Comma)) break;
+        }
+        expect(P::RParen);
+        return f;
     }
 
     /// Parameters of a template header after `template <` (scope already created).
@@ -685,6 +706,11 @@ private:
                 n.name = "[]";
                 return n;
             }
+            if (t.is_p(P::LParen)) {
+                expect(P::RParen);
+                n.name = "()";
+                return n;
+            }
             if (t.kind == TokKind::P) {
                 switch (t.p) {
                     case P::Plus: case P::Minus: case P::Star: case P::Slash: case P::Percent:
@@ -945,6 +971,7 @@ private:
                 mi.name = ident();
                 if (at(P::Lt) && class_templates_.count(mi.name)) template_args();  // `Basis<T>(...)`
                 if (at(P::LBrace)) {
+                    mi.brace = true;
                     mi.args = brace_list();
                 } else {
                     expect(P::LParen);
@@ -1081,6 +1108,26 @@ private:
 
     void member(const std::string& cls, const std::string& qual, Access access, std::vector<Member>& out) {
         Span sp = span();
+        if (peek().is_ident("union")) {
+            // anonymous union: its fields share their storage
+            bump();
+            expect(P::LBrace);
+            int group = ++union_groups_;
+            while (!at(P::RBrace) && peek().kind != TokKind::Eof) {
+                size_t before = out.size();
+                member(cls, qual, access, out);
+                for (size_t k = before; k < out.size(); ++k) {
+                    if (out[k].kind != MK::Field || out[k].is_static) {
+                        fail("an anonymous union can only contain fields", out[k].span);
+                    }
+                    out[k].union_group = group;
+                }
+            }
+            expect(P::RBrace);
+            if (!at(P::Semi)) error("`;` expected after an anonymous union (named unions are not supported)");
+            expect(P::Semi);
+            return;
+        }
         if (peek().is_kw(Kw::Class) || peek().is_kw(Kw::Struct)) {
             Member m;
             m.kind = MK::Nested;
@@ -1703,6 +1750,79 @@ private:
         }
     }
 
+    /// `[captures] <tparams> (params) mutable -> ret { body }`
+    ExprP lambda(Span sp) {
+        expect(P::LBracket);
+        Lambda l;
+        l.span = sp;
+        auto list_end = [&](size_t k) { return peek(k).is_p(P::Comma) || peek(k).is_p(P::RBracket); };
+        while (!at(P::RBracket)) {
+            Capture c;
+            c.span = span();
+            if (at(P::Assign) && list_end(1)) {
+                bump();
+                if (!l.captures.empty() || l.def != Lambda::None)
+                    error("`=` must come first in the capture list");
+                l.def = Lambda::Copy;
+            } else if (at(P::Amp) && list_end(1)) {
+                bump();
+                if (!l.captures.empty() || l.def != Lambda::None)
+                    error("`&` must come first in the capture list");
+                l.def = Lambda::Ref;
+            } else if (eat_kw(Kw::This)) {
+                c.is_this = true;
+                l.captures.push_back(std::move(c));
+            } else if (at(P::Star) && peek(1).is_kw(Kw::This)) {
+                error("capturing `*this` is not supported");
+            } else {
+                c.by_ref = eat(P::Amp);
+                c.name = ident();
+                if (at(P::Ellipsis)) error("capturing parameter packs is not supported");
+                if (eat(P::Assign)) {
+                    if (c.by_ref) error("init captures by reference (`&x = ...`) are not supported");
+                    c.init = assign();
+                } else if (at(P::LParen) || at(P::LBrace)) {
+                    error("init captures need `=`: `[x = value]`");
+                }
+                l.captures.push_back(std::move(c));
+            }
+            if (!eat(P::Comma)) break;
+        }
+        expect(P::RBracket);
+        int saved = no_gt_;
+        no_gt_ = 0;
+        bool scope = false;
+        if (at(P::Lt)) {
+            bump();
+            tparams_.emplace_back();
+            scope = true;
+            if (template_params(l.tparams)) error("a lambda's template parameter list cannot be empty");
+        }
+        l.fn.name.is_operator = true;
+        l.fn.name.name = "()";
+        l.fn.span = sp;
+        if (at(P::LParen)) l.fn.params = params();
+        l.fn.ret = AType::simple(AType::Auto);
+        for (;;) {
+            if (peek().is_ident("mutable")) {
+                bump();
+                l.is_mutable = true;
+            } else if (peek().is_ident("constexpr") || peek().is_ident("noexcept")) {
+                bump();
+            } else {
+                break;
+            }
+        }
+        if (eat(P::Arrow)) l.fn.ret = cast_type();
+        l.fn.is_const = !l.is_mutable;
+        l.fn.body = std::make_unique<Block>(block());
+        if (scope) tparams_.pop_back();
+        no_gt_ = saved;
+        ExprP e = mk(EK::Lambda, sp);
+        e->lambda = make_ref_count_ptr<const Lambda>(std::move(l));
+        return e;
+    }
+
     ExprP primary() {
         Span sp = span();
         const Token& t = peek();
@@ -1741,6 +1861,7 @@ private:
         }
         if (eat_kw(Kw::Nullptr)) return mk(EK::Null, sp);
         if (eat_kw(Kw::This)) return mk(EK::This, sp);
+        if (at(P::LBracket)) return lambda(sp);
         if (eat(P::LParen)) {
             int saved = no_gt_;
             no_gt_ = 0;
@@ -1888,7 +2009,13 @@ Program parse(std::vector<Token> raw) {
             continue;
         }
         bool sizeof_pack = t.is_ident("sizeof") && i + 1 < raw.size() && raw[i + 1].is_p(P::Ellipsis);
-        if (t.is_ident() && is_unsupported_keyword(t.text) && !sizeof_pack) {
+        bool anon_union = t.is_ident("union") && i + 1 < raw.size() && raw[i + 1].is_p(P::LBrace);
+        // `mutable` of a lambda: `[x]() mutable { ... }`
+        bool lambda_mutable = t.is_ident("mutable") && out > 0 &&
+                              (raw[out - 1].is_p(P::RParen) || raw[out - 1].is_p(P::RBracket)) &&
+                              i + 1 < raw.size() && (raw[i + 1].is_p(P::LBrace) || raw[i + 1].is_p(P::Arrow));
+        if (t.is_ident() && is_unsupported_keyword(t.text) && !sizeof_pack && !anon_union &&
+            !lambda_mutable) {
             reject("`" + std::string(t.text) + "` is not supported by this C++ subset", t.span);
         } else if (t.is_p(P::Hash) || t.is_p(P::HashHash)) {
             reject("`#` outside of a preprocessor directive", t.span);

@@ -1,0 +1,290 @@
+// Semantics, part 5: lambdas.
+//
+// A lambda becomes a closure class, as in C++ (see `closure_class` in sema_template.cpp):
+//
+//     [x, &y](int a) { return x + y + a; }
+//
+//     struct lambda__1 { int x; int& y; int operator()(int a) const { ... } };
+//     lambda__1{x, y}
+//
+// Captures by value are fields of the same type, captures by reference are reference
+// fields (pointers in C). `[=]` and `[&]` capture exactly the variables that the body
+// uses. A captured `this` is the field `__this`; in the body, names of the enclosing
+// class are found through it (`in_enclosing_method`). `auto` parameters make
+// `operator()` a member template, so generic lambdas work like function templates.
+
+#include <algorithm>
+#include <set>
+
+#include "sema.hpp"
+
+namespace cpp2c::sema {
+
+using ast::EK;
+using ast::SK;
+
+namespace {
+
+/// Names a lambda body uses from outside, in the order of their first use.
+struct FreeNames {
+    std::vector<std::pair<std::string, Span>> names;
+    std::set<std::string> seen;
+    bool uses_this = false;
+    Span this_span;
+    std::vector<std::set<std::string>> scopes;  // names declared inside the lambda
+
+    bool declared(const std::string& n) const {
+        return std::ranges::any_of(scopes, [&](const auto& s) { return s.count(n) > 0; });
+    }
+    void use(const std::string& n, Span span) {
+        if (declared(n) || seen.count(n)) return;
+        seen.insert(n);
+        names.emplace_back(n, span);
+    }
+
+    void expr(const ast::Expr& e) {
+        switch (e.kind) {
+            case EK::Name: use(e.s1, e.span); break;
+            case EK::This:
+                if (!uses_this) this_span = e.span;
+                uses_this = true;
+                break;
+            case EK::SizeofPack: use(e.s1, e.span); break;
+            case EK::Lambda: lambda(*e.lambda); return;
+            default: break;
+        }
+        if (e.type_ && e.type_->len_expr) expr(*e.type_->len_expr);
+        if (e.a) expr(*e.a);
+        if (e.b) expr(*e.b);
+        if (e.c) expr(*e.c);
+        for (const auto& x : e.args) expr(*x);
+    }
+
+    void block(const ast::Block& b) {
+        scopes.emplace_back();
+        for (const auto& s : b.stmts) stmt(*s);
+        scopes.pop_back();
+    }
+
+    void var(const ast::VarDecl& d) {
+        if (d.init.expr) expr(*d.init.expr);
+        for (const auto& x : d.init.list) expr(*x);
+        scopes.back().insert(d.name);
+    }
+
+    void stmt(const ast::Stmt& s) {
+        switch (s.kind) {
+            case SK::Block: block(s.block); return;
+            case SK::For:
+            case SK::ForRange:
+                scopes.emplace_back();
+                if (s.kind == SK::ForRange) {
+                    if (s.e) expr(*s.e);
+                    for (const auto& d : s.decls) scopes.back().insert(d.name);
+                }
+                if (s.s1) stmt(*s.s1);
+                if (s.kind == SK::For && s.e) expr(*s.e);
+                if (s.step) expr(*s.step);
+                if (s.s2) stmt(*s.s2);
+                scopes.pop_back();
+                return;
+            default: break;
+        }
+        for (const auto& d : s.decls) var(d);
+        if (s.e) expr(*s.e);
+        if (s.step) expr(*s.step);
+        if (s.s1) stmt(*s.s1);
+        if (s.s2) stmt(*s.s2);
+        if (!s.block.stmts.empty()) block(s.block);
+    }
+
+    /// A (nested) lambda: what it captures by name is used here.
+    void lambda(const ast::Lambda& l) {
+        for (const auto& c : l.captures) {
+            if (c.is_this) {
+                if (!uses_this) this_span = c.span;
+                uses_this = true;
+            } else if (c.init) {
+                expr(*c.init);
+            } else {
+                use(c.name, c.span);
+            }
+        }
+        scopes.emplace_back();
+        for (const auto& c : l.captures)
+            if (!c.is_this) scopes.back().insert(c.name);
+        for (const auto& p : l.fn.params) {
+            if (p.def) expr(*p.def);
+            if (p.name) scopes.back().insert(*p.name);
+        }
+        if (l.fn.body) block(*l.fn.body);
+        scopes.pop_back();
+    }
+};
+
+}  // namespace
+
+std::optional<ClassId> Sema::access_class() const {
+    std::optional<ClassId> c = cx_.cls;
+    while (c && classes_[*c].is_closure) c = classes_[*c].lambda_scope;
+    return c;
+}
+
+TExprP Sema::captured_this() const {
+    ClassId closure = *cx_.cls;
+    ClassId owner;
+    FieldInfo f;
+    std::string path;
+    find_field(closure, "__this", owner, f, path);
+    Type ct = Type::class_(closure);
+    auto obj = mk_lv(TKind::Deref, ct, cx_.this_const);
+    obj->a = mk_text(TKind::Var, "this", Type::ptr(ct, cx_.this_const));
+    auto x = mk(TKind::Field, f.ty);
+    x->a = obj;
+    x->s = path;
+    return x;
+}
+
+TExprP Sema::expr_lambda(const ast::Expr& e) {
+    const ast::Lambda& l = *e.lambda;
+    FreeNames free;
+    free.lambda(l);
+
+    // Where does a captured name come from? A local variable, or a capture of the
+    // lambda whose body is being checked (nested lambdas capture its copy).
+    auto source = [&](const std::string& n, Span span) -> TExprP {
+        if (lookup_local(n)) return name_expr(n, span);
+        if (cx_.cls && classes_[*cx_.cls].is_closure && n != "__this") {
+            for (const auto& f : classes_[*cx_.cls].fields)
+                if (f.name == n) return name_expr(n, span);
+        }
+        return nullptr;
+    };
+    // `this` of the current context: in a method its own, in a lambda the captured one
+    std::optional<ClassId> this_cls;
+    bool this_const = false;
+    TExprP this_value;
+    if (in_closure_with_this()) {
+        this_cls = classes_[*cx_.cls].lambda_this;
+        this_const = classes_[*cx_.cls].lambda_this_const;
+        this_value = captured_this();
+    } else if (cx_.has_this && cx_.cls && !classes_[*cx_.cls].is_closure) {
+        this_cls = cx_.cls;
+        this_const = cx_.this_const;
+        this_value = mk_text(TKind::Var, "this", Type::ptr(Type::class_(*cx_.cls), cx_.this_const));
+    }
+
+    std::vector<ClosureField> fields;
+    std::vector<TExprP> values;
+    bool capture_this = false;
+    auto captured = [&](const std::string& n) {
+        return std::ranges::any_of(fields, [&](const ClosureField& f) { return f.name == n; });
+    };
+    auto add = [&](const std::string& n, const TExprP& v, bool by_ref, Span span) {
+        if (v->ty.is(TypeKind::Array)) fail("capturing the array `" + n + "` is not supported", span);
+        ClosureField f;
+        f.name = n;
+        f.span = span;
+        if (by_ref || v->ty.is(TypeKind::Ostream)) {
+            f.ty = Type::ref(v->ty, v->konst);
+        } else {
+            f.ty = v->ty;
+            f.konst = v->konst;
+        }
+        fields.push_back(std::move(f));
+        values.push_back(v);
+    };
+
+    for (const auto& c : l.captures) {
+        if (c.is_this) {
+            if (!this_cls) fail("`this` can only be captured in a non-static method", c.span);
+            if (capture_this) fail("`this` is captured twice", c.span);
+            capture_this = true;
+            continue;
+        }
+        if (captured(c.name)) fail("`" + c.name + "` is captured twice", c.span);
+        if (c.init) {
+            TExprP v = expr(*c.init);
+            if (v->ty.is_void()) fail("`" + c.name + "` cannot be initialized with `void`", c.span);
+            ClosureField f;
+            f.name = c.name;
+            f.ty = v->ty;
+            f.span = c.span;
+            if (f.ty.is(TypeKind::Array)) fail("capturing an array is not supported", c.span);
+            fields.push_back(std::move(f));
+            values.push_back(v);
+            continue;
+        }
+        if (l.def == ast::Lambda::Copy && !c.by_ref) {
+            fail("`" + c.name + "` is already captured by `=`", c.span);
+        }
+        if (l.def == ast::Lambda::Ref && c.by_ref)
+            fail("`" + c.name + "` is already captured by `&`", c.span);
+        TExprP v = source(c.name, c.span);
+        if (!v) fail("`" + c.name + "` is not a local variable and cannot be captured", c.span);
+        add(c.name, v, c.by_ref, c.span);
+    }
+
+    bool needs_this = free.uses_this;
+    Span this_span = free.this_span;
+    for (const auto& [n, span] : free.names) {
+        if (captured(n)) continue;
+        if (TExprP v = source(n, span)) {
+            if (l.def == ast::Lambda::None) {
+                // a constant needs no capture in C++: copying it changes nothing
+                if (!(v->konst && v->ty.is_arith())) {
+                    fail("`" + n +
+                             "` is not captured by the lambda (add it to `[...]`, or use `[=]` or `[&]`)",
+                         span);
+                }
+                add(n, v, false, span);
+            } else {
+                add(n, v, l.def == ast::Lambda::Ref, span);
+            }
+            continue;
+        }
+        if (this_cls && !needs_this) {
+            ClassId owner;
+            FieldInfo fi;
+            std::string path;
+            bool member = find_field(*this_cls, n, owner, fi, path);
+            if (!member) {
+                if (auto ms = find_methods(*this_cls, n)) {
+                    member = std::ranges::any_of(*ms, [&](FnId f) { return !funcs_[f].is_static; });
+                }
+            }
+            if (!member) {
+                member = std::ranges::any_of(
+                    classes_[*this_cls].member_templates,
+                    [&](const MemberTemplate& mt) { return !mt.is_ctor && mt.name == n; });
+            }
+            if (member) {
+                needs_this = true;
+                this_span = span;
+            }
+        }
+    }
+    if (needs_this && !capture_this) {
+        if (!this_cls) fail("`this` is not available here", this_span);
+        if (l.def == ast::Lambda::None) {
+            fail("`this` is not captured by the lambda (add `this` to `[...]`, or use `[=]` or `[&]`)",
+                 this_span);
+        }
+        capture_this = true;
+    }
+
+    ClassId c;
+    if (auto it = closures_.find(&e); it != closures_.end()) {
+        c = it->second;
+    } else {
+        c = closure_class(l, fields, capture_this ? this_cls : std::nullopt, this_const);
+        closures_[&e] = c;
+    }
+    if (capture_this) values.push_back(this_value);
+    auto x = mk(TKind::Construct, Type::class_(c));
+    x->cls = c;
+    x->init = aggregate_init(c, values, e.span);
+    return x;
+}
+
+}  // namespace cpp2c::sema

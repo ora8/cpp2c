@@ -209,12 +209,47 @@ TEST(deleted_functions) {
            "cannot be copied");
 }
 
+TEST(unions_reference_fields_and_call_operator) {
+    expect("#include <string>\nstruct A { union { int i; std::string s; }; }; int main() {}",
+           "members of a union must be numbers, pointers, arrays or simple structs");
+    expect("struct A { union { int i = 1; double d; }; }; int main() {}",
+           "cannot have a default initializer");
+    expect("union U { int i; }; int main() {}", "`union` is not supported");
+    expect("struct A { A() : i(1), d(2) {} union { int i; double d; }; }; int main() {}",
+           "only one member of a union can be initialized");
+    expect("struct A { int& r; }; int main() { A a; }",
+           "has no default constructor (a reference field must be");
+    expect("struct A { int& r; }; int main() { A a{3}; }", "cannot be bound to a temporary value");
+    expect("struct B { int& r; }; int main() { const int c = 1; B b{c}; }", "cannot be bound to `const int`");
+    expect("struct A { A() {} int& r; }; int main() {}", "reference field `r` is not initialized");
+    expect("struct A { int& r; }; int main() { int x = 1; A a{x}; A b{x}; b = a; }", "cannot be assigned");
+    expect("struct A {}; int main() { A a; a(1); }", "`A` has no `operator()`");
+    expect("int main() { int x = 1; x(2); }", "`x` is not a function");
+}
+
+TEST(lambdas_and_function_types) {
+    expect("int main() { int x = 1; auto f = [] { return x; }; }", "`x` is not captured by the lambda");
+    expect("int main() { auto f = [y] { return 1; }; }",
+           "`y` is not a local variable and cannot be captured");
+    expect("int main() { int x = 1; auto f = [x, x] { return x; }; }", "`x` is captured twice");
+    expect("int main() { int x = 1; auto f = [=, x] { return x; }; }", "`x` is already captured by `=`");
+    expect("struct A { int v; int f() { return [] { return v; }(); } }; int main() {}",
+           "`this` is not captured by the lambda");
+    expect("int main() { int x = 1; auto f = [x] { x = 2; }; }", "assignment to a `const` value");
+    expect("int main() { auto f = [this] { }; }", "`this` can only be captured in a non-static method");
+    expect("int main() { int a[3]; auto f = [=] { return a[0]; }; }",
+           "capturing the array `a` is not supported");
+    expect("int main() { auto f = [](int a) { return a; }; f(); }", "no matching overload of `operator()`");
+    expect("template <class T> struct W { T t; }; int main() { W<int(int)> w; }",
+           "`int(int)` is a function type; it can only be used as a template argument");
+}
+
 TEST(preprocessor) {
     expect("#define F(a, b) a + b\nint main() { return F(1); }", "macro `F` expects 2 argument(s), got 1");
     expect("#error This is a test\n", "#error This is a test");
     expect("#include \"doesnotexist.h\"\n", "Header \"doesnotexist.h\" not found");
     expect("#include <doesnotexist>\n", "Header <doesnotexist> not found");
-    expect("#include <map>\n", "standard header <map> is not supported");
+    expect("#include <map>\n", "standard header <map> is not supported: cpp2c's library has");
     expect("int main() { const char* s = R\"x(abc)\"; }\n", "unterminated raw string literal");
     expect("#if 1\nint main() {}\n", "`#if` without `#endif`");
     expect("#endif\n", "`#endif` without matching `#if`");

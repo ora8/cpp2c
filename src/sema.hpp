@@ -44,7 +44,9 @@ std::string op_word(const std::string& sym, bool unary);
 
 struct FieldInfo {
     std::string name, c_name;
-    Type ty;
+    Type ty;              // for a reference field `T& r`: the pointer type `T*` that is stored
+    bool is_ref = false;  // reference field: accesses dereference the pointer
+    int union_group = 0;  // > 0: member of an anonymous union
     bool konst = false;
     Access access = Access::Public;
     const ast::Init* init = nullptr;  // default member initializer in the class body
@@ -152,6 +154,19 @@ struct Class {
     std::vector<std::string> friends, friend_classes;
     bool trivial_dtor = false, trivial_copy = false, trivial_default = false,
          trivial_assign = false, aggregate = false;
+    // Closure class of a lambda
+    bool is_closure = false;
+    std::optional<ClassId> lambda_scope;  // class whose method contains the lambda (for access rights)
+    std::optional<ClassId> lambda_this;   // captured `this` (field `__this`): its class
+    bool lambda_this_const = false;
+};
+
+/// A capture of a lambda, as a field of the closure class.
+struct ClosureField {
+    std::string name;
+    Type ty;  // `T&` for a capture by reference
+    bool konst = false;
+    Span span;
 };
 
 enum class FnKind { Free, Method, Ctor, Dtor };
@@ -236,6 +251,7 @@ struct Ctx {
     std::vector<std::map<std::string, Local>> scopes{1};
     int loops = 0;
     std::string fn_name;
+    TExprP this_ptr;  // set: `this` is this pointer (members of the enclosing class in a lambda)
 };
 
 /// Result of overload ranking: function and rank per argument.
@@ -340,10 +356,48 @@ private:
     void name_late_free(FnId f);
     void check_class_complete(ClassId id) const;
     ClassId scoped_class(const ast::Expr& e);
+    int closure_counter_ = 0;
+    ClassId closure_class(const ast::Lambda& l, const std::vector<ClosureField>& captures,
+                          std::optional<ClassId> this_cls, bool this_const);
+    std::map<const ast::Expr*, ClassId> closures_;  // lambda expression → its closure class
+
+    // ----- sema_lambda.cpp: lambdas --------------------------------------------
+    /// Class for access checks: inside a lambda that of the enclosing method.
+    std::optional<ClassId> access_class() const;
+    /// The captured `this` of the closure whose `operator()` is being checked, as a pointer.
+    TExprP captured_this() const;
+    /// Runs `f` as if inside the method that encloses the current lambda (with its `this`).
+    template <class F>
+    auto in_enclosing_method(F&& f) {
+        ClassId closure = *cx_.cls;
+        std::optional<ClassId> saved_cls = cx_.cls;
+        bool saved_has = cx_.has_this, saved_const = cx_.this_const;
+        TExprP saved_ptr = cx_.this_ptr;
+        TExprP p = captured_this();
+        cx_.cls = classes_[closure].lambda_this;
+        cx_.has_this = true;
+        cx_.this_const = classes_[closure].lambda_this_const;
+        cx_.this_ptr = p;
+        struct Restore {
+            Ctx& c;
+            std::optional<ClassId> cls;
+            bool has, konst;
+            TExprP ptr;
+            ~Restore() {
+                c.cls = cls;
+                c.has_this = has;
+                c.this_const = konst;
+                c.this_ptr = ptr;
+            }
+        } restore{cx_, saved_cls, saved_has, saved_const, saved_ptr};
+        return f();
+    }
+    bool in_closure_with_this() const { return cx_.cls && classes_[*cx_.cls].lambda_this.has_value(); }
 
     // ----- sema.cpp: declarations --------------------------------------------
     void add_builtins();
     Type resolve_type(const ast::AType& t, Span span);
+    Type object_type(Type t, Span span) const;
     void require_complete(const Type& t, Span span) const;
     std::optional<std::string> base_path(ClassId d, ClassId b) const;
     bool is_derived(ClassId d, ClassId b) const { return base_path(d, b).has_value(); }
@@ -355,6 +409,7 @@ private:
     ClassId register_nested(ClassId outer, const ast::ClassDecl& decl, Access access);
     bool is_nested_in(std::optional<ClassId> inner, ClassId outer) const;
     void declare_field(ClassId id, const ast::VarDecl& v, bool is_static, Access access);
+    void union_field(ClassId id, int group, Span span);
     FnId declare_method(ClassId id, const ast::FuncDecl& f, Access access);
     void declare_ctor(ClassId id, const ast::CtorDecl& c, Access access);
     void add_implicit_members(ClassId id);
@@ -433,10 +488,14 @@ private:
     TExprP expr_fold(const ast::Expr& e);
     TExprP expr_sizeof_pack(const ast::Expr& e);
     TExprP expr_comma(const ast::Expr& e);
+    TExprP expr_lambda(const ast::Expr& e);
     TExprP cond(const ast::Expr& e);
     TExprP name_expr(const std::string& name, Span span);
     TExprP object_of(const ast::Expr& o, bool arrow, Span span);
     TExprP field_access(const TExprP& obj, const std::string& name, Span span);
+    TExprP field_node(const TExprP& obj, const FieldInfo& f, const std::string& path, bool obj_const) const;
+    VarInitP ref_field_init(const FieldInfo& f, const TExprP& v, Span span);
+    TExprP call_object(const TExprP& obj, const std::vector<TExprP>& args, Span span);
     TExprP call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& args, Span span);
     TExprP unary(ast::UnOp op, const ast::Expr& x, Span span);
     TExprP binary(ast::BinOp op, const ast::Expr& l, const ast::Expr& r, Span span);
@@ -446,6 +505,7 @@ private:
     TExprP as_stream(const TExprP& e, Span span);
     TExprP truth(const TExprP& v, Span span);
     std::optional<FnId> converting_ctor(const TExprP& e, ClassId cls) const;
+    bool template_converts(const TExprP& e, ClassId cls) const;
     TExprP convert_to_class(const TExprP& e, ClassId cls, Span span);
     TExprP builtin_binary(ast::BinOp op, const TExprP& l, const TExprP& r, Span span);
     TExprP assign(const ast::Expr& e);

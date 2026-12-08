@@ -1,0 +1,212 @@
+// <functional> of cpp2c: `std::function`, the function objects (`std::plus`, `std::less`, …)
+// and `std::invoke`, written in the C++ subset that cpp2c itself translates.
+//
+// `std::function<R(Args...)>` uses type erasure, as the real library does: whatever is
+// stored (a lambda, a function object) is copied into a `__callable_impl<F, R, Args...>`
+// on the heap, and the `function` only knows its base class `__callable<R, Args...>`.
+// Calls go through the virtual `call`, copies through the virtual `clone`. (cpp2c has
+// no function pointers: wrap a plain function in a lambda, `[](int x) { return f(x); }`.)
+#pragma once
+
+template <typename R, typename... Args>
+class __callable {
+public:
+    virtual ~__callable() {}
+    virtual R call(Args... args) = 0;
+    virtual __callable<R, Args...>* clone() const = 0;
+};
+
+template <typename F, typename R, typename... Args>
+class __callable_impl : public __callable<R, Args...> {
+public:
+    __callable_impl(const F& f) : f_(f) {}
+    R call(Args... args) override { return f_(args...); }
+    __callable<R, Args...>* clone() const override { return new __callable_impl<F, R, Args...>(f_); }
+
+private:
+    F f_;
+};
+
+template <typename Signature>
+class function;
+
+template <typename R, typename... Args>
+class function<R(Args...)> {
+public:
+    function() : c_(nullptr) {}
+    template <typename F>
+    function(F f) : c_(new __callable_impl<F, R, Args...>(f)) {}
+    function(const function& other) : c_(other.c_ ? other.c_->clone() : nullptr) {}
+    ~function() { delete c_; }
+
+    function& operator=(const function& other) {
+        if (this != &other) {
+            __callable<R, Args...>* copy = other.c_ ? other.c_->clone() : nullptr;
+            delete c_;
+            c_ = copy;
+        }
+        return *this;
+    }
+    template <typename F>
+    function& operator=(F f) {
+        __callable<R, Args...>* next = new __callable_impl<F, R, Args...>(f);
+        delete c_;
+        c_ = next;
+        return *this;
+    }
+
+    R operator()(Args... args) const {
+        if (!c_) {
+            cerr << "terminate called after throwing an instance of 'std::bad_function_call'\n"
+                 << "  what():  bad_function_call\n";
+            abort();
+        }
+        return c_->call(args...);
+    }
+    explicit operator bool() const { return c_ != nullptr; }
+
+private:
+    __callable<R, Args...>* c_;
+};
+
+// ----- function objects ----------------------------------------------------------------
+// `std::plus<int>` adds two `int`; `std::plus<>` (`T = void`) adds any two values.
+
+template <typename T = void>
+struct plus {
+    T operator()(const T& a, const T& b) const { return a + b; }
+};
+template <>
+struct plus<void> {
+    template <typename A, typename B>
+    auto operator()(const A& a, const B& b) const { return a + b; }
+};
+
+template <typename T = void>
+struct minus {
+    T operator()(const T& a, const T& b) const { return a - b; }
+};
+template <>
+struct minus<void> {
+    template <typename A, typename B>
+    auto operator()(const A& a, const B& b) const { return a - b; }
+};
+
+template <typename T = void>
+struct multiplies {
+    T operator()(const T& a, const T& b) const { return a * b; }
+};
+template <>
+struct multiplies<void> {
+    template <typename A, typename B>
+    auto operator()(const A& a, const B& b) const { return a * b; }
+};
+
+template <typename T = void>
+struct divides {
+    T operator()(const T& a, const T& b) const { return a / b; }
+};
+template <>
+struct divides<void> {
+    template <typename A, typename B>
+    auto operator()(const A& a, const B& b) const { return a / b; }
+};
+
+template <typename T = void>
+struct modulus {
+    T operator()(const T& a, const T& b) const { return a % b; }
+};
+template <>
+struct modulus<void> {
+    template <typename A, typename B>
+    auto operator()(const A& a, const B& b) const { return a % b; }
+};
+
+template <typename T = void>
+struct negate {
+    T operator()(const T& a) const { return -a; }
+};
+template <>
+struct negate<void> {
+    template <typename A>
+    auto operator()(const A& a) const { return -a; }
+};
+
+template <typename T = void>
+struct equal_to {
+    bool operator()(const T& a, const T& b) const { return a == b; }
+};
+template <>
+struct equal_to<void> {
+    template <typename A, typename B>
+    bool operator()(const A& a, const B& b) const { return a == b; }
+};
+
+template <typename T = void>
+struct not_equal_to {
+    bool operator()(const T& a, const T& b) const { return a != b; }
+};
+template <>
+struct not_equal_to<void> {
+    template <typename A, typename B>
+    bool operator()(const A& a, const B& b) const { return a != b; }
+};
+
+template <typename T = void>
+struct less {
+    bool operator()(const T& a, const T& b) const { return a < b; }
+};
+template <>
+struct less<void> {
+    template <typename A, typename B>
+    bool operator()(const A& a, const B& b) const { return a < b; }
+};
+
+template <typename T = void>
+struct greater {
+    bool operator()(const T& a, const T& b) const { return a > b; }
+};
+template <>
+struct greater<void> {
+    template <typename A, typename B>
+    bool operator()(const A& a, const B& b) const { return a > b; }
+};
+
+template <typename T = void>
+struct less_equal {
+    bool operator()(const T& a, const T& b) const { return a <= b; }
+};
+template <>
+struct less_equal<void> {
+    template <typename A, typename B>
+    bool operator()(const A& a, const B& b) const { return a <= b; }
+};
+
+template <typename T = void>
+struct greater_equal {
+    bool operator()(const T& a, const T& b) const { return a >= b; }
+};
+template <>
+struct greater_equal<void> {
+    template <typename A, typename B>
+    bool operator()(const A& a, const B& b) const { return a >= b; }
+};
+
+template <typename T = void>
+struct logical_and {
+    bool operator()(const T& a, const T& b) const { return a && b; }
+};
+template <typename T = void>
+struct logical_or {
+    bool operator()(const T& a, const T& b) const { return a || b; }
+};
+template <typename T = void>
+struct logical_not {
+    bool operator()(const T& a) const { return !a; }
+};
+
+/// `std::invoke(f, args...)`: calls `f` (without member pointers, which cpp2c does not have)
+template <typename F, typename... Args>
+auto invoke(F f, Args... args) {
+    return f(args...);
+}

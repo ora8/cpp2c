@@ -55,7 +55,7 @@ std::string op_word(const std::string& sym, bool unary) {
         {"<=", "le"},         {">", "gt"},          {">=", "ge"},         {"!", "not"},
         {"=", "assign"},      {"+=", "add_assign"}, {"-=", "sub_assign"}, {"*=", "mul_assign"},
         {"/=", "div_assign"}, {"[]", "index"},      {"<<", "shl"},        {">>", "shr"},
-        {" bool", "bool"},
+        {" bool", "bool"},    {"()", "call"},
     };
     for (const auto& [s, w] : words)
         if (sym == s) return w;
@@ -131,13 +131,19 @@ void Sema::add_builtins() {
         bool variadic;
     };
     std::vector<B> list = {
-        {"printf", {cstr}, i, true},       {"puts", {cstr}, i, false},
-        {"putchar", {i}, i, false},        {"abs", {i}, i, false},
-        {"sqrt", {d}, d, false},           {"pow", {d, d}, d, false},
-        {"fabs", {d}, d, false},           {"floor", {d}, d, false},
-        {"ceil", {d}, d, false},           {"rand", {}, i, false},
+        {"printf", {cstr}, i, true},
+        {"puts", {cstr}, i, false},
+        {"putchar", {i}, i, false},
+        {"abs", {i}, i, false},
+        {"sqrt", {d}, d, false},
+        {"pow", {d, d}, d, false},
+        {"fabs", {d}, d, false},
+        {"floor", {d}, d, false},
+        {"ceil", {d}, d, false},
+        {"rand", {}, i, false},
         {"srand", {Type::of(Prim::UInt)}, Type::void_(), false},
         {"exit", {i}, Type::void_(), false},
+        {"abort", {}, Type::void_(), false},
         {"strlen", {cstr}, Type::of(Prim::ULong), false},
     };
     // runtime of the string streams (lib/sstream), see the C prelude in codegen.cpp
@@ -220,12 +226,28 @@ Type Sema::resolve_type(const ast::AType& t, Span span) {
         case ast::AType::Ptr: {
             Type it = resolve_type(*t.inner, span);
             if (it.is(TypeKind::Ref)) fail("pointers to references do not exist", span);
+            if (it.is(TypeKind::Func))
+                fail("function pointers are not supported (use `std::function`)", span);
             return Type::ptr(it, t.konst);
         }
         case ast::AType::Ref: {
             Type it = resolve_type(*t.inner, span);
-            if (it.is(TypeKind::Ref) || it.is_void()) fail("invalid reference type", span);
+            if (it.is(TypeKind::Ref) || it.is_void() || it.is(TypeKind::Func))
+                fail("invalid reference type", span);
             return Type::ref(it, t.konst);
+        }
+        case ast::AType::Func: {
+            Type ret = resolve_type(*t.inner, span);
+            std::vector<Type> ps;
+            for (const auto& a : t.targs) {
+                if (!a.is_type) fail("parameter type expected", span);
+                if (a.pack_expand) fail("`...` in a function type outside of a template", span);
+                Type p = resolve_type(a.type, span);
+                if (p.is_void()) fail("a parameter cannot have the type `void`", span);
+                ps.push_back(std::move(p));
+            }
+            if (ret.is(TypeKind::Array) || ret.is(TypeKind::Func)) fail("invalid return type", span);
+            return Type::func(std::move(ret), std::move(ps));
         }
         case ast::AType::Array: {
             Type it = resolve_type(*t.inner, span);
@@ -241,6 +263,14 @@ Type Sema::resolve_type(const ast::AType& t, Span span) {
     fail("unknown type", span);
 }
 
+/// Function types only serve as template arguments; objects cannot have them.
+Type Sema::object_type(Type t, Span span) const {
+    if (t.is(TypeKind::Func)) {
+        fail("`" + type_name(t) + "` is a function type; it can only be used as a template argument", span);
+    }
+    return t;
+}
+
 std::string Sema::type_name(const Type& t) const {
     switch (t.kind) {
         case TypeKind::Void: return "void";
@@ -251,6 +281,11 @@ std::string Sema::type_name(const Type& t) const {
         case TypeKind::Array: return type_name(*t.inner) + "[" + std::to_string(t.len) + "]";
         case TypeKind::Ostream: return "std::ostream";
         case TypeKind::NullPtr: return "std::nullptr_t";
+        case TypeKind::Func: {
+            std::string s = type_name(*t.inner) + "(";
+            for (size_t i = 0; i < t.params->size(); ++i) s += (i ? ", " : "") + type_name((*t.params)[i]);
+            return s + ")";
+        }
     }
     return "?";
 }
@@ -279,7 +314,7 @@ std::vector<Param> Sema::resolve_params(const std::vector<ast::ParamDecl>& param
     std::vector<Param> out;
     for (const auto& p : params) {
         Param q;
-        q.ty = resolve_type(p.ty, p.span);
+        q.ty = object_type(resolve_type(p.ty, p.span), p.span);
         if (q.ty.is_void()) fail("parameter of type `void`", p.span);
         if (p.name) {
             for (const auto& o : out)
@@ -339,7 +374,7 @@ void Sema::declare_item(const ast::Item& item) {
         }
         case ast::IK::Globals:
             for (const auto& d : item.globals) {
-                Type ty = resolve_type(d.ty, d.span);
+                Type ty = object_type(resolve_type(d.ty, d.span), d.span);
                 if (!(ty.is_scalar() || (ty.is(TypeKind::Array) && ty.elem().is_scalar()))) {
                     fail("global variables are only allowed for numbers, pointers and arrays of them", d.span);
                 }
@@ -355,7 +390,7 @@ FnId Sema::declare_free(const ast::FuncDecl& f) {
     std::string name = f.name.display();
     std::vector<Param> params = resolve_params(f.params);
     bool auto_ret = f.ret.kind == ast::AType::Auto;
-    Type ret = auto_ret ? Type::void_() : resolve_type(f.ret, f.span);
+    Type ret = auto_ret ? Type::void_() : object_type(resolve_type(f.ret, f.span), f.span);
     if (ret.is(TypeKind::Array)) fail("functions cannot return arrays", f.span);
     if (f.is_static) fail("`static` on free functions is not supported", f.span);
     if (f.name.is_operator) {
@@ -481,7 +516,10 @@ void Sema::declare_class(const ast::ClassDecl& decl) {
         }
         switch (m.kind) {
             case ast::MK::Nested: break;  // already declared above
-            case ast::MK::Field: declare_field(id, m.decl, m.is_static, m.access); break;
+            case ast::MK::Field:
+                declare_field(id, m.decl, m.is_static, m.access);
+                if (m.union_group) union_field(id, m.union_group, m.span);
+                break;
             case ast::MK::Method: {
                 FnId fid = declare_method(id, m.func, m.access);
                 classes_[id].methods.push_back(fid);
@@ -517,10 +555,41 @@ void Sema::declare_class(const ast::ClassDecl& decl) {
     class_order_.push_back(id);
 }
 
+/// The field just declared belongs to an anonymous union: only types that can simply be
+/// overwritten are allowed, and the field is not initialized unless a constructor does it.
+void Sema::union_field(ClassId id, int group, Span span) {
+    FieldInfo& f = classes_[id].fields.back();
+    Type t = f.ty;
+    while (t.is(TypeKind::Array)) t = t.elem();
+    bool trivial =
+        t.is_scalar() || (t.is_class() && classes_[t.cls].trivial_copy && classes_[t.cls].trivial_dtor &&
+                          classes_[t.cls].trivial_default && !classes_[t.cls].polymorphic);
+    if (!trivial || f.is_ref || f.ty.is(TypeKind::Ostream)) {
+        fail("`" + f.name + "`: members of a union must be numbers, pointers, arrays or simple structs",
+             span);
+    }
+    if (f.init) fail("members of a union cannot have a default initializer", span);
+    f.union_group = group;
+}
+
 void Sema::declare_field(ClassId id, const ast::VarDecl& v, bool is_static, Access access) {
-    Type ty = resolve_type(v.ty, v.span);
-    if (ty.is(TypeKind::Ref)) fail("references as fields are not supported", v.span);
+    Type ty = object_type(resolve_type(v.ty, v.span), v.span);
+    bool is_ref = false;
     if (ty.is_void() || ty.is(TypeKind::Ostream)) fail("invalid field type", v.span);
+    if (ty.is(TypeKind::Ref)) {
+        // stored as a pointer in C; `std::ostream&` is a `FILE *` anyway
+        if (is_static) fail("static reference fields are not supported", v.span);
+        if (v.init.kind != ast::Init::None) {
+            fail("reference fields must be initialized in the constructor or by an aggregate initializer",
+                 v.span);
+        }
+        if (ty.elem().is(TypeKind::Ostream)) {
+            ty = Type::ostream();
+        } else {
+            ty = Type::ptr(ty.elem(), ty.konst);
+            is_ref = true;
+        }
+    }
     if (ty.is(TypeKind::Array) && ty.len == 0) fail("array field needs a length", v.span);
     Class& c = classes_[id];
     for (const auto& f : c.fields)
@@ -551,6 +620,7 @@ void Sema::declare_field(ClassId id, const ast::VarDecl& v, bool is_static, Acce
     f.name = v.name;
     f.c_name = c_safe(v.name);
     f.ty = ty;
+    f.is_ref = is_ref;
     f.konst = v.konst;
     f.access = access;
     f.init = init;
@@ -562,16 +632,17 @@ FnId Sema::declare_method(ClassId id, const ast::FuncDecl& f, Access access) {
     std::string name = f.name.display();
     std::vector<Param> params = resolve_params(f.params);
     bool auto_ret = f.ret.kind == ast::AType::Auto;
-    Type ret = auto_ret ? Type::void_() : resolve_type(f.ret, f.span);
+    Type ret = auto_ret ? Type::void_() : object_type(resolve_type(f.ret, f.span), f.span);
     if (ret.is(TypeKind::Array)) fail("methods cannot return arrays", f.span);
     if (f.is_static && (f.is_virtual || f.is_const)) {
         fail("static methods cannot be `virtual` or `const`", f.span);
     }
     if (f.name.is_operator) {
         const std::string& op = f.name.name;
-        bool ok = (op == "!" || op == " bool") ? params.empty()
-                  : (op == "-" || op == "+")   ? params.size() <= 1
-                                               : params.size() == 1;
+        bool ok = op == "()"                     ? true
+                  : (op == "!" || op == " bool") ? params.empty()
+                  : (op == "-" || op == "+")     ? params.size() <= 1
+                                                 : params.size() == 1;
         if (!ok || f.is_static) fail("`operator" + op + "` has the wrong number of parameters as a method", f.span);
     }
     std::vector<Type> types;
@@ -663,6 +734,7 @@ void Sema::add_implicit_members(ClassId id) {
             Type t = f.ty;
             while (t.is(TypeKind::Array)) t = t.elem();
             if (t.is_class() && copy_deleted(t.cls, assign)) return true;
+            if (assign && f.is_ref) return true;  // a reference cannot be re-seated
         }
         return false;
     };
@@ -689,6 +761,7 @@ void Sema::add_implicit_members(ClassId id) {
     if (!classes_[id].has_user_ctor) {
         Func f = base_func(name, FnKind::Ctor);
         f.implicit = Implicit::DefaultCtor;
+        f.is_deleted = std::ranges::any_of(classes_[id].fields, [](const FieldInfo& x) { return x.is_ref; });
         FnId fid = add_func(std::move(f));
         classes_[id].ctors.push_back(fid);
         classes_[id].default_ctor = fid;
@@ -829,7 +902,8 @@ void Sema::compute_traits(ClassId id) {
     bool trivial_default = implicit(c.default_ctor, Implicit::DefaultCtor) && !c.polymorphic && no_field_inits &&
                            all(&Class::trivial_default);
     bool trivial_assign = c.assign.has_value() && !c.polymorphic && all(&Class::trivial_assign);
-    bool aggregate = !c.has_user_ctor && !c.base && !c.polymorphic && all_public;
+    bool aggregate = !c.has_user_ctor && !c.base && !c.polymorphic && all_public &&
+                     std::ranges::none_of(c.fields, [](const FieldInfo& f) { return f.union_group > 0; });
     Class& m = classes_[id];
     m.trivial_dtor = trivial_dtor;
     m.trivial_copy = trivial_copy;
@@ -924,6 +998,11 @@ std::string Sema::type_code(const Type& t) const {
         case TypeKind::Array: return type_code(*t.inner) + "a";
         case TypeKind::Ostream: return "os";
         case TypeKind::NullPtr: return "n";
+        case TypeKind::Func: {
+            std::string s = "F" + type_code(*t.inner);
+            for (const auto& p : *t.params) s += "_" + type_code(p);
+            return s + "E";
+        }
     }
     return "?";
 }
@@ -1062,9 +1141,19 @@ TExprP Sema::constant_init(const Type& ty, const ast::Init* init, bool konst, Sp
             constant = false;
         }
         if (constant) {
-            std::string text = ty.is_prim(Prim::Bool) ? (v ? "true" : "false")
-                               : v < 0                ? "(" + std::to_string(v) + ")"
-                                                      : std::to_string(v);
+            std::string text;
+            if (ty.is_prim(Prim::Bool)) {
+                text = v ? "true" : "false";
+            } else if (ty.is_arith() && is_unsigned(ty.prim)) {
+                // as an unsigned literal: `(-9223372036854775808)` would not even be valid C
+                uint64_t u = static_cast<uint64_t>(v);
+                if (prim_bits(ty.prim) < 64) u &= (uint64_t{1} << prim_bits(ty.prim)) - 1;
+                text = std::to_string(u) + "ul";
+            } else if (v == INT64_MIN) {
+                text = "(-9223372036854775807l - 1)";
+            } else {
+                text = v < 0 ? "(" + std::to_string(v) + ")" : std::to_string(v);
+            }
             return mk_text(TKind::Lit, text, ty);
         }
     }
@@ -1105,7 +1194,10 @@ ClassLayout Sema::layout(ClassId id) const {
     l.name = c.c_name;
     l.base = c.base;
     l.owns_vptr = c.owns_vptr;
-    for (const auto& f : c.fields) l.fields.emplace_back(f.c_name, f.ty);
+    for (const auto& f : c.fields) {
+        l.fields.emplace_back(f.c_name, f.ty);
+        l.union_groups.push_back(f.union_group);
+    }
     if (c.polymorphic) {
         std::vector<VSlot> slots;
         for (const auto& s : c.vtable) {

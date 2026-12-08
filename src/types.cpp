@@ -122,6 +122,7 @@ bool Type::operator==(const Type& o) const {
         case TypeKind::Ptr:
         case TypeKind::Ref: return konst == o.konst && *inner == *o.inner;
         case TypeKind::Array: return len == o.len && *inner == *o.inner;
+        case TypeKind::Func: return *inner == *o.inner && *params == *o.params;
         default: return true;
     }
 }

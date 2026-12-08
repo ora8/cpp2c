@@ -25,11 +25,19 @@ struct Expr;
 // Fields ordered by size, small ones last: this avoids most padding bytes.
 struct AType {
     enum Kind : uint8_t {
-        Void, PrimT, Class, Auto, Ostream, Ptr, Ref, Array,
+        Void,
+        PrimT,
+        Class,
+        Auto,
+        Ostream,
+        Ptr,
+        Ref,
+        Array,
         TParam,      // template type parameter `T` (name)
         TemplateId,  // `Name<args>` (name, targs)
         Resolved,    // type substituted during instantiation (resolved)
         Nested,      // nested class of a class template: `inner::name`, e.g. `List<T>::Node`
+        Func,        // function type `R(Args...)` as a template argument (inner = R, targs = parameters)
     };
     std::string name;                     // Class, TParam, TemplateId
     std::string len_param;                // array whose length is a template parameter `T a[N]`
@@ -109,32 +117,35 @@ struct Expr;
 using ExprP = arena_unique<Expr>;  // nodes are owned by the arena (arena.hpp)
 
 enum class EK : uint8_t {
-    Int,        // ival, suf
-    Float,      // fval, flag = f suffix
-    Char,       // ival
-    Str,        // s1 = bytes
-    Bool,       // flag
+    Int,    // ival, suf
+    Float,  // fval, flag = f suffix
+    Char,   // ival
+    Str,    // s1 = bytes
+    Bool,   // flag
     Null,
     This,
-    Name,       // s1, optionally with template arguments (has_targs, targs)
-    Scoped,     // s1::s2; for class templates the template ID is in `type`
-    Construct,  // type(args), flag = curly braces
-    Call,       // a(args)
-    Member,     // a.s1 or a->s1 (flag = arrow)
-    Index,      // a[b]
-    Unary,      // uop a
-    Binary,     // a bop b
-    Assign,     // a = b or a bop= b (has_bop)
-    Cond,       // a ? b : c
-    Cast,       // (type) a
-    New,        // new type, flag = with arguments (args)
-    Delete,     // delete a
-    PackExpand, // pattern `a...` in a list (arguments, initializers)
-    Fold,       // fold expression; ival: 0 = (a op ...), 1 = (... op a), 2 = (a op ... op b);
-                // bop, or flag = comma operator
-    SizeofPack, // sizeof...(s1)
-    Comma,      // a, b (only from fold expressions)
+    Name,        // s1, optionally with template arguments (has_targs, targs)
+    Scoped,      // s1::s2; for class templates the template ID is in `type`
+    Construct,   // type(args), flag = curly braces
+    Call,        // a(args)
+    Member,      // a.s1 or a->s1 (flag = arrow)
+    Index,       // a[b]
+    Unary,       // uop a
+    Binary,      // a bop b
+    Assign,      // a = b or a bop= b (has_bop)
+    Cond,        // a ? b : c
+    Cast,        // (type) a
+    New,         // new type, flag = with arguments (args)
+    Delete,      // delete a
+    PackExpand,  // pattern `a...` in a list (arguments, initializers)
+    Fold,        // fold expression; ival: 0 = (a op ...), 1 = (... op a), 2 = (a op ... op b);
+                 // bop, or flag = comma operator
+    SizeofPack,  // sizeof...(s1)
+    Comma,       // a, b (only from fold expressions)
+    Lambda,      // [captures](params) -> ret { body } (lambda)
 };
+
+struct Lambda;
 
 /// Fields ordered by size, small ones last: this avoids most padding bytes.
 struct Expr {
@@ -145,6 +156,7 @@ struct Expr {
     std::vector<ExprP> args;
     std::vector<TemplateArg> targs;
     ExprP a, b, c;
+    ref_count_ptr<const Lambda> lambda;  // Lambda
     uint64_t ival = 0;
     double fval = 0;
     Span span;
@@ -249,6 +261,7 @@ struct FuncDecl {
 struct MemInit {
     std::string name;
     std::vector<ExprP> args;
+    bool brace = false;  // `name{args}`
     Span span;
 };
 
@@ -269,6 +282,25 @@ struct DtorDecl {
     Span span;
 };
 
+/// One entry of a lambda's capture list: `x`, `&x`, `this` or `n = expr`.
+struct Capture {
+    std::string name;  // empty for `this`
+    bool by_ref = false;
+    bool is_this = false;
+    ExprP init;  // init capture `name = expr`
+    Span span;
+};
+
+/// A lambda expression; sema turns it into a closure class with an `operator()`.
+struct Lambda {
+    enum Default : uint8_t { None, Copy, Ref } def = None;  // `[=]`, `[&]`
+    std::vector<Capture> captures;
+    std::vector<TemplateParam> tparams;  // `[]<typename T>(T x)`
+    FuncDecl fn;  // `operator()`: `is_const` unless `mutable`; return type `auto` if none
+    bool is_mutable = false;
+    Span span;
+};
+
 enum class MK { Field, Method, Ctor, Dtor, FriendFunction, FriendClass, Nested };
 
 struct ClassDecl;
@@ -284,6 +316,7 @@ struct Member {
     DtorDecl dtor;      // Dtor
     std::string name;   // FriendClass
     ref_count_ptr<ClassDecl> nested;  // Nested: nested class
+    int union_group = 0;  // Field: > 0 for the members of an anonymous union (same number = same union)
     Span span;
 };
 

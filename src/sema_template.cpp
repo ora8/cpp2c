@@ -134,6 +134,10 @@ struct Subst {
             case AType::Class: r.name = rename(t.name); return r;
             case AType::Nested: r.inner = make_ref_count_ptr<const AType>(type(*t.inner)); return r;
             case AType::TemplateId: r.targs = targs(t.targs); return r;
+            case AType::Func:
+                r.inner = make_ref_count_ptr<const AType>(type(*t.inner));
+                r.targs = targs(t.targs);  // expands `Args...`
+                return r;
             case AType::Ptr:
             case AType::Ref: r.inner = make_ref_count_ptr<const AType>(type(*t.inner)); return r;
             case AType::Array: {
@@ -301,6 +305,31 @@ struct Subst {
             return expr_default(e);
         }
 
+        /// A lambda in a template: captures and `operator()` are substituted like any code.
+        ExprP expr_lambda(const Expr& e) {
+            const Lambda& l = *e.lambda;
+            Lambda n;
+            n.def = l.def;
+            n.is_mutable = l.is_mutable;
+            n.span = l.span;
+            n.tparams = l.tparams;
+            for (const auto& c : l.captures) {
+                Capture x;
+                x.name = c.name;
+                x.by_ref = c.by_ref;
+                x.is_this = c.is_this;
+                x.span = c.span;
+                if (c.init) x.init = s.expr(*c.init);
+                n.captures.push_back(std::move(x));
+            }
+            n.fn = s.func(l.fn);
+            auto r = make_arena_unique<Expr>();
+            r->kind = EK::Lambda;
+            r->span = e.span;
+            r->lambda = make_ref_count_ptr<const Lambda>(std::move(n));
+            return r;
+        }
+
         ExprP expr_scoped(const Expr& e) {
             ExprP r = expr_default(e);
             if (e.type().kind != AType::TemplateId) r->s1 = s.rename(e.s1);
@@ -445,6 +474,7 @@ struct Subst {
             MemInit m;
             m.name = mi.name;
             m.span = mi.span;
+            m.brace = mi.brace;
             m.args = exprs(mi.args);
             r.inits.push_back(std::move(m));
         }
@@ -522,6 +552,9 @@ bool mentions_tparam(const AType& t) {
         case AType::TemplateId:
             return std::ranges::any_of(
                 t.targs, [](const TemplateArg& a) { return a.is_type ? mentions_tparam(a.type) : true; });
+        case AType::Func:
+            return mentions_tparam(*t.inner) ||
+                   std::ranges::any_of(t.targs, [](const TemplateArg& a) { return mentions_tparam(a.type); });
         default: return false;
     }
 }
@@ -688,7 +721,9 @@ std::vector<TemplateValue> Sema::template_values(const std::vector<TemplateParam
         if (p.is_type) {
             if (!a.is_type) fail("template argument " + std::to_string(i + 1) + " of `" + what + "` must be a type", span);
             v.type = resolve_type(a.type, span);
-            if (v.type.is_void() || v.type.is(TypeKind::Ref) || v.type.is(TypeKind::Ostream)) {
+            // `void` is fine (`std::plus<>`, `std::function<void()>`); objects of type `void` are rejected
+            // later
+            if (v.type.is(TypeKind::Ref) || v.type.is(TypeKind::Ostream)) {
                 fail("`" + type_name(v.type) + "` is not allowed as a template argument", span);
             }
         } else {
@@ -854,6 +889,100 @@ ClassId Sema::instantiate_class(const std::string& name, const std::vector<Templ
             name_class(k);
             check_class_complete(k);
         }
+    }
+    return id;
+}
+
+namespace {
+/// `auto` in a parameter type (`auto`, `const auto&`, `auto*`) → the template parameter `name`.
+bool replace_auto(AType& t, const std::string& name) {
+    if (t.kind == AType::Auto) {
+        t = AType::simple(AType::TParam);
+        t.name = name;
+        return true;
+    }
+    if ((t.kind == AType::Ref || t.kind == AType::Ptr) && t.inner) {
+        AType inner = *t.inner;
+        if (!replace_auto(inner, name)) return false;
+        t.inner = make_ref_count_ptr<const AType>(std::move(inner));
+        return true;
+    }
+    return false;
+}
+}  // namespace
+
+/// The closure class of a lambda: one public field per capture (`captures`, already
+/// resolved), `__this` for a captured `this`, and the body as `operator()`. A generic
+/// lambda (`auto` parameters) gets a member template `operator()`.
+ClassId Sema::closure_class(const ast::Lambda& l, const std::vector<ClosureField>& captures,
+                            std::optional<ClassId> this_cls, bool this_const) {
+    int n = ++closure_counter_;
+    std::string key = "__lambda_" + std::to_string(n);
+    ClassId id = classes_.size();
+    Class c;
+    c.name = "lambda";
+    c.c_name = "lambda__" + std::to_string(n);
+    c.key = key;
+    c.span = l.span;
+    c.is_closure = true;
+    c.lambda_scope = access_class();
+    c.lambda_this = this_cls;
+    c.lambda_this_const = this_const;
+    classes_.push_back(std::move(c));
+    class_ids_[key] = id;
+
+    auto item = std::make_unique<Item>();
+    item->kind = IK::Class;
+    ClassDecl& decl = item->cls;
+    decl.name = key;
+    decl.is_struct = true;
+    decl.span = l.span;
+    auto field = [&](const std::string& name, const Type& ty, bool konst, Span span) {
+        Member m;
+        m.kind = MK::Field;
+        m.access = Access::Public;
+        m.span = span;
+        m.decl.name = name;
+        m.decl.ty = AType::simple(AType::Resolved);
+        m.decl.ty.resolved = make_ref_count_ptr<const Type>(ty);
+        m.decl.konst = konst;
+        m.decl.span = span;
+        decl.members.push_back(std::move(m));
+    };
+    for (const auto& f : captures) field(f.name, f.ty, f.konst, f.span);
+    if (this_cls) field("__this", Type::ptr(Type::class_(*this_cls), this_const), false, l.span);
+
+    Member call;
+    call.kind = MK::Method;
+    call.access = Access::Public;
+    call.span = l.span;
+    call.tparams = l.tparams;
+    Subst copy;
+    call.func = copy.func(l.fn);
+    for (size_t i = 0; i < call.func.params.size(); ++i) {
+        ast::ParamDecl& p = call.func.params[i];
+        std::string tp = "__auto" + std::to_string(i);
+        if (!replace_auto(p.ty, tp)) {
+            if (p.is_pack) fail("only `auto...` parameter packs are supported in lambdas", p.span);
+            continue;
+        }
+        ast::TemplateParam t;
+        t.name = tp;
+        t.is_type = true;
+        t.is_pack = p.is_pack;
+        t.span = p.span;
+        call.tparams.push_back(std::move(t));
+    }
+    if (!call.tparams.empty()) {
+        std::ranges::stable_partition(call.tparams, [](const ast::TemplateParam& t) { return !t.is_pack; });
+    }
+    decl.members.push_back(std::move(call));
+    const ClassDecl& d = item->cls;
+    owned_.push_back(std::move(item));
+    declare_class(d);
+    if (declarations_done_) {
+        name_class(id);
+        check_class_complete(id);
     }
     return id;
 }
@@ -1366,6 +1495,13 @@ bool Sema::match_spec(const AType& pat, const Type& t, const std::set<std::strin
             if (!c.tmpl || *c.tmpl != pat.name) return false;
             std::vector<TemplateValue> targs = flatten(c.targs);
             return match_spec_list(pat.targs, targs, names, b, span);
+        }
+        case AType::Func: {
+            // `R(Args...)` against `int(int, double)`
+            if (!t.is(TypeKind::Func) || !match_spec(*pat.inner, *t.inner, names, b, span)) return false;
+            std::vector<TemplateValue> ps;
+            for (const auto& p : *t.params) ps.push_back(TemplateValue{true, p, 0, false, {}});
+            return match_spec_list(pat.targs, ps, names, b, span);
         }
         default: return resolve_type(pat, span) == t;
     }

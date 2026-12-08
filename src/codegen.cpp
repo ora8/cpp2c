@@ -13,6 +13,8 @@
 #include "codegen.hpp"
 #include "visitor.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <functional>
 #include <utility>
@@ -616,8 +618,18 @@ private:
                 line("struct " + c.name + "_vt *_vptr;");
                 empty = false;
             }
-            for (const auto& [n, t] : c.fields) {
+            for (size_t i = 0; i < c.fields.size(); ++i) {
+                const auto& [n, t] = c.fields[i];
+                int g = c.union_groups[i];
+                if (g && (i == 0 || c.union_groups[i - 1] != g)) {
+                    line("union {");
+                    ++indent_;
+                }
                 line(decl(t, n) + ";");
+                if (g && (i + 1 == c.fields.size() || c.union_groups[i + 1] != g)) {
+                    --indent_;
+                    line("};");
+                }
                 empty = false;
             }
             if (empty) line("char _empty;");
@@ -690,6 +702,17 @@ private:
         return f.is_main ? sig : "static CPP_UNUSED " + sig;
     }
 
+    /// Does `text` contain the identifier `id` (as a whole word)?
+    static bool mentions(std::string_view text, std::string_view id) {
+        auto ident = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+        for (size_t p = text.find(id); p != std::string_view::npos; p = text.find(id, p + 1)) {
+            bool before = p > 0 && ident(text[p - 1]);
+            bool after = p + id.size() < text.size() && ident(text[p + id.size()]);
+            if (!before && !after) return true;
+        }
+        return false;
+    }
+
     void function(const TFunction& f, const std::string& head) {
         counter_ = 0;
         ret_ = f.ret;
@@ -697,6 +720,7 @@ private:
         epilogue_used_ = false;
         line(head + " {");
         ++indent_;
+        size_t body_start = out_.size();
         if (f.downcast_this) {
             const std::string& n = class_name(*f.downcast_this);
             line("CPP_UNUSED struct " + n + " *this = (struct " + n + " *)_self;");
@@ -706,6 +730,15 @@ private:
         if (has_epilogue_) {
             if (epilogue_used_) line("_epilogue:;");
             stmts(f.epilogue);
+        }
+        // a method that does not need its object (or an implicit copy of a class without fields
+        // its `other`): silence -Wunused-parameter
+        for (const char* implicit : {"other", "this"}) {
+            bool has = std::ranges::any_of(f.params, [&](const auto& p) { return p.first == implicit; });
+            if (has && !mentions(std::string_view(out_).substr(body_start), implicit)) {
+                out_.insert(body_start,
+                            std::string(static_cast<size_t>(indent_) * 4, ' ') + "(void)" + implicit + ";\n");
+            }
         }
         --indent_;
         line("}");

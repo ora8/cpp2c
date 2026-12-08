@@ -749,6 +749,126 @@ TEST(deleted_copies_and_operator_bool) {
         })");
 }
 
+TEST(call_operator_and_reference_fields) {
+    like_gpp("call_operator", R"__(#include <iostream>
+#include <string>
+struct Counter {
+    int n = 0;
+    int operator()(int step) { n += step; return n; }
+    int operator()() const { return n; }
+};
+struct Adder {
+    int base;
+    int operator()(int x) const { return base + x; }
+};
+template <typename F>
+int apply_twice(F f, int x) { return f(f(x)); }
+struct Ref {
+    int& target;
+    const std::string& label;
+    std::ostream& out;
+    void bump() { ++target; out << label << " " << target << "\n"; }
+};
+class Holder {
+public:
+    Holder(int& r) : r_(r), add_{10} {}
+    int run() { r_ += add_(1); return r_; }
+private:
+    int& r_;
+    Adder add_;
+};
+struct Wrap { Adder a; };
+void nothing() {}
+void forward() { return nothing(); }
+int main() {
+    Counter c;
+    c(2);
+    c(3);
+    std::cout << c() << "\n";
+    Adder add{5};
+    std::cout << add(1) << " " << apply_twice(add, 1) << " " << Adder{7}(1) << "\n";
+    int v = 1;
+    std::string name = "v";
+    Ref r{v, name, std::cout};
+    r.bump();
+    r.bump();
+    Ref r2 = r;
+    r2.bump();
+    std::cout << v << "\n";
+    Holder h(v);
+    std::cout << h.run() << " " << v << "\n";
+    Wrap w{Adder{3}};
+    std::cout << w.a(4) << "\n";
+    forward();
+}
+)__");
+}
+
+TEST(small_strings_up_to_23_characters) {
+    const char* src = R"(#include <iostream>
+        #include <string>
+        int main() {
+            std::string s;
+            for (int i = 0; i < 26; ++i) {
+                s.push_back((char)('a' + i));
+                std::cout << s.size() << ":" << s << "\n";
+            }
+            std::string t(23, 'x');
+            std::string u = t + "y";
+            std::string w = t;
+            w.pop_back();
+            w.resize(23, 'z');
+            std::cout << t << " " << u.size() << " " << u.substr(1, 23) << " " << w << "\n";
+        })";
+    like_gpp("small_strings", src);
+    // cpp2c's own capacities (libstdc++ keeps only 15 characters inside the object)
+    std::string caps = stdout_of("small_string_capacity", R"(#include <iostream>
+        #include <string>
+        int main() {
+            std::string a(23, 'a'), b(24, 'b'), e;
+            std::cout << e.capacity() << " " << a.capacity() << " " << b.capacity() << "\n";
+            a.push_back('!');
+            std::cout << a.capacity() << " " << a.size() << "\n";
+        })");
+    CHECK_EQ(caps, std::string("23 23 24\n46 24\n"));
+}
+
+TEST(anonymous_unions) {
+    like_gpp("unions", R"(#include <iostream>
+        struct Pair { int lo, hi; };
+        class Value {
+        public:
+            Value(long n) : is_pair_(false), n_(n) {}
+            Value(int lo, int hi) : is_pair_(true), p_(Pair{lo, hi}) {}
+            long sum() const { return is_pair_ ? p_.lo + p_.hi : n_; }
+            void set(long n) { is_pair_ = false; n_ = n; }
+        private:
+            bool is_pair_;
+            union {
+                long n_;
+                Pair p_;
+                char raw_[8];
+            };
+        };
+        int main() {
+            Value a(40), b(1, 2);
+            Value c = b;
+            std::cout << a.sum() << " " << b.sum() << " " << c.sum() << "\n";
+            c.set(7);
+            b = c;
+            std::cout << b.sum() << "\n";
+        })");
+}
+
+TEST(mutable_lambda_without_parameter_list) {
+    like_gpp("mutable_lambda", R"(#include <iostream>
+        int main() {
+            auto count = [n = 10] mutable { return n++; };
+            count();
+            std::cout << count() << "\n";
+        })");
+}
+
 TEST(format_and_print) {
     like_gpp("format_print", R"(#include <format>
         #include <print>

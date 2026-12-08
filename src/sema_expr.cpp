@@ -113,6 +113,7 @@ TExprP Sema::local_expr(const Local& l) {
 
 TExprP Sema::this_obj() const {
     Type ct = Type::class_(*cx_.cls);
+    if (cx_.this_ptr) return deref(cx_.this_ptr, ct, cx_.this_const);
     return deref(mk_text(TKind::Var, "this", Type::ptr(ct, cx_.this_const)), ct, cx_.this_const);
 }
 
@@ -163,18 +164,21 @@ std::optional<std::vector<FnId>> Sema::find_methods(ClassId cls, const std::stri
 
 bool Sema::is_friend(ClassId owner) const {
     const Class& c = classes_[owner];
-    if (!cx_.cls && std::ranges::contains(c.friends, cx_.fn_name)) return true;
-    if (!cx_.cls) return false;
-    const std::string& me = classes_[*cx_.cls].name;
+    std::optional<ClassId> mine = access_class();
+    if (!mine && std::ranges::contains(c.friends, cx_.fn_name)) return true;
+    if (!mine) return false;
+    const std::string& me = classes_[*mine].name;
     const std::string simple = me.substr(me.rfind("::") == std::string::npos ? 0 : me.rfind("::") + 2);
     return std::ranges::contains(c.friend_classes, me) || std::ranges::contains(c.friend_classes, simple);
 }
 
 void Sema::check_access(ClassId owner, Access access, const std::string& what, Span span) const {
-    bool ok = access == Access::Public ||
-              (access == Access::Private && (cx_.cls == owner || is_nested_in(cx_.cls, owner) || is_friend(owner))) ||
-              (access == Access::Protected &&
-               ((cx_.cls && is_derived(*cx_.cls, owner)) || is_nested_in(cx_.cls, owner) || is_friend(owner)));
+    std::optional<ClassId> mine = access_class();  // in a lambda: the class of the enclosing method
+    bool ok =
+        access == Access::Public ||
+        (access == Access::Private && (mine == owner || is_nested_in(mine, owner) || is_friend(owner))) ||
+        (access == Access::Protected &&
+         ((mine && is_derived(*mine, owner)) || is_nested_in(mine, owner) || is_friend(owner)));
     if (ok) return;
     std::string kind = access == Access::Private ? "private" : "protected";
     fail("`" + classes_[owner].name + "::" + what + "` is " + kind, span);
@@ -254,6 +258,29 @@ std::optional<FnId> Sema::converting_ctor(const TExprP& e, ClassId cls) const {
     return best;
 }
 
+/// Can `e` (of another class) become a `cls` through a constructor template such as
+/// `template <class F> function(F f)`? The template is instantiated only when the
+/// conversion is actually made (`convert_to_class`).
+bool Sema::template_converts(const TExprP& e, ClassId cls) const {
+    if (!e->ty.is_class()) return false;
+    for (const MemberTemplate& mt : classes_[cls].member_templates) {
+        if (!mt.is_ctor) continue;
+        const ast::CtorDecl* c = mt.def_ctor ? mt.def_ctor : mt.ctor;
+        const auto& tps = mt.def_params ? *mt.def_params : *mt.params;
+        if (c->is_explicit || c->params.empty()) continue;
+        if (!std::all_of(c->params.begin() + 1, c->params.end(),
+                         [](const auto& p) { return p.def != nullptr; }))
+            continue;
+        const ast::AType* t = &c->params[0].ty;
+        if (t->kind == ast::AType::Ref) t = t->inner.get();
+        if (t->kind != ast::AType::TParam) continue;
+        if (std::ranges::any_of(tps,
+                                [&](const ast::TemplateParam& p) { return p.name == t->name && !p.is_pack; }))
+            return true;
+    }
+    return false;
+}
+
 /// Temporary object `cls(e)` through a converting constructor.
 TExprP Sema::convert_to_class(const TExprP& e, ClassId cls, Span span) {
     auto c = mk(TKind::Construct, Type::class_(cls));
@@ -276,9 +303,12 @@ std::optional<int> Sema::rank(const TExprP& e, const Type& to) const {
             }
             bool const_ok = c || !e->konst;
             if (t.is_class() && et.is_class()) {
+                if (t.cls != et.cls && !is_derived(et.cls, t.cls)) {
+                    return c && template_converts(e, t.cls) ? std::optional<int>(3) : std::nullopt;
+                }
                 if (!(const_ok && (e->lvalue || c))) return std::nullopt;
                 if (t.cls == et.cls) return 0;
-                return is_derived(et.cls, t.cls) ? std::optional<int>(2) : std::nullopt;
+                return 2;
             }
             if (t.is_class() && c && converting_ctor(e, t.cls)) return 3;  // user-defined conversion
             if (t == et && e->lvalue && const_ok) return 0;
@@ -288,7 +318,8 @@ std::optional<int> Sema::rank(const TExprP& e, const Type& to) const {
         case TypeKind::Class:
             if (!et.is_class()) return converting_ctor(e, to.cls) ? std::optional<int>(3) : std::nullopt;
             if (et.cls == to.cls) return 0;
-            return is_derived(et.cls, to.cls) ? std::optional<int>(2) : std::nullopt;
+            if (is_derived(et.cls, to.cls)) return 2;
+            return template_converts(e, to.cls) ? std::optional<int>(3) : std::nullopt;
         case TypeKind::Prim:
             if (et.is_arith()) {
                 if (et.prim == to.prim) return 0;
@@ -363,6 +394,11 @@ TExprP Sema::class_value(const TExprP& e, ClassId to, Span span) const {
 TArg Sema::convert_arg(const TExprP& e, const Type& to, Span span) {
     if (const Type& target = to.is(TypeKind::Ref) ? to.elem() : to;
         target.is_class() && !e->ty.is_class() && converting_ctor(e, target.cls)) {
+        return convert_arg(convert_to_class(e, target.cls, span), to, span);
+    }
+    if (const Type& target = to.is(TypeKind::Ref) ? to.elem() : to;
+        target.is_class() && e->ty.is_class() && e->ty.cls != target.cls &&
+        !is_derived(e->ty.cls, target.cls) && template_converts(e, target.cls)) {
         return convert_arg(convert_to_class(e, target.cls, span), to, span);
     }
     TArg a;
@@ -661,6 +697,10 @@ VarInitP Sema::ctor_call(FnId f, const std::vector<TExprP>& args, Span span) {
 }
 
 VarInitP Sema::default_init(ClassId c, Span span) {
+    if (classes_[c].default_ctor && funcs_[*classes_[c].default_ctor].is_deleted) {
+        fail("`" + classes_[c].name + "` has no default constructor (a reference field must be initialized)",
+             span);
+    }
     if (classes_[c].trivial_default) return vi(VIK::None);
     if (!classes_[c].default_ctor) fail("`" + classes_[c].name + "` has no default constructor", span);
     return ctor_call(*classes_[c].default_ctor, {}, span);
@@ -721,7 +761,11 @@ VarInitP Sema::aggregate_init(ClassId c, const std::vector<TExprP>& args, Span s
         VarInitP init;
         if (i < args.size()) {
             if (f.ty.is(TypeKind::Array)) fail("nested initializers are not supported", span);
-            init = f.ty.is_class() ? vi_expr(class_value(args[i], f.ty.cls, span)) : vi_expr(convert(args[i], f.ty, span));
+            init = f.is_ref          ? ref_field_init(f, args[i], span)
+                   : f.ty.is_class() ? vi_expr(class_value(args[i], f.ty.cls, span))
+                                     : vi_expr(convert(args[i], f.ty, span));
+        } else if (f.is_ref) {
+            fail("reference field `" + f.name + "` is not initialized", span);
         } else if (f.init) {
             init = init_for(f.ty, *f.init, f.span);
         } else if (f.ty.is_class()) {
@@ -817,6 +861,8 @@ TExprP Sema::expr_bool(const ast::Expr& e) {
 TExprP Sema::expr_null(const ast::Expr&) { return mk_text(TKind::Lit, "NULL", Type::nullptr_()); }
 
 TExprP Sema::expr_this(const ast::Expr& e) {
+    if (cx_.this_ptr) return cx_.this_ptr;
+    if (in_closure_with_this()) return captured_this();  // `this` in a lambda: the enclosing object
     if (!cx_.has_this) fail("`this` only exists in non-static methods", e.span);
     return mk_text(TKind::Var, "this", Type::ptr(Type::class_(*cx_.cls), cx_.this_const));
 }
@@ -1049,10 +1095,7 @@ TExprP Sema::name_expr(const std::string& name, Span span) {
         if (find_field(*cx_.cls, name, owner, f, path)) {
             if (!cx_.has_this) fail("field `" + name + "` does not exist in a static method", span);
             check_access(owner, f.access, name, span);
-            auto x = mk_lv(TKind::Field, f.ty, cx_.this_const || f.konst);
-            x->a = this_obj();
-            x->s = path;
-            return x;
+            return field_node(this_obj(), f, path, cx_.this_const);
         }
         StaticInfo st;
         if (find_static(*cx_.cls, name, owner, st)) {
@@ -1074,6 +1117,8 @@ TExprP Sema::name_expr(const std::string& name, Span span) {
             }
         }
     }
+    // a lambda that captured `this`: members of the enclosing class
+    if (in_closure_with_this()) return in_enclosing_method([&] { return name_expr(name, span); });
     auto g = globals_.find(name);
     if (g != globals_.end()) {
         auto v = mk_lv(TKind::Var, g->second.ty, g->second.konst);
@@ -1107,10 +1152,7 @@ TExprP Sema::field_access(const TExprP& obj, const std::string& name, Span span)
     std::string path;
     if (find_field(cls, name, owner, f, path)) {
         check_access(owner, f.access, name, span);
-        auto x = mk_lv(TKind::Field, f.ty, obj->konst || f.konst);
-        x->a = obj;
-        x->s = path;
-        return x;
+        return field_node(obj, f, path, obj->konst);
     }
     StaticInfo st;
     if (find_static(cls, name, owner, st)) {
@@ -1124,17 +1166,73 @@ TExprP Sema::field_access(const TExprP& obj, const std::string& name, Span span)
     fail("`" + classes_[cls].name + "` has no member `" + name + "`", span);
 }
 
+/// Field `f` of `obj`; a reference field is dereferenced (its target is not `const`
+/// just because the object is).
+TExprP Sema::field_node(const TExprP& obj, const FieldInfo& f, const std::string& path,
+                        bool obj_const) const {
+    auto x = mk_lv(TKind::Field, f.ty, (obj_const && !f.is_ref) || f.konst);
+    x->a = obj;
+    x->s = path;
+    if (!f.is_ref) return x;
+    return deref(x, f.ty.elem(), f.ty.konst);
+}
+
+/// Binds reference field `f` to `v`: stores its address.
+VarInitP Sema::ref_field_init(const FieldInfo& f, const TExprP& v, Span span) {
+    if (!v->lvalue) fail("reference field `" + f.name + "` cannot be bound to a temporary value", span);
+    TExprP addr = unary_node(TKind::AddrOf, "", v, Type::ptr(v->ty, v->konst));
+    if (!rank(addr, f.ty)) {
+        fail("reference field `" + f.name + "` of type `" + type_name(Type::ref(f.ty.elem(), f.ty.konst)) +
+                 "` cannot be bound to `" + (v->konst ? "const " : std::string()) + type_name(v->ty) + "`",
+             span);
+    }
+    return vi_expr(convert(addr, f.ty, span));
+}
+
+/// `obj(args)`: calls `operator()` of a class object.
+TExprP Sema::call_object(const TExprP& obj, const std::vector<TExprP>& args, Span span) {
+    if (!obj->ty.is_class()) fail("`" + type_name(obj->ty) + "` cannot be called", span);
+    auto ms = method_candidates(obj->ty.cls, "operator()", args, false, {}, span);
+    if (!ms) fail("`" + classes_[obj->ty.cls].name + "` has no `operator()`", span);
+    FnId f = resolve(*ms, &obj, args, "operator()", span);
+    return make_call(f, obj, args, false, span);
+}
+
 TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& args_ast, Span span) {
     switch (callee.kind) {
         case EK::Name: {
             const std::string& n = callee.s1;
-            if (lookup_local(n)) fail("`" + n + "` is not a function", span);
+            if (const Local* l = lookup_local(n)) {
+                if (!l->ty.is_class() || callee.has_targs) fail("`" + n + "` is not a function", span);
+                TExprP obj = local_expr(*l);
+                return call_object(obj, exprs(args_ast), span);
+            }
             std::vector<TExprP> args = exprs(args_ast);
             if (cx_.cls) {
                 if (auto ms = method_candidates(*cx_.cls, n, args, callee.has_targs, callee.targs, span)) {
                     TExprP obj = cx_.has_this ? this_obj() : nullptr;
                     FnId f = resolve(*ms, obj ? &obj : nullptr, args, n, span);
                     return make_call(f, obj, args, false, span);
+                }
+                ClassId owner;
+                FieldInfo fi;
+                std::string path;
+                if (find_field(*cx_.cls, n, owner, fi, path))
+                    return call_object(name_expr(n, span), args, span);
+                if (in_closure_with_this()) {
+                    // a lambda that captured `this`: methods of the enclosing class
+                    ClassId oc = *classes_[*cx_.cls].lambda_this;
+                    TExprP r = in_enclosing_method([&]() -> TExprP {
+                        if (auto ms = method_candidates(oc, n, args, callee.has_targs, callee.targs, span)) {
+                            TExprP obj = this_obj();
+                            FnId f = resolve(*ms, &obj, args, n, span);
+                            return make_call(f, obj, args, false, span);
+                        }
+                        if (find_field(oc, n, owner, fi, path))
+                            return call_object(name_expr(n, span), args, span);
+                        return nullptr;
+                    });
+                    if (r) return r;
                 }
                 // static methods of enclosing classes
                 for (auto o = classes_[*cx_.cls].outer; o; o = classes_[*o].outer) {
@@ -1175,13 +1273,22 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
                 ClassId owner;
                 FieldInfo fi;
                 std::string path;
-                if (find_field(oc, callee.s1, owner, fi, path)) fail("`" + callee.s1 + "` is a field, not a method", span);
+                if (find_field(oc, callee.s1, owner, fi, path)) {
+                    TExprP fv = field_access(obj, callee.s1, span);
+                    if (fv->ty.is_class()) return call_object(fv, margs, span);
+                    fail("`" + callee.s1 + "` is a field, not a method", span);
+                }
                 fail("`" + classes_[oc].name + "` has no method `" + callee.s1 + "`", span);
             }
             FnId f = resolve(*ms, &obj, margs, callee.s1, span);
             return make_call(f, obj, margs, false, span);
         }
-        default: fail("only functions and methods can be called", span);
+        default: {
+            TExprP v = expr(callee);
+            if (!v->ty.is_class())
+                fail("only functions, methods and objects with `operator()` can be called", span);
+            return call_object(v, exprs(args_ast), span);
+        }
     }
 }
 

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include "ref_count_ptr.hpp"
 
@@ -30,7 +31,7 @@ Prim common(Prim a, Prim b);
 /// Is `from → to` a promotion (and not a general conversion)?
 bool promotes_to(Prim from, Prim to);
 
-enum class TypeKind { Void, Prim, Class, Ptr, Ref, Array, Ostream, NullPtr };
+enum class TypeKind { Void, Prim, Class, Ptr, Ref, Array, Ostream, NullPtr, Func };
 
 struct Type;
 using TypeP = ref_count_ptr<const Type>;
@@ -40,7 +41,8 @@ struct Type {
     TypeKind kind = TypeKind::Void;
     Prim prim = Prim::Int;  // Prim
     ClassId cls = 0;        // Class
-    TypeP inner;            // Ptr, Ref, Array
+    TypeP inner;            // Ptr, Ref, Array; Func: return type
+    ref_count_ptr<const std::vector<Type>> params;  // Func: parameter types
     bool konst = false;     // Ptr/Ref: target is `const`
     uint64_t len = 0;       // Array (0 = unknown)
 
@@ -84,6 +86,14 @@ struct Type {
     static Type ostream() {
         Type t;
         t.kind = TypeKind::Ostream;
+        return t;
+    }
+    /// Function type `R(Args...)`; only used as a template argument (`std::function<int(int)>`).
+    static Type func(Type ret, std::vector<Type> params) {
+        Type t;
+        t.kind = TypeKind::Func;
+        t.inner = node(std::move(ret));
+        t.params = make_ref_count_ptr<const std::vector<Type>>(std::move(params));
         return t;
     }
     static Type nullptr_() {
