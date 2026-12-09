@@ -71,7 +71,13 @@ enum class TKind {
     SizeOf,       // sizeof the type of `a` (`a` itself is not evaluated)
 };
 
-enum class PrintK { Fmt, Str, Endl };
+enum class PrintK {
+    Fmt,
+    Str,
+    Endl,
+    Bool,       // b: a `bool` (`1`/`0`, or `true`/`false` after `std::boolalpha`)
+    BoolAlpha,  // `std::boolalpha` (flag) or `std::noboolalpha`
+};
 enum class DeleteK { Plain, Dtor, Virtual };
 
 struct TExpr {

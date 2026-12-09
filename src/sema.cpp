@@ -186,6 +186,7 @@ void Sema::poison_item(const ast::Item& item) {
             break;
         case ast::IK::StaticFieldDef: poisoned_.insert(item.name); break;
         case ast::IK::Enum: poisoned_.insert(item.enm->name); break;
+        case ast::IK::VarTemplate: poisoned_.insert(item.name); break;
         case ast::IK::OutOfLine:
         case ast::IK::Concept: break;
     }
@@ -365,6 +366,7 @@ Type Sema::resolve_type(const ast::AType& t, Span span) {
         case ast::AType::Ostream: return Type::ostream();
         case ast::AType::Auto: fail("`auto` is not allowed here", span);
         case ast::AType::Decltype: return decltype_type(t, span);
+        case ast::AType::TypeOp: return type_op(t, span);
         case ast::AType::Class: {
             auto it = class_ids_.find(t.name);
             if (it == class_ids_.end()) fail("unknown class `" + t.name + "`", span);
@@ -595,6 +597,7 @@ void Sema::declare_item(const ast::Item& item) {
                 ConceptInfo{&item.tparams, item.constraint.get(), ns_of(item.name), item.span};
             return;
         }
+        case ast::IK::VarTemplate: declare_template_item(item); return;
         case ast::IK::Function: declare_free(item.func); return;
         case ast::IK::OutOfLine: attach_out_of_line(item); return;
         case ast::IK::StaticFieldDef: {

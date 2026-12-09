@@ -370,7 +370,7 @@ private:
     struct Alias {
         AType ty;
         bool konst = false;
-        std::vector<std::string> tparams;  // alias template: type parameters, replaced on use
+        std::vector<TemplateParam> tparams;  // alias template: parameters, replaced on use
     };
     std::map<std::string, Alias, std::less<>> aliases_;                     // qualified names
     std::vector<std::map<std::string, Alias, std::less<>>> local_aliases_;  // in blocks
@@ -446,16 +446,23 @@ private:
         aliases_[q] = std::move(a);
     }
 
-    /// Replaces the parameters of an alias template in `t`.
-    static AType subst_alias(const AType& t, const std::map<std::string, AType>& b) {
+    /// Replaces the parameters of an alias template in `t` (a value parameter where it is
+    /// a template argument by itself, as `B` in `conditional<B, T, F>`).
+    static AType subst_alias(const AType& t, const std::map<std::string, TemplateArg>& b) {
         if (t.kind == AType::TParam) {
             auto it = b.find(t.name);
-            return it == b.end() ? t : it->second;
+            return it == b.end() || !it->second.is_type ? t : it->second.type;
         }
         AType r = t;
         if (t.inner) r.inner = make_ref_count_ptr<const AType>(subst_alias(*t.inner, b));
-        for (auto& a : r.targs)
-            if (a.is_type) a.type = subst_alias(a.type, b);
+        for (auto& a : r.targs) {
+            if (a.is_type) {
+                a.type = subst_alias(a.type, b);
+            } else if (a.value && a.value->kind == EK::Name && !a.value->has_targs) {
+                auto it = b.find(a.value->s1);
+                if (it != b.end() && !it->second.is_type) a.value = it->second.value;
+            }
+        }
         return r;
     }
 
@@ -477,7 +484,7 @@ private:
     }
 
     /// After `using name =`: the type and `;`.
-    void using_alias(const std::string& name, std::vector<std::string> tparams, Span sp) {
+    void using_alias(const std::string& name, std::vector<TemplateParam> tparams, Span sp) {
         auto [base, k0] = base_type(false);
         auto [ty, k] = declarator_type(base, k0);
         if (at(P::LParen)) error("function types are not supported here");
@@ -490,6 +497,8 @@ private:
     // ----- Namespaces: names declared in a namespace are qualified (`test::Case`) -----
     std::vector<std::string> ns_stack_;  // enclosing namespaces, qualified (`a`, `a::b`)
     NameSet concepts_;                   // qualified
+    NameSet var_templates_;              // constant variable templates, qualified
+    int unnamed_ = 0;                    // unnamed template parameters so far
     // Several source files (see `Program::file_tu`): the source file being parsed
     std::vector<int> file_tu_;
     int tu_ = 0;
@@ -596,6 +605,35 @@ private:
         return resolve(n, [&](const std::string& q) { return concepts_.count(q) > 0; });
     }
     bool is_concept(const Token& t) const { return t.is_ident() && concept_of(t.text).has_value(); }
+    /// `peek(k)` is `::` after `K<...>` (t = K): is a member type of the class template next?
+    bool is_member_type(const Token& t, size_t k) const {
+        if (!peek(k).is_p(P::ColonColon) || !peek(k + 1).is_ident()) return false;
+        auto q = template_class(t.text);
+        return q && aliases_.count(*q + "::" + std::string(peek(k + 1).text)) > 0;
+    }
+    static bool is_type_op(const Token& t) {
+        static const std::set<std::string_view> ops = {
+            "__remove_reference",
+            "__remove_cv",
+            "__remove_const",
+            "__remove_volatile",
+            "__remove_cvref",
+            "__remove_pointer",
+            "__add_pointer",
+            "__add_lvalue_reference",
+            "__add_rvalue_reference",
+            "__add_const",
+            "__decay",
+            "__conditional",
+            "__enable_if",
+            "__make_signed",
+            "__make_unsigned",
+            "__underlying_type",
+            "__common_type",
+            "__remove_extent",
+        };
+        return t.is_ident() && ops.count(t.text) > 0;
+    }
     /// `Concept auto` or `Concept<args> auto` at peek(0): position of `auto` (0: none).
     size_t constrained_auto() const {
         if (!is_concept(peek())) return 0;
@@ -804,8 +842,10 @@ private:
         const Token& t = peek();
         if (is_class_template(t) && peek(1).is_p(P::Lt)) {
             size_t k = skip_angles(1);
-            return !(k && peek(k).is_p(P::ColonColon));  // `K<4>::value` is a value
+            // `K<4>::value` is a value, `K<T>::type` (a member type) a type
+            return !(k && peek(k).is_p(P::ColonColon)) || is_member_type(t, k);
         }
+        if (t.is_kw(Kw::Typename) || (is_type_op(t) && peek(1).is_p(P::LParen))) return true;
         if (is_enum(t) && peek(1).is_p(P::ColonColon)) return false;  // `Color::Red` is a value
         return is_type_keyword(t) || t.is_kw(Kw::Const) || t.is_ident("volatile") || is_class(t) ||
                is_type_param(t) || is_alias(t) || is_enum(t) || t.is_ident("ostream") ||
@@ -822,6 +862,8 @@ private:
                 a.is_type = true;
                 a.type = cast_type();
                 if (at(P::LParen)) a.type = function_type(std::move(a.type));
+                else if (at(P::LBracket))
+                    a.type = array_suffix(std::move(a.type));  // `decay_t<int[3]>`
             } else {
                 a.is_type = false;
                 ++no_gt_;
@@ -872,7 +914,8 @@ private:
             if (cname || eat_kw(Kw::Typename) || eat_kw(Kw::Class)) {
                 p.is_pack = eat(P::Ellipsis);
                 p.is_type = true;
-                p.name = ident();
+                // unnamed: `template <class = void>`
+                p.name = peek().is_ident() ? ident() : "__unnamed" + std::to_string(++unnamed_);
                 tparams_.back()[p.name] = true;
                 if (cname)
                     constraints->push_back(concept_id(*cname, p.name, std::move(cargs), p.span, p.is_pack));
@@ -885,13 +928,15 @@ private:
                 if (peek().is_ident() && peek(1).is_ident() && !looks_like_type())
                     fail("unknown concept `" + std::string(peek().text) + "`", p.span);
                 AType bt = base_type(false).first;
-                if ((bt.kind != AType::PrimT || is_floating(bt.prim)) && bt.kind != AType::Enum) {
+                if ((bt.kind != AType::PrimT || is_floating(bt.prim)) && bt.kind != AType::Enum &&
+                    bt.kind != AType::TypeOp) {
                     fail("non-type template parameters must be integral", p.span);
                 }
                 p.is_type = false;
                 p.value_type = bt;
                 p.is_pack = eat(P::Ellipsis);
-                p.name = ident();
+                // unnamed: `std::enable_if_t<cond, int> = 0`
+                p.name = peek().is_ident() ? ident() : "__unnamed" + std::to_string(++unnamed_);
                 tparams_.back()[p.name] = false;
                 if (eat(P::Assign)) {
                     TemplateArg d;
@@ -956,14 +1001,10 @@ private:
             Span nsp = span();
             std::string n = ident();
             expect(P::Assign);
-            std::vector<std::string> names;
-            for (const auto& p : params) {
-                if (!p.is_type || p.is_pack || p.def)
-                    fail("alias templates only support plain type parameters", p.span);
-                names.push_back(p.name);
-            }
+            for (const auto& p : params)
+                if (p.is_pack) fail("alias templates with parameter packs are not supported", p.span);
             if (explicit_spec) fail("alias templates cannot be specialized", sp);
-            using_alias(n, std::move(names), nsp);
+            using_alias(n, std::move(params), nsp);
             tparams_.pop_back();
             it.kind = IK::Globals;  // nothing to declare
             it.span = sp;
@@ -986,7 +1027,21 @@ private:
         } else {
             if (peek().is_kw(Kw::Template)) error("more than two `template` headers are not supported");
             it = top_decl(true);
-            if (it.kind == IK::Globals) fail("variable templates are not supported", sp);
+            if (it.kind == IK::Globals) {  // a variable template: only constants of integral type
+                if (it.globals.size() != 1 || !it.globals[0].konst || it.globals[0].init.kind == Init::None)
+                    fail(
+                        "only constant variable templates with an initializer are supported "
+                        "(`template <class T> constexpr bool name = ...;`)",
+                        sp);
+                if (explicit_spec) fail("specializations of variable templates are not supported", sp);
+                VarDecl d = std::move(it.globals[0]);
+                it.globals.clear();
+                it.kind = IK::VarTemplate;
+                it.name = d.name;
+                it.ty = d.ty;
+                it.init = std::move(d.init);
+                var_templates_.insert(it.name);
+            }
         }
         if (nested) {
             tparams_.pop_back();
@@ -1360,6 +1415,23 @@ private:
             t.name = *concept_of(bump().text);
             if (at(P::Lt)) t.targs = template_args();
             bump();  // auto
+        } else if (is_type_op(p) && peek(1).is_p(P::LParen)) {  // `__remove_reference(T)` (<type_traits>)
+            t = AType::simple(AType::TypeOp);
+            t.name = bump().text;
+            expect(P::LParen);
+            int saved = no_gt_;
+            no_gt_ = 0;
+            do {
+                TemplateArg a;
+                a.is_type = looks_like_type();
+                if (a.is_type)
+                    a.type = array_suffix(cast_type());
+                else
+                    a.value = share(cond());
+                t.targs.push_back(std::move(a));
+            } while (eat(P::Comma));
+            no_gt_ = saved;
+            expect(P::RParen);
         } else if (p.is_ident("decltype") && peek(1).is_p(P::LParen)) {
             Span dsp = span();
             bump();
@@ -1397,6 +1469,12 @@ private:
                 bump();
                 rel += (rel.empty() ? "" : "::") + std::string(bump().text);
             }
+            // `remove_reference<T>::type`: a member type of an instance
+            if (rel.empty() && at(P::ColonColon) && peek(1).is_ident() &&
+                aliases_.count(t.name + "::" + std::string(peek(1).text))) {
+                bump();
+                rel = bump().text;
+            }
             if (!rel.empty()) {
                 AType n = AType::simple(AType::Nested);
                 n.inner = make_ref_count_ptr<const AType>(t);
@@ -1416,13 +1494,23 @@ private:
             } else {
                 if (!at(P::Lt)) error("alias template `" + an + "` needs template arguments");
                 auto args = template_args();
-                if (args.size() != a.tparams.size())
+                if (args.size() > a.tparams.size())
                     fail("wrong number of template arguments for `" + an + "`", asp);
-                std::map<std::string, AType> b;
-                for (size_t i = 0; i < args.size(); ++i) {
-                    if (!args[i].is_type || args[i].pack_expand)
-                        fail("`" + an + "` takes types as arguments", asp);
-                    b[a.tparams[i]] = args[i].type;
+                std::map<std::string, TemplateArg> b;
+                for (size_t i = 0; i < a.tparams.size(); ++i) {
+                    const TemplateParam& tp = a.tparams[i];
+                    if (i >= args.size()) {
+                        if (!tp.def) fail("wrong number of template arguments for `" + an + "`", asp);
+                        TemplateArg d = *tp.def;  // a default may use the parameters before it
+                        if (d.is_type) d.type = subst_alias(d.type, b);
+                        b[tp.name] = d;
+                        continue;
+                    }
+                    if (args[i].is_type != tp.is_type || args[i].pack_expand)
+                        fail("`" + an + "`: argument " + std::to_string(i + 1) + " must be a " +
+                                 (tp.is_type ? "type" : "constant"),
+                             asp);
+                    b[tp.name] = args[i];
                 }
                 t = subst_alias(a.ty, b);
             }
@@ -2154,6 +2242,7 @@ private:
                 rel += "::" + std::string(peek(k + 1).text);
                 k += 2;
             }
+            if (k && is_member_type(t, k)) k += 2;  // `remove_reference<int>::type x;`
             return k && (decl_follows(peek(k)) || unknown_nested(k));
         }
         if (t.is_ident("ostream")) return peek(1).is_p(P::Amp);
@@ -2947,6 +3036,21 @@ private:
             }
             return e;
         }
+        if (is_alias(peek())) {  // `true_type::value`: a member of the class template instance it names
+            size_t k = peek(1).is_p(P::Lt) ? skip_angles(1) : 1;
+            if (k && peek(k).is_p(P::ColonColon)) {
+                size_t save = pos_;
+                AType at = base_type(false).first;
+                if (at.kind == AType::TemplateId && eat(P::ColonColon)) {
+                    ExprP e = mk(EK::Scoped, sp);
+                    e->s1 = at.name;
+                    e->set_type(at);
+                    e->s2 = fn_name().display();
+                    return e;
+                }
+                pos_ = save;
+            }
+        }
         if (is_alias(peek()) && (peek(1).is_p(P::LParen) || peek(1).is_p(P::LBrace) || peek(1).is_p(P::Lt))) {
             // functional cast or construction through an alias: `Int(x)`, `Vec<int>{1, 2}`
             ExprP e = mk(EK::Construct, sp);
@@ -3002,6 +3106,17 @@ private:
                 error("`(`, `{` or `::` expected after `" + tid.name + "<...>`");
             }
             return e;
+        }
+        if (peek().is_ident() && peek(1).is_p(P::Lt)) {  // `is_same_v<T, U>`
+            if (auto v =
+                    resolve(peek().text, [&](const std::string& q) { return var_templates_.count(q) > 0; })) {
+                bump();
+                ExprP e = mk(EK::VarTemplateId, sp);
+                e->s1 = *v;
+                e->has_targs = true;
+                e->targs = template_args();
+                return e;
+            }
         }
         if (peek().is_ident() && is_template_name(peek().text) && peek(1).is_p(P::Lt)) {
             size_t k = skip_angles(1);

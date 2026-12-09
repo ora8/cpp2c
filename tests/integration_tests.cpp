@@ -2163,6 +2163,139 @@ TEST(concepts_member_types) {
 
 // Headers included by several files are translated once; `static` names, `const` globals
 // and anonymous namespaces of different files do not collide.
+TEST(type_traits) {
+    like_gpp("type_traits",
+             R"cpp(#include <iostream>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+                   struct Base {
+                       virtual ~Base() = default;
+                       virtual void f() = 0;
+                   };
+                   struct Derived : Base {
+                       void f() override {}
+                   };
+                   enum class Color : unsigned char { Red, Green };
+
+                   template <class T>
+                   std::string describe() {
+                       if constexpr (std::is_integral_v<T>)
+                           return "integral";
+                       else if constexpr (std::is_floating_point<T>::value)
+                           return "floating";
+                       else if constexpr (std::is_pointer_v<T>)
+                           return "pointer";
+                       else if constexpr (std::is_class_v<T>)
+                           return "class";
+                       else
+                           return "other";
+                   }
+
+                   // SFINAE with enable_if
+                   template <class T, std::enable_if_t<std::is_integral_v<T>, int> = 0>
+                   std::string kind(T) {
+                       return "int-like";
+                   }
+                   template <class T, std::enable_if_t<!std::is_integral_v<T>, int> = 0>
+                   std::string kind(T) {
+                       return "not int";
+                   }
+
+                   template <class T>
+                   std::enable_if_t<std::is_arithmetic_v<T>, T> doubled(T x) {
+                       return x * 2;
+                   }
+
+                   template <class T>
+                   void show_size(const T& x) {
+                       using V = std::remove_cvref_t<T>;
+                       std::cout << sizeof(V) << " " << std::is_same_v<V, int> << "\n";
+                       (void)x;
+                   }
+
+                   int main() {
+                       std::cout << std::boolalpha;
+                       std::cout << std::is_same_v<int, int> << " " << std::is_same<int, long>::value << "\n";
+                       std::cout << describe<int>() << " " << describe<double>() << " " << describe<char*>()
+                                 << " " << describe<std::string>() << " " << describe<void>() << "\n";
+                       std::cout << std::is_base_of_v<Base, Derived> << " "
+                                 << std::is_base_of_v<Derived, Base> << " "
+                                 << std::is_polymorphic_v<Base> << " " << std::is_abstract_v<Base> << " "
+                                 << std::is_abstract_v<Derived> << "\n";
+                       std::cout << std::is_convertible_v<int, double> << " "
+                                 << std::is_convertible_v<std::string, int> << " "
+                                 << std::is_convertible_v<Derived*, Base*> << "\n";
+                       std::cout << std::is_same_v<std::remove_reference_t<int&>, int> << " "
+                                 << std::is_same_v<std::add_pointer_t<int>, int*> << " "
+                                 << std::is_same_v<std::decay_t<int[3]>, int*> << " "
+                                 << std::is_same_v<std::make_unsigned_t<int>, unsigned> << " "
+                                 << std::is_same_v<std::underlying_type_t<Color>, unsigned char> << " "
+                                 << std::is_same_v<std::common_type_t<int, double>, double> << " "
+                                 << std::is_same_v<std::conditional_t<true, int, double>, int> << " "
+                                 << std::is_same_v<std::conditional_t<(sizeof(int) > 8), int, double>,
+                                                   double> << "\n";
+                       std::cout
+                           << std::
+                                  is_signed_v<
+                                      int> << std::is_unsigned_v<unsigned> << std::is_enum_v<Color> << std::is_reference_v<int&> << std::is_lvalue_reference_v<int&&> << std::is_rvalue_reference_v<int&&> << std::is_void_v<void> << std::is_array_v<int[2]> << std::is_default_constructible_v<std::string> << "\n";
+                       std::cout << kind(3) << " " << kind(2.5) << " " << doubled(21) << " " << doubled(1.5) << "\n";
+                       typename std::remove_reference<int&>::type n = 5;
+                       std::cout << n << " " << std::true_type::value << " " << std::bool_constant<(1 > 2)>::value << "\n";
+                       show_size(42);
+                       std::vector<std::decay_t<const int&>> v{1, 2};
+                       std::cout << v.size() << " " << std::noboolalpha << std::is_same_v<int, int> << "\n";
+                       return 0;
+                   }
+             )cpp");
+}
+
+TEST(boolalpha) {
+    like_gpp("boolalpha", R"cpp(#include <iostream>
+#include <sstream>
+#include <string>
+
+                                int main() {
+                                    bool t = true, f = false;
+                                    std::cout << t << f << "\n";
+                                    std::cout << std::boolalpha << t << " " << f << " " << (1 < 2) << "\n";
+                                    std::cout << std::noboolalpha << t << "\n" << std::boolalpha;
+                                    std::ostringstream os;
+                                    os << std::boolalpha << (2 > 3) << ' ' << !f;
+                                    std::cout << os.str() << "\n";
+                                    os.str("");
+                                    os << t;
+                                    std::cout << os.str() << " " << 42 << " " << 'c' << "\n";
+                                    {
+                                        std::ostringstream other;
+                                        other << t;
+                                        std::cout << other.str() << "\n";
+                                    }
+                                    return 0;
+                                }
+    )cpp");
+}
+
+TEST(traits_in_lambdas) {
+    like_gpp("traits_lambda", R"cpp(#include <concepts>
+#include <iostream>
+#include <string>
+#include <type_traits>
+                                    int main() {
+                                        auto kind = [](const auto& x) {
+                                            if constexpr (std::integral<std::remove_cvref_t<decltype(x)>>)
+                                                return "integral";
+                                            else
+                                                return "other";
+                                        };
+                                        std::cout << std::boolalpha << kind(1) << " "
+                                                  << kind(std::string("s")) << " "
+                                                  << std::is_same_v<decltype(kind(1)), const char*> << "\n";
+                                    }
+    )cpp");
+}
+
 TEST(multiple_files) {
     like_gpp_files("multi", {{"main.cpp", R"cpp(#include <iostream>
 #include "shape.hpp"

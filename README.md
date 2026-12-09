@@ -382,6 +382,43 @@ constraints like function templates (`[]<Concept T>`, `Concept auto`, `requires`
 Not supported: `decltype(auto)`, constraints on non-template members of class templates
 (`void f() requires C<T>` is accepted there, but not checked).
 
+### `<type_traits>`, variable templates and `std::boolalpha`
+
+```cpp
+#include <iostream>
+#include <type_traits>
+
+template <class T, std::enable_if_t<std::is_integral_v<T>, int> = 0>
+const char* kind(T) { return "int-like"; }
+template <class T, std::enable_if_t<!std::is_integral_v<T>, int> = 0>
+const char* kind(T) { return "not int"; }
+
+int main() {
+    std::cout << std::boolalpha << std::is_same_v<std::remove_cvref_t<const int&>, int> << " "
+              << kind(1) << " " << kind(2.5) << "\n";  // true int-like not int
+}
+```
+
+`<type_traits>` has `bool_constant`, `true_type`, `false_type`, the value traits `is_same`,
+`is_base_of`, `is_convertible`, `is_void`, `is_null_pointer`, `is_integral`, `is_floating_point`,
+`is_arithmetic`, `is_fundamental`, `is_scalar`, `is_object`, `is_signed`, `is_unsigned`,
+`is_array`, `is_pointer`, `is_reference`, `is_lvalue_reference`, `is_rvalue_reference`,
+`is_class`, `is_enum`, `is_polymorphic`, `is_abstract` and `is_default_constructible` (each with
+`::value` and `_v`) and the type traits `remove_reference`, `remove_cv`, `remove_const`,
+`remove_volatile`, `remove_cvref`, `remove_pointer`, `remove_extent`, `add_pointer`,
+`add_lvalue_reference`, `add_rvalue_reference`, `add_const`, `decay`, `conditional`,
+`enable_if`, `make_signed`, `make_unsigned`, `underlying_type` and `common_type` (each with
+`::type` and `_t`). A function template whose signature cannot be formed for the deduced
+arguments (`enable_if` with a false condition) is dropped from the overloads (SFINAE).
+
+Variable templates must be constants with an initializer
+(`template <class T> constexpr bool is_small = sizeof(T) <= 4;`). Alias templates may take
+value parameters and default arguments. `std::boolalpha` and `std::noboolalpha` switch how
+`bool` values are written to a stream (`std::cout`, `std::cerr`, string streams).
+
+Not supported: `is_const`, `is_volatile`, `void_t`, `integral_constant` with a dependent value
+type, specializations of variable templates.
+
 ## Standard library: strings, vectors, string streams, `std::format` and `std::print`
 
 ```cpp
@@ -794,13 +831,13 @@ behaving like the first error to the outside); `all()` returns all of them.
 
 Not supported: the standard library apart from `<string>`, `<vector>`, `<initializer_list>`,
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
-`<memory>`, `<exception>` and `<stdexcept>` (no `<map>`, `<variant>`, `<algorithm>`, …),
+`<memory>`, `<exception>`, `<stdexcept>`, `<concepts>` and `<type_traits>` (no `<map>`, `<variant>`, `<algorithm>`, …),
 function pointer types,
 methods of partial specializations outside the class, forward declarations of
 specializations, several packs in one function template, the general comma operator
 (only in fold expressions), member class templates, specializations of member templates,
 methods of nested classes of a class template outside the class,
-dependent names of template parameters (`typename T::x`), multiple and virtual inheritance, `inline namespace`,
+multiple and virtual inheritance, `inline namespace`,
 `decltype(auto)`, function pointer typedefs, enums inside functions or
 class templates, forward-declared enums, the limits of exceptions and move semantics listed above,
 `++`/`--` as overloaded operators, conversion operators other than `operator bool`, nested brace lists.

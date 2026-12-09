@@ -1114,6 +1114,15 @@ TExprP Sema::expr_concept_id(const ast::Expr& e) {
 TExprP Sema::expr_requires(const ast::Expr& e) {
     return mk_text(TKind::Lit, requires_satisfied(*e.req) ? "true" : "false", Type::of(Prim::Bool));
 }
+TExprP Sema::expr_var_template_id(const ast::Expr& e) {
+    auto [ty, v] = var_template_value(e.s1, e.targs, e.span);
+    if (ty.is_prim(Prim::Bool)) return mk_text(TKind::Lit, v ? "true" : "false", ty);
+    auto c = mk(TKind::Cast, ty);
+    c->a = mk_text(TKind::Lit, std::to_string(v) + (ty.is_integer() && v > 2147483647 ? "LL" : ""),
+                   Type::of(Prim::LLong));
+    return c;
+}
+
 TExprP Sema::expr_trait(const ast::Expr& e) {
     return mk_text(TKind::Lit, trait_value(e) ? "true" : "false", Type::of(Prim::Bool));
 }
@@ -1504,7 +1513,8 @@ TExprP Sema::name_expr(const std::string& name, Span span) {
     }
     if (name == "cout") return mk_text(TKind::Var, "stdout", Type::ostream());
     if (name == "cerr" || name == "clog") return mk_text(TKind::Var, "stderr", Type::ostream());
-    if (name == "endl") fail("`endl` can only be output with `<<`", span);
+    if (name == "endl" || name == "boolalpha" || name == "noboolalpha")
+        fail("`" + name + "` can only be output with `<<`", span);
     if (free_fns_.count(q)) return function_value(q, span);
     fail("unknown name `" + name + "`", span);
 }
@@ -1772,6 +1782,11 @@ TExprP Sema::binary(BinOp op, const ast::Expr& l, const ast::Expr& r, Span span)
             print->print = PrintK::Endl;
             return print;
         }
+        if (r.kind == EK::Name && (r.s1 == "boolalpha" || r.s1 == "noboolalpha") && !lookup_local(r.s1)) {
+            print->print = PrintK::BoolAlpha;
+            print->flag = r.s1 == "boolalpha";
+            return print;
+        }
         if (r.kind == EK::Str) {
             print->print = PrintK::Str;
             print->s = r.s1;
@@ -1789,6 +1804,11 @@ TExprP Sema::binary(BinOp op, const ast::Expr& l, const ast::Expr& r, Span span)
         }
         const char* conv = nullptr;
         const Type& t = rv->ty;
+        if (t.is_prim(Prim::Bool)) {
+            print->print = PrintK::Bool;
+            print->b = rv;
+            return print;
+        }
         if (t.is_arith()) conv = printf_conv(t.prim);
         else if ((t.is(TypeKind::Ptr) || t.is(TypeKind::Array)) && t.elem().is_prim(Prim::Char)) conv = "%s";
         else if (t.is(TypeKind::Ptr)) conv = "%p";

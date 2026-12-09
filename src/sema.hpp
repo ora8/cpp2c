@@ -365,7 +365,7 @@ private:
     bool more_specialized(const PartialSpec& a, const PartialSpec& b);
     std::vector<TemplateValue> template_values(const std::vector<ast::TemplateParam>& params,
                                                const std::vector<ast::TemplateArg>& args, Span span,
-                                               const std::string& what);
+                                               const std::string& what, bool allow_refs = false);
     std::string template_key(const std::vector<TemplateValue>& vals) const;
     std::string template_display(const std::string& name, const std::vector<TemplateValue>& vals) const;
     ClassId instantiate_class(const std::string& name, const std::vector<ast::TemplateArg>& args, Span span);
@@ -576,6 +576,16 @@ private:
     TExprP expr_concept_id(const ast::Expr& e);
     TExprP expr_requires(const ast::Expr& e);
     TExprP expr_trait(const ast::Expr& e);
+    TExprP expr_var_template_id(const ast::Expr& e);
+    struct VarTemplateInfo {
+        const ast::Item* item = nullptr;
+        std::string ns;
+    };
+    std::map<std::string, VarTemplateInfo> var_templates_;
+    std::map<std::string, std::pair<Type, int64_t>> var_template_cache_;
+    /// The value (and type) of `name<targs>`, a constant variable template.
+    std::pair<Type, int64_t> var_template_value(const std::string& name,
+                                                const std::vector<ast::TemplateArg>& targs, Span span);
 
     // ----- Concepts and constraints (sema_template.cpp) -----
     struct ConceptInfo {
@@ -605,6 +615,11 @@ private:
     std::optional<FnId> most_constrained(const std::vector<FnId>& fs) const;
     /// `decltype(expr)`.
     Type decltype_type(const ast::AType& t, Span span);
+    /// `__remove_reference(T)` and the other type operators of `<type_traits>`.
+    Type type_op(const ast::AType& t, Span span);
+    /// SFINAE: do the parameter and return types of a function template resolve for `vals`?
+    bool signature_ok(const ast::FuncDecl& fd, const std::vector<ast::TemplateParam>& params,
+                      const std::vector<TemplateValue>& vals, const std::string& what);
     const std::map<std::string, ast::AType>* member_types_ = nullptr;  // see `ast::Program::member_types`
     /// `typename T::name` for a class `T` without a nested class `name`: its member type alias.
     Type member_type(ClassId c, const std::string& name, Span span);

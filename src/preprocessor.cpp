@@ -30,7 +30,7 @@ const char* const UNSUPPORTED_HEADERS[] = {
     "string_view", "array", "list", "deque", "map", "set", "unordered_map",
     "unordered_set", "queue", "stack", "span", "variant", "any", "tuple",
     "fstream", "iosfwd", "ios", "streambuf", "expected", "ranges", "numeric",
-    "iterator", "type_traits", "compare", "limits", "new", "charconv", "chrono",
+    "iterator", "compare", "limits", "new", "charconv", "chrono",
     "thread", "mutex", "atomic", "filesystem", "regex", "random", "bitset",
     "cctype", "cerrno", "cfloat", "ctime", "cstdarg", "source_location",
 };

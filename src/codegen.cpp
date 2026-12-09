@@ -73,6 +73,35 @@ static CPP_UNUSED void cpp_delete_array(void *a) {
     if (a) free((char *)a - CPP_ARRAY_HEADER);
 }
 
+/* `std::boolalpha`: the streams that print `bool` as `true`/`false` (few, so a small list) */
+static FILE *cpp_alpha_streams[64];
+static int cpp_alpha_count;
+
+static CPP_UNUSED bool cpp_is_boolalpha(FILE *f) {
+    for (int i = 0; i < cpp_alpha_count; ++i)
+        if (cpp_alpha_streams[i] == f) return true;
+    return false;
+}
+
+static CPP_UNUSED void cpp_set_boolalpha(FILE *f, bool on) {
+    for (int i = 0; i < cpp_alpha_count; ++i) {
+        if (cpp_alpha_streams[i] != f) continue;
+        if (!on) cpp_alpha_streams[i] = cpp_alpha_streams[--cpp_alpha_count];
+        return;
+    }
+    if (!on) return;
+    if (cpp_alpha_count == 64) {
+        fputs("cpp2c: too many streams with `std::boolalpha`\n", stderr);
+        abort();
+    }
+    cpp_alpha_streams[cpp_alpha_count++] = f;
+}
+
+static CPP_UNUSED void cpp_print_bool(FILE *f, bool b) {
+    if (cpp_is_boolalpha(f)) fputs(b ? "true" : "false", f);
+    else fputc(b ? '1' : '0', f);
+}
+
 /* <sstream>: a string stream is a C stream into memory (POSIX open_memstream), so `<<`
    works as for `std::cout`. Reading parses the text written so far from a read position. */
 struct cpp_sstream {
@@ -135,6 +164,7 @@ static CPP_UNUSED bool cpp_ss_at_end(struct cpp_sstream *s) {
 
 static CPP_UNUSED void cpp_ss_free(void *p) {
     struct cpp_sstream *s = p;
+    cpp_set_boolalpha(s->out, false); /* a later stream may get the same address */
     fclose(s->out);
     free(s->buf);
     free(s);
@@ -153,9 +183,12 @@ static CPP_UNUSED void cpp_ss_set(void *p, const char *text) {
     size_t n = strlen(text);
     char *copy = cpp_new(n + 1); /* `text` may point into the old buffer */
     memcpy(copy, text, n + 1);
+    bool alpha = cpp_is_boolalpha(s->out); /* the format flags stay */
+    cpp_set_boolalpha(s->out, false);
     fclose(s->out);
     free(s->buf);
     cpp_ss_open(s, copy);
+    cpp_set_boolalpha(s->out, alpha);
     free(copy);
 }
 
@@ -2121,6 +2154,10 @@ private:
                 break;
             }
             case PrintK::Str: line("fputs(" + c_string(e->s) + ", " + s + ");"); break;
+            case PrintK::Bool: line("cpp_print_bool(" + s + ", " + strip_parens(expr(e->b)) + ");"); break;
+            case PrintK::BoolAlpha:
+                line("cpp_set_boolalpha(" + s + ", " + (e->flag ? "true" : "false") + ");");
+                break;
             case PrintK::Endl:
                 line("fputc('\\n', " + s + ");");
                 line("fflush(" + s + ");");

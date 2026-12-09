@@ -146,6 +146,7 @@ struct Subst {
             case AType::Ptr:
             case AType::Ref: r.inner = make_ref_count_ptr<const AType>(type(*t.inner)); return r;
             case AType::Decltype: r.len_expr = share(expr(*t.len_expr)); return r;
+            case AType::TypeOp: r.targs = targs(t.targs); return r;
             case AType::Auto: r.targs = targs(t.targs); return r;
             case AType::Array: {
                 r.inner = make_ref_count_ptr<const AType>(type(*t.inner));
@@ -646,6 +647,9 @@ public:
     int64_t expr_concept_id(const Expr& e) { return s_.concept_satisfied(e.s1, e.targs, e.span) ? 1 : 0; }
     int64_t expr_requires(const Expr& e) { return s_.requires_satisfied(*e.req) ? 1 : 0; }
     int64_t expr_trait(const Expr& e) { return s_.trait_value(e) ? 1 : 0; }
+    int64_t expr_var_template_id(const Expr& e) {
+        return s_.var_template_value(e.s1, e.targs, e.span).second;
+    }
 
     // `K<N - 1>::value` – static constant, also of a template instance
     int64_t expr_scoped(const Expr& e) {
@@ -772,7 +776,7 @@ int64_t Sema::const_value(const Expr& e) { return ConstEval(*this).visit_expr(e)
 
 std::vector<TemplateValue> Sema::template_values(const std::vector<TemplateParam>& params,
                                                  const std::vector<TemplateArg>& args, Span span,
-                                                 const std::string& what) {
+                                                 const std::string& what, bool allow_refs) {
     bool variadic = !params.empty() && params.back().is_pack;
     if (args.size() > params.size() && !variadic) fail("too many template arguments for `" + what + "`", span);
     Subst s;
@@ -816,7 +820,7 @@ std::vector<TemplateValue> Sema::template_values(const std::vector<TemplateParam
             v.type = resolve_type(a.type, span);
             // `void` is fine (`std::plus<>`, `std::function<void()>`); objects of type `void` are rejected
             // later
-            if (v.type.is(TypeKind::Ref) || v.type.is(TypeKind::Ostream)) {
+            if ((v.type.is(TypeKind::Ref) && !allow_refs) || v.type.is(TypeKind::Ostream)) {
                 fail("`" + type_name(v.type) + "` is not allowed as a template argument", span);
             }
         } else {
@@ -866,7 +870,10 @@ ClassId Sema::instantiate_class(const std::string& name, const std::vector<Templ
     auto it = class_templates_.find(name);
     if (it == class_templates_.end()) fail("`" + name + "` is not a class template", span);
     ClassTemplate& ct = it->second;
-    std::vector<TemplateValue> vals = template_values(*ct.params, args, span, name);
+    // references only for classes without fields (`remove_reference<int&>`, `is_reference<T&>`)
+    bool no_fields = std::ranges::none_of(
+        ct.decl->members, [](const Member& m) { return m.kind == MK::Field && !m.is_static; });
+    std::vector<TemplateValue> vals = template_values(*ct.params, args, span, name, no_fields);
     std::string key = template_key(vals);
     if (auto f = ct.instances.find(key); f != ct.instances.end()) return f->second;
     if (!constraint_ok(ct.decl->constraint.get(), *ct.params, vals, template_display(name, vals), span)) {
@@ -1350,6 +1357,8 @@ std::optional<std::vector<TemplateValue>> Sema::deduce_args(const std::vector<Pa
             v.is_type = p.is_type;
             if (p.is_type) v.type = resolve_type(d.type, span);
             else {
+                // `std::enable_if_t<cond, int> = 0`: resolving the type checks the condition (SFINAE)
+                if (p.value_type.kind == AType::TypeOp) resolve_type(s.type(p.value_type), span);
                 v.value = const_value(*d.value);
                 v.type = value_type(p);
             }
@@ -1372,7 +1381,15 @@ std::vector<FnId> Sema::template_candidates(const std::string& name, bool has_ta
     if (it == fn_templates_.end()) return out;
     for (size_t k = 0; k < it->second.size(); ++k) {
         const FuncTemplate ft = it->second[k];
-        if (auto vals = deduce_args(ft.decl->params, *ft.params, has_targs, targs, args, span)) {
+        // SFINAE: a failed substitution (e.g. `enable_if_t<false>`) drops the candidate
+        std::optional<std::vector<TemplateValue>> vals;
+        try {
+            vals = deduce_args(ft.decl->params, *ft.params, has_targs, targs, args, span);
+        } catch (const CompileError&) {
+            vals.reset();
+        }
+        if (vals && !signature_ok(*ft.decl, *ft.params, *vals, template_display(name, *vals))) vals.reset();
+        if (vals) {
             if (!constraint_ok(ft.decl->constraint.get(), *ft.params, *vals, template_display(name, *vals),
                                span, &ft.decl->params))
                 continue;
@@ -1425,6 +1442,119 @@ Type Sema::member_type(ClassId c, const std::string& name, Span span) {
     if (!k.tmpl) return resolve_type(it->second, span);
     const ClassTemplate& ct = class_templates_.at(*k.tmpl);
     return resolve_type(bind_params(*ct.params, k.targs).type(it->second), span);
+}
+
+std::pair<Type, int64_t> Sema::var_template_value(const std::string& name,
+                                                  const std::vector<TemplateArg>& targs, Span span) {
+    auto it = var_templates_.find(name);
+    if (it == var_templates_.end()) fail("unknown variable template `" + name + "`", span);
+    const Item& item = *it->second.item;
+    std::vector<TemplateValue> vals = template_values(item.tparams, targs, span, name, true);
+    std::string key = name + "<" + template_key(vals) + ">";
+    if (auto c = var_template_cache_.find(key); c != var_template_cache_.end()) return c->second;
+    SavedCtx saved(cx_);
+    cx_ = Ctx{};
+    enter_ns(it->second.ns, item.span);
+    Subst s = bind_params(item.tparams, vals);
+    std::pair<Type, int64_t> r;
+    try {
+        r.first = resolve_type(s.type(item.ty), item.span);
+        if (!r.first.is_integer())
+            fail("variable templates must have an integral type (or `bool`)", item.span);
+        const ast::Expr* init = item.init.expr               ? item.init.expr.get()
+                                : item.init.list.size() == 1 ? item.init.list[0].get()
+                                                             : nullptr;
+        if (!init) fail("a variable template needs one initial value", item.span);
+        r.second = const_value(*s.expr(*init));
+        if (r.first.is_prim(Prim::Bool)) r.second = r.second != 0;
+    } catch (const CompileError& e) {
+        throw with_context(e, "in `" + template_display(name, vals) + "`");
+    }
+    var_template_cache_[key] = r;
+    return r;
+}
+
+Type Sema::type_op(const AType& t, Span span) {
+    const std::string& n = t.name;
+    const std::string shown = n.substr(2);  // `__make_unsigned` → `make_unsigned`
+    auto type_arg = [&](size_t i) {
+        if (i >= t.targs.size() || !t.targs[i].is_type) fail("`" + shown + "`: type argument expected", span);
+        return resolve_type(t.targs[i].type, span);
+    };
+    auto value_arg = [&](size_t i) {
+        if (i >= t.targs.size() || t.targs[i].is_type) fail("`" + shown + "`: constant expected", span);
+        return const_value(*t.targs[i].value);
+    };
+    auto prim_kind = [&](const Type& x, bool want_unsigned) {
+        if (!x.is_integer() || x.is_prim(Prim::Bool)) fail("`" + shown + "` needs an integer type", span);
+        static const std::pair<Prim, Prim> pairs[] = {
+            {Prim::SChar, Prim::UChar}, {Prim::Char, Prim::UChar}, {Prim::Short, Prim::UShort},
+            {Prim::Int, Prim::UInt},    {Prim::Long, Prim::ULong}, {Prim::LLong, Prim::ULLong},
+        };
+        Prim p = x.is_enum() ? x.underlying().prim : x.prim;
+        for (const auto& [s, u] : pairs)
+            if (p == s || p == u) return Type::of(want_unsigned ? u : (s == Prim::Char ? Prim::SChar : s));
+        return Type::of(p);
+    };
+    if (n == "__conditional") return value_arg(0) ? type_arg(1) : type_arg(2);
+    if (n == "__enable_if") {
+        if (!value_arg(0)) fail("`enable_if`: the condition is false", span);
+        return t.targs.size() > 1 ? type_arg(1) : Type::void_();
+    }
+    if (n == "__common_type") {
+        Type a = type_arg(0).unref(), b = type_arg(1).unref();
+        if (a == b) return a;
+        if (a.is_arith() && b.is_arith())
+            return Type::of(common(a.is_enum() ? a.underlying().prim : a.prim,
+                                   b.is_enum() ? b.underlying().prim : b.prim));
+        if (a.is(TypeKind::NullPtr) && b.is(TypeKind::Ptr)) return b;
+        if (b.is(TypeKind::NullPtr) && a.is(TypeKind::Ptr)) return a;
+        fail("`common_type` of `" + type_name(a) + "` and `" + type_name(b) + "` is not supported", span);
+    }
+    Type x = type_arg(0);
+    if (n == "__remove_reference" || n == "__remove_cvref") return x.unref();
+    if (n == "__remove_cv" || n == "__remove_const" || n == "__remove_volatile" || n == "__add_const")
+        return x;
+    if (n == "__remove_pointer") return x.is(TypeKind::Ptr) ? x.elem() : x;
+    if (n == "__remove_extent") return x.is(TypeKind::Array) ? x.elem() : x;
+    if (n == "__add_pointer") return Type::ptr(x.unref(), x.is(TypeKind::Ref) && x.konst);
+    if (n == "__add_lvalue_reference") {
+        if (x.is_void()) return x;
+        return x.is(TypeKind::Ref) ? Type::ref(x.elem(), x.konst) : Type::ref(x, false);
+    }
+    if (n == "__add_rvalue_reference") {
+        if (x.is_void() || x.is(TypeKind::Ref)) return x;
+        return Type::rref(x, false);
+    }
+    if (n == "__decay") {
+        Type u = x.unref();
+        if (u.is(TypeKind::Array)) return Type::ptr(u.elem(), false);
+        return u;
+    }
+    if (n == "__make_signed") return prim_kind(x, false);
+    if (n == "__make_unsigned") return prim_kind(x, true);
+    if (n == "__underlying_type") {
+        if (!x.is_enum()) fail("`underlying_type` needs an enum", span);
+        return x.underlying();
+    }
+    fail("unknown type operator `" + n + "`", span);
+}
+
+bool Sema::signature_ok(const FuncDecl& fd, const std::vector<TemplateParam>& params,
+                        const std::vector<TemplateValue>& vals, const std::string& what) {
+    try {
+        Subst s = bind_params(params, vals);
+        FuncDecl sig;
+        sig.params = s.params(fd.params);
+        sig.ret = s.type(fd.ret);
+        sig.span = fd.span;
+        std::vector<Param> ps = resolve_params(sig.params);
+        if (sig.ret.kind != AType::Auto) ret_type(sig, ps);
+        return true;
+    } catch (const CompileError& e) {
+        constraint_failure_ = "`" + what + "` is not possible: " + e.msg();
+        return false;
+    }
 }
 
 bool Sema::constraint_ok(const Expr* c, const std::vector<TemplateParam>& params,
@@ -1614,6 +1744,17 @@ bool Sema::trait_value(const Expr& e) {
     if (n == "__is_signed") return u.is_arith() && !u.is_enum() && !is_unsigned(u);
     if (n == "__is_unsigned") return u.is_integer() && !u.is_enum() && is_unsigned(u);
     if (n == "__is_class") return t.is_class();
+    if (n == "__is_void") return t.is_void();
+    if (n == "__is_null_pointer") return t.is(TypeKind::NullPtr);
+    if (n == "__is_array") return t.is(TypeKind::Array);
+    if (n == "__is_lvalue_reference") return t.is(TypeKind::Ref) && !t.rvalue;
+    if (n == "__is_rvalue_reference") return t.is(TypeKind::Ref) && t.rvalue;
+    if (n == "__is_fundamental")
+        return t.is_void() || t.is(TypeKind::NullPtr) || (t.is_arith() && !t.is_enum());
+    if (n == "__is_scalar") return t.is_arith() || t.is(TypeKind::Ptr) || t.is(TypeKind::NullPtr);
+    if (n == "__is_object") return !t.is_void() && !t.is(TypeKind::Ref) && !t.is(TypeKind::Func);
+    if (n == "__is_polymorphic") return t.is_class() && classes_[t.cls].polymorphic;
+    if (n == "__is_abstract") return t.is_class() && classes_[t.cls].is_abstract;
     if (n == "__is_enum") return t.is_enum();
     if (n == "__is_pointer") return t.is(TypeKind::Ptr);
     if (n == "__is_reference") return t.is(TypeKind::Ref);
@@ -2104,6 +2245,11 @@ void Sema::declare_template_item(const Item& item) {
         case IK::Globals: fail("variable templates are not supported", item.span);
         case IK::Enum: fail("enum templates do not exist", item.span);
         case IK::Concept: fail("a concept is not declared like a template", item.span);
+        case IK::VarTemplate:
+            if (var_templates_.count(item.name))
+                fail("`" + item.name + "` is defined more than once", item.span);
+            var_templates_[item.name] = VarTemplateInfo{&item, ns_of(item.name)};
+            return;
     }
 }
 

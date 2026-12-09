@@ -42,6 +42,7 @@ struct AType {
         Func,        // function type `R(Args...)` as a template argument (inner = R, targs = parameters)
         Enum,        // enumeration (name, qualified)
         Decltype,    // `decltype(expr)`: the expression is in len_expr; paren = `decltype((expr))`
+        TypeOp,      // built-in type operator `__remove_reference(T)` (name, targs)
     };
     std::string name;                     // Class, TParam, TemplateId
     std::string len_param;                // array whose length is a template parameter `T a[N]`
@@ -133,32 +134,33 @@ enum class EK : uint8_t {
     Bool,   // flag
     Null,
     This,
-    Name,        // s1, optionally with template arguments (has_targs, targs)
-    Scoped,      // s1::s2; for class templates the template ID is in `type`
-    Construct,   // type(args), flag = curly braces
-    Call,        // a(args)
-    Member,      // a.s1 or a->s1 (flag = arrow)
-    Index,       // a[b]
-    Unary,       // uop a
-    Binary,      // a bop b
-    Assign,      // a = b or a bop= b (has_bop)
-    Cond,        // a ? b : c
-    Cast,        // (type) a; ival: 0 = C-style or functional, 1 = static_cast, 2 = const_cast,
-                 // 3 = reinterpret_cast, 4 = dynamic_cast
-    New,         // new type, flag = with arguments (args)
-    Delete,      // delete a
-    PackExpand,  // pattern `a...` in a list (arguments, initializers)
-    Fold,        // fold expression; ival: 0 = (a op ...), 1 = (... op a), 2 = (a op ... op b);
-                 // bop, or flag = comma operator
-    SizeofPack,  // sizeof...(s1)
-    Comma,       // a, b (only from fold expressions)
-    Lambda,      // [captures](params) -> ret { body } (lambda)
-    Throw,       // throw a; `throw;` (rethrow) without a
-    BraceList,   // `{args}` as a function argument: initializes the parameter (`v.push_back({1, "a"})`)
-    Sizeof,      // `sizeof(type)` (flag, type) or `sizeof a`
-    ConceptId,   // `Concept<targs>` (s1 = qualified name): true if satisfied
-    Requires,    // `requires (params) { requirements }` (req): true if all are valid
-    Trait,       // `__is_same(T, U)` (s1 = name, targs = types): built-in type trait
+    Name,           // s1, optionally with template arguments (has_targs, targs)
+    Scoped,         // s1::s2; for class templates the template ID is in `type`
+    Construct,      // type(args), flag = curly braces
+    Call,           // a(args)
+    Member,         // a.s1 or a->s1 (flag = arrow)
+    Index,          // a[b]
+    Unary,          // uop a
+    Binary,         // a bop b
+    Assign,         // a = b or a bop= b (has_bop)
+    Cond,           // a ? b : c
+    Cast,           // (type) a; ival: 0 = C-style or functional, 1 = static_cast, 2 = const_cast,
+                    // 3 = reinterpret_cast, 4 = dynamic_cast
+    New,            // new type, flag = with arguments (args)
+    Delete,         // delete a
+    PackExpand,     // pattern `a...` in a list (arguments, initializers)
+    Fold,           // fold expression; ival: 0 = (a op ...), 1 = (... op a), 2 = (a op ... op b);
+                    // bop, or flag = comma operator
+    SizeofPack,     // sizeof...(s1)
+    Comma,          // a, b (only from fold expressions)
+    Lambda,         // [captures](params) -> ret { body } (lambda)
+    Throw,          // throw a; `throw;` (rethrow) without a
+    BraceList,      // `{args}` as a function argument: initializes the parameter (`v.push_back({1, "a"})`)
+    Sizeof,         // `sizeof(type)` (flag, type) or `sizeof a`
+    ConceptId,      // `Concept<targs>` (s1 = qualified name): true if satisfied
+    Requires,       // `requires (params) { requirements }` (req): true if all are valid
+    Trait,          // `__is_same(T, U)` (s1 = name, targs = types): built-in type trait
+    VarTemplateId,  // `name<targs>` of a constant variable template (s1 = qualified name)
 };
 
 /// One requirement of a requires expression.
@@ -421,6 +423,7 @@ enum class IK {
     StaticFieldDef,  // ty class_name::name init
     Enum,            // enm
     Concept,         // `template <...> concept name = constraint;` (name, tparams, constraint)
+    VarTemplate,     // `template <...> constexpr bool name = init;` (name, tparams, ty, init)
 };
 
 enum class OOK { Method, Ctor, Dtor };

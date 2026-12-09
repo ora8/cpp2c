@@ -484,4 +484,29 @@ TEST(namespaces_and_static_locals) {
            "int main() { using namespace a; static int n = b::f(); return n + c::f(); }"));
 }
 
+TEST(type_traits_and_boolalpha) {
+    expect("#include <iostream>\nint main() { auto b = std::boolalpha; }",
+           "`boolalpha` can only be output with `<<`");
+    expect("template <class T> int v = 1;\nint main() { return v<int>; }",
+           "only constant variable templates with an initializer are supported");
+    expect(
+        "template <class T> constexpr bool v = true;\ntemplate <> constexpr bool v<int> = false;\nint main() "
+        "{}",
+        "specializations of variable templates are not supported");
+    expect("#include <type_traits>\nint main() { std::conditional_t<int, int, double> y = 0; return y; }",
+           "`conditional_t`: argument 1 must be a constant");
+    expect("#include <type_traits>\nint main() { std::make_unsigned_t<double> y = 0; return y; }",
+           "`make_unsigned` needs an integer type");
+    expect("#include <type_traits>\nint main() { std::enable_if_t<false, int> y = 0; return y; }",
+           "`enable_if`: the condition is false");
+    expect(
+        "#include <type_traits>\ntemplate <class T> std::enable_if_t<std::is_integral_v<T>, T> f(T x) { "
+        "return x; }\n"
+        "int main() { f(1.5); }",
+        "`f<double>` is not possible: `enable_if`: the condition is false");
+    CHECK(
+        ok("#include <type_traits>\n"
+           "int main() { return std::is_same_v<std::remove_cvref_t<const int&>, int> ? 0 : 1; }"));
+}
+
 TEST_MAIN
