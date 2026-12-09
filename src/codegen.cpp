@@ -17,6 +17,8 @@
 #include <cctype>
 #include <cstdio>
 #include <functional>
+#include <map>
+#include <stdexcept>
 #include <utility>
 
 namespace cpp2c {
@@ -714,6 +716,22 @@ struct LoopInfo {
     size_t depth;
     std::string cont_label;  // empty = native `continue`
     bool cont_used = false;
+    bool is_switch = false;  // `switch`: only for `break`
+};
+
+/// Position of a statement in the nesting of scopes: per open scope its id and its number of
+/// objects with a destructor so far. Used to destroy the right objects on `goto`.
+struct ScopeSnap {
+    std::vector<std::pair<int, size_t>> scopes;
+};
+
+/// A `goto` whose label comes later: a marker in the output, replaced when the label is reached.
+struct PendingGoto {
+    std::string marker;
+    std::string label;
+    std::vector<std::vector<std::pair<std::string, Type>>> objects;  // the scopes at the `goto`
+    std::vector<int> ids;
+    int indent = 0;
 };
 
 /// The C generator. It is the visitor of the three TIR node families; the handlers are
@@ -743,7 +761,20 @@ private:
     int counter_ = 0;
     std::vector<std::vector<std::pair<std::string, Type>>> scopes_;  // objects with a destructor
     std::vector<LoopInfo> loops_;
+    std::vector<int> scope_ids_;  // parallel to `scopes_`
+    int scope_counter_ = 0;
+    std::map<std::string, ScopeSnap> labels_;  // labels of the current function reached so far
+    std::vector<PendingGoto> pending_gotos_;
     std::vector<std::pair<std::string, ClassId>> temps_;  // of the current full expression
+
+    void push_scope() {
+        scopes_.emplace_back();
+        scope_ids_.push_back(++scope_counter_);
+    }
+    void pop_scope() {
+        scopes_.pop_back();
+        scope_ids_.pop_back();
+    }
     Type ret_;
     bool has_epilogue_ = false;
     bool has_try_ = false;                              // the function contains `try` (setjmp)
@@ -878,7 +909,7 @@ private:
         if (!p_.globals.empty()) {
             out_ += "\n/* ---- Global and static variables ---- */\n";
             for (const auto& g : p_.globals) {
-                std::string d = decl(g.ty, g.c_name);
+                std::string d = decl(g.ty, (g.vol ? "volatile " : "") + g.c_name);
                 if (g.init) line("static CPP_UNUSED " + d + " = " + expr(g.init) + ";");
                 else line("static CPP_UNUSED " + d + ";");
             }
@@ -914,10 +945,41 @@ private:
                 line("};");
             }
         }
+        dyncast_functions();
 
         for (size_t i = 0; i < p_.functions.size(); ++i) {
             out_ += '\n';
             function(p_.functions[i], headers[i]);
+        }
+    }
+
+    /// `cpp_dyncast_D(p)` for every target `D` of `dynamic_cast`: `p` if the object's vtable is that
+    /// of `D` or of a class derived from it, otherwise NULL. With single inheritance every base
+    /// is at the start of the object, so the vptr is found through the class that owns it.
+    void dyncast_functions() {
+        if (p_.dyncasts.empty()) return;
+        out_ += "\n/* ---- dynamic_cast ---- */\n";
+        for (ClassId d : p_.dyncasts) {
+            const std::string& n = class_name(d);
+            ClassId owner = vptr_path(d).second;
+            std::vector<std::string> tests;
+            for (ClassId k : p_.class_order) {
+                if (!p_.classes[k].vtable) continue;
+                bool derived = false;
+                for (std::optional<ClassId> b = k; b; b = p_.classes[*b].base) derived = derived || *b == d;
+                if (derived) tests.push_back("vt == (const void *)&" + class_name(k) + "_vtable");
+            }
+            line("static CPP_UNUSED struct " + n + " *cpp_dyncast_" + n + "(const void *p) {");
+            ++indent_;
+            line("if (!p) return NULL;");
+            line("const void *vt = (const void *)((const struct " + class_name(owner) + " *)p)->_vptr;");
+            std::string cond;
+            for (size_t i = 0; i < tests.size(); ++i) cond += (i ? " || " : "") + tests[i];
+            if (cond.empty()) cond = "0";
+            line("if (" + cond + ") return (struct " + n + " *)p;");
+            line("return NULL;");
+            --indent_;
+            line("}");
         }
     }
 
@@ -1040,6 +1102,8 @@ private:
 
     void function(const TFunction& f, const std::string& head) {
         counter_ = 0;
+        labels_.clear();
+        pending_gotos_.clear();
         has_try_ = false;
         locals_.clear();
         size_t fstart = out_.size();
@@ -1143,10 +1207,10 @@ private:
     }
 
     void scoped(const std::vector<TStmt>& list) {
-        scopes_.emplace_back();
+        push_scope();
         stmts(list);
         auto objs = std::move(scopes_.back());
-        scopes_.pop_back();
+        pop_scope();
         if (!ends_with_jump(list))
             for (auto it = objs.rbegin(); it != objs.rend(); ++it) destroy_local(it->first, it->second);
     }
@@ -1193,7 +1257,7 @@ private:
     }
 
     void tstmt_decl(const TStmt& s) {
-        decl_stmt(s.name, s.ty, *s.init);
+        decl_stmt(s.name, s.ty, *s.init, s.vol, s.maybe_unused);
         end_full_expr();
         locals_.emplace_back(s.name, s.ty);
         if (s.destroy) {
@@ -1225,10 +1289,10 @@ private:
         line("cpp_try_enter(&" + t + ");");
         line("if (setjmp(" + t + ".buf) == 0) {");
         ++indent_;
-        scopes_.emplace_back();
+        push_scope();
         scopes_.back().emplace_back("@try " + t, Type::void_());
         scoped(s.body);
-        scopes_.pop_back();
+        pop_scope();
         if (!ends_with_jump(s.body)) line("cpp_try_top = " + t + ".prev;");
         --indent_;
         line("} else {");
@@ -1245,10 +1309,10 @@ private:
                 line(all ? "} else {" : "} else if (" + test + ") {");
             ++indent_;
             line("cpp_catch_begin(" + x + ");");
-            scopes_.emplace_back();
+            push_scope();
             scopes_.back().emplace_back("@catch " + x, Type::void_());
             scoped(c.body);
-            scopes_.pop_back();
+            pop_scope();
             if (!ends_with_jump(c.body)) line("cpp_catch_end(" + x + ");");
             --indent_;
             if (all) break;
@@ -1359,13 +1423,101 @@ private:
     }
 
     void tstmt_continue(const TStmt&) {
-        destroy_scopes_from(loops_.back().depth);
-        if (!loops_.back().cont_label.empty()) {
-            loops_.back().cont_used = true;
-            line("goto " + loops_.back().cont_label + ";");
+        size_t k = loops_.size() - 1;
+        while (loops_[k].is_switch) --k;  // `continue` in a `switch` belongs to the loop around it
+        LoopInfo& loop = loops_[k];
+        destroy_scopes_from(loop.depth);
+        if (!loop.cont_label.empty()) {
+            loop.cont_used = true;
+            line("goto " + loop.cont_label + ";");
         } else {
             line("continue;");
         }
+    }
+
+    void tstmt_switch(const TStmt& s) {
+        std::string cv = cond_value(s.e);
+        line("switch (" + strip_parens(cv) + ") {");
+        loops_.push_back(LoopInfo{scopes_.size(), "", false, true});
+        ++indent_;
+        scoped(s.body);
+        --indent_;
+        loops_.pop_back();
+        line("}");
+    }
+
+    void tstmt_case(const TStmt& s) {
+        line("/* fallthrough */");  // falling into the next label is allowed (gcc: -Wimplicit-fallthrough)
+        --indent_;
+        line(s.name.empty() ? "default:;" : "case " + s.name + ":;");
+        ++indent_;
+    }
+
+    ScopeSnap snapshot() const {
+        ScopeSnap snap;
+        for (size_t i = 0; i < scopes_.size(); ++i)
+            snap.scopes.emplace_back(scope_ids_[i], scopes_[i].size());
+        return snap;
+    }
+
+    /// Code that destroys, before `goto`, the objects of the scopes left (and, jumping back
+    /// within a scope, those declared after the label).
+    std::string goto_cleanup(const std::vector<std::vector<std::pair<std::string, Type>>>& objs,
+                             const std::vector<int>& ids, const ScopeSnap& to, const std::string& label) {
+        size_t common = 0;
+        while (common < ids.size() && common < to.scopes.size() && ids[common] == to.scopes[common].first)
+            ++common;
+        for (size_t i = common; i < to.scopes.size(); ++i) {
+            if (to.scopes[i].second > 0)
+                throw std::logic_error("goto " + label + " skips the initialization of an object");
+        }
+        if (common > 0 && to.scopes[common - 1].second > objs[common - 1].size()) {
+            throw std::logic_error("goto " + label + " skips the initialization of an object");
+        }
+        std::vector<std::pair<std::string, Type>> list;
+        for (size_t i = objs.size(); i-- > common;)
+            for (auto it = objs[i].rbegin(); it != objs[i].rend(); ++it) list.push_back(*it);
+        if (common > 0) {
+            const auto& sc = objs[common - 1];
+            for (size_t k = sc.size(); k-- > to.scopes[common - 1].second;) list.push_back(sc[k]);
+        }
+        return capture(0,
+                       [&] {
+                           for (const auto& [o, t] : list) destroy_local(o, t);
+                           return std::string();
+                       })
+            .first;
+    }
+
+    void tstmt_goto(const TStmt& s) {
+        std::vector<int> ids = scope_ids_;
+        if (auto l = labels_.find(s.name); l != labels_.end()) {
+            out_ += goto_cleanup(scopes_, ids, l->second, s.name);
+            line("goto " + s.name + ";");
+            return;
+        }
+        std::string marker = "/*@goto" + std::to_string(pending_gotos_.size()) + "@*/\n";
+        out_ += marker;
+        pending_gotos_.push_back(PendingGoto{marker, s.name, scopes_, ids, indent_});
+        line("goto " + s.name + ";");
+    }
+
+    void tstmt_label(const TStmt& s) {
+        ScopeSnap snap = snapshot();
+        --indent_;
+        line(s.name + ":;");
+        ++indent_;
+        for (auto& g : pending_gotos_) {
+            if (g.label != s.name || g.marker.empty()) continue;
+            int saved = indent_;
+            indent_ = g.indent;
+            std::string code = goto_cleanup(g.objects, g.ids, snap, s.name);
+            indent_ = saved;
+            size_t p = out_.find(g.marker);
+            if (p != std::string::npos) out_.replace(p, g.marker.size(), code);
+            g.marker.clear();
+        }
+        labels_[s.name] = std::move(snap);
     }
 
     void tstmt_return(const TStmt& s) {
@@ -1404,7 +1556,7 @@ private:
     void for_stmt(const TStmt& s) {
         line("{");
         ++indent_;
-        scopes_.emplace_back();
+        push_scope();
         stmts(s.init_stmts);
         std::string cpre, cv, spre, sv;
         if (s.e) {
@@ -1449,7 +1601,7 @@ private:
             line("}");
         }
         auto objs = std::move(scopes_.back());
-        scopes_.pop_back();
+        pop_scope();
         for (auto it = objs.rbegin(); it != objs.rend(); ++it) destroy_local(it->first, it->second);
         --indent_;
         line("}");
@@ -1480,8 +1632,9 @@ private:
         else line("(void)" + s + ";");
     }
 
-    void decl_stmt(const std::string& name, const Type& ty, const VarInit& init) {
-        std::string d = decl(ty, name);
+    void decl_stmt(const std::string& name, const Type& ty, const VarInit& init, bool vol = false,
+                   bool maybe_unused = false) {
+        std::string d = (maybe_unused ? "CPP_UNUSED " : "") + decl(ty, (vol ? "volatile " : "") + name);
         if (ty.is_class() || (ty.is(TypeKind::Array) && init.kind == VIK::Expr)) {
             line(d + ";");
             apply_init(name, ty, init);
@@ -1490,7 +1643,7 @@ private:
         } else if (ty.is(TypeKind::Array) && init.kind == VIK::Array) {
             std::string vals;
             for (size_t i = 0; i < init.items.size(); ++i) vals += (i ? ", " : "") + expr(init.items[i]);
-            line(d + " = {" + vals + "};");
+            line(d + " = {" + (vals.empty() ? "0" : vals) + "};");
         } else if (init.kind == VIK::Zero) {
             if (ty.is(TypeKind::Array)) line(d + " = {0};");
             else if (ty.is(TypeKind::Ptr)) line(d + " = NULL;");
@@ -1728,10 +1881,16 @@ private:
 
     std::string texpr_cast(const TExprP& e) {
         std::string s = expr(e->a);
+        if (e->flag) return "cpp_dyncast_" + class_name(e->cls) + "(" + strip_parens(s) + ")";
         return "((" + cty(e->ty) + ")" + s + ")";
     }
 
     std::string texpr_construct(const TExprP& e) { return class_lvalue(e); }
+
+    std::string texpr_size_of(const TExprP& e) {
+        if (e->a->kind == TKind::Var) return "sizeof(" + e->a->s + ")";
+        return "sizeof(" + cty(e->a->ty) + ")";
+    }
 
     std::string texpr_call(const TExprP& e) {
         if (e->flag) return class_lvalue(e);

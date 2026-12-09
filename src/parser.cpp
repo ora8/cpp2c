@@ -123,11 +123,15 @@ struct Specifiers {
     bool is_static = false;
     bool is_virtual = false;
     bool is_explicit = false;
+    bool is_extern = false;
+    bool is_constexpr = false;  // `constexpr` (and `consteval`, `constinit`): `const` for variables
+    bool is_mutable = false;
 };
 
 class Parser {
 public:
-    explicit Parser(std::vector<Token> tokens) : toks_(std::move(tokens)) {}
+    explicit Parser(std::vector<Token> tokens, std::vector<int> file_tu = {})
+        : toks_(std::move(tokens)), file_tu_(std::move(file_tu)) {}
 
     /// Parses the whole program. Errors are collected (see `diagnostics()`);
     /// after an error parsing continues at the next safe point.
@@ -143,6 +147,7 @@ public:
         }
         prog.namespaces.insert(namespaces_.begin(), namespaces_.end());
         prog.using_dirs = using_dirs_;
+        prog.file_tu = file_tu_;
         for (const auto& [ns, m] : using_decls_) prog.using_decls[ns].insert(m.begin(), m.end());
         return prog;
     }
@@ -156,6 +161,10 @@ public:
         Span sp = span();
         bump();  // namespace
         std::string q = cur_ns();
+        if (int tu = tu_of(sp); tu > 0 && at(P::LBrace)) {  // several source files: private to this one
+            q = hidden_ns(q, tu);
+            namespaces_.insert(q);
+        }
         if (!at(P::LBrace)) {
             std::string n = ident();
             if (eat(P::Assign)) {  // alias: its uses were replaced by the token pass
@@ -201,7 +210,7 @@ public:
         }
         Span sp = span();
         std::string n = ident();
-        if (at(P::Assign)) error("type aliases (`using T = ...;`) are not supported");
+        if (eat(P::Assign)) return using_alias(n, {}, sp);
         size_t k = n.rfind("::");
         if (k != std::string::npos) {
             std::string simple = n.substr(k + 2);
@@ -218,13 +227,38 @@ public:
 
 private:
     void top_item(Program& prog) {
+        if (int tu = tu_of(span()); tu > 0) tu_ = tu;
+        if (peek().is_ident("extern") &&
+            peek(1).kind == TokKind::Str) {  // `extern "C"`: linkage is irrelevant here
+            bump();
+            bump();
+            if (!at(P::LBrace)) return top_item(prog);
+            Span sp = span();
+            bump();
+            while (!eat(P::RBrace)) {
+                if (peek().kind == TokKind::Eof) fail("`}` missing at the end of `extern \"C\" {`", sp);
+                if (eat(P::Semi)) continue;
+                attempt([&] { top_item(prog); });
+            }
+            return;
+        }
         if (eat_kw(Kw::Using)) return using_rest();
+        if (eat_word("typedef")) return typedef_rest();
         if (peek().is_kw(Kw::Namespace)) return namespace_def(prog);
+        if (peek().is_ident("enum") && !is_enum(peek(1))) {
+            Item it;
+            it.kind = IK::Enum;
+            it.span = span();
+            it.enm = enum_decl();
+            prog.items.push_back(std::move(it));
+            return;
+        }
         if (peek().is_kw(Kw::Template)) {
             prog.items.push_back(template_decl());
             return;
         }
-        if (peek().is_kw(Kw::Class) || peek().is_kw(Kw::Struct)) {
+        if (peek().is_kw(Kw::Class) || peek().is_kw(Kw::Struct) ||
+            (peek().is_ident("union") && peek(1).is_ident())) {
             Item it;
             it.kind = IK::Class;
             it.span = span();
@@ -316,10 +350,137 @@ private:
         return p == std::string_view::npos ? q : q.substr(p + 2);
     }
     std::vector<std::string> class_scope_;    // enclosing classes while parsing
+
+    // ----- Type aliases: `typedef T name;`, `using name = T;`, `template <class T> using name = ...;`
+    struct Alias {
+        AType ty;
+        bool konst = false;
+        std::vector<std::string> tparams;  // alias template: type parameters, replaced on use
+    };
+    std::map<std::string, Alias, std::less<>> aliases_;                     // qualified names
+    std::vector<std::map<std::string, Alias, std::less<>>> local_aliases_;  // in blocks
+    std::map<std::string, std::string, std::less<>> class_alias_;           // alias of a class → the class
+
+    // ----- Enumerations -----
+    NameSet enums_;  // qualified names
+    std::optional<std::string> enum_name(std::string_view n) const {
+        return resolve(n, [&](const std::string& q) { return enums_.count(q) > 0; });
+    }
+    bool is_enum(const Token& t) const { return t.is_ident() && enum_name(t.text).has_value(); }
+
+    /// `enum [class] [Name] [: type] { A, B = v, ... };`
+    ref_count_ptr<const EnumDecl> enum_decl() {
+        EnumDecl d;
+        d.span = span();
+        bump();  // enum
+        d.scoped = eat_kw(Kw::Class) || eat_kw(Kw::Struct);
+        d.scope = class_scope_.empty() ? cur_ns() : class_scope_.back();
+        if (peek().is_ident()) {
+            std::string n = ident();
+            d.name = d.scope.empty() ? n : d.scope + "::" + n;
+            if (enums_.count(d.name)) fail("enum `" + n + "` is defined more than once", d.span);
+            enums_.insert(d.name);
+        } else if (d.scoped) {
+            error("`enum class` needs a name");
+        }
+        if (eat(P::Colon)) {
+            Span sp = span();
+            AType u = base_type(false).first;
+            if (u.kind != AType::PrimT || !is_integer(u.prim) || u.prim == Prim::Bool)
+                fail("the underlying type of an enum must be an integer type", sp);
+            d.underlying = u;
+        }
+        if (at(P::Semi)) error("forward declarations of enums are not supported");
+        expect(P::LBrace);
+        while (!at(P::RBrace)) {
+            std::string n = ident();
+            ref_count_ptr<const Expr> v;
+            if (eat(P::Assign)) v = share(cond());
+            d.items.emplace_back(std::move(n), std::move(v));
+            if (!eat(P::Comma)) break;
+        }
+        expect(P::RBrace);
+        if (peek().is_ident())
+            error("declaring variables together with an enum is not supported (`};` expected)");
+        expect(P::Semi);
+        return make_ref_count_ptr<const EnumDecl>(std::move(d));
+    }
+
+    const Alias* find_alias(std::string_view n) const {
+        for (auto it = local_aliases_.rbegin(); it != local_aliases_.rend(); ++it)
+            if (auto f = it->find(n); f != it->end()) return &f->second;
+        auto q = resolve(n, [&](const std::string& x) { return aliases_.count(x) > 0; });
+        return q ? &aliases_.find(*q)->second : nullptr;
+    }
+    bool is_alias(const Token& t) const { return t.is_ident() && find_alias(t.text); }
+
+    /// Declares an alias. An alias of a class is a class name (in all contexts that take one).
+    void declare_alias(const std::string& name, Alias a, Span sp) {
+        std::string q = class_scope_.empty() ? qualify(name) : class_scope_.back() + "::" + name;
+        if (a.ty.kind == AType::Class && !a.konst && !a.ty.vol && a.tparams.empty()) {
+            if (classes_.count(q) && !class_alias_.count(q)) fail("`" + name + "` is already a class", sp);
+            classes_.insert(q);
+            simple_class_names_.emplace(name);
+            class_alias_[q] = a.ty.name;
+            return;
+        }
+        if (!local_aliases_.empty()) {
+            local_aliases_.back()[name] = std::move(a);
+            return;
+        }
+        aliases_[q] = std::move(a);
+    }
+
+    /// Replaces the parameters of an alias template in `t`.
+    static AType subst_alias(const AType& t, const std::map<std::string, AType>& b) {
+        if (t.kind == AType::TParam) {
+            auto it = b.find(t.name);
+            return it == b.end() ? t : it->second;
+        }
+        AType r = t;
+        if (t.inner) r.inner = make_ref_count_ptr<const AType>(subst_alias(*t.inner, b));
+        for (auto& a : r.targs)
+            if (a.is_type) a.type = subst_alias(a.type, b);
+        return r;
+    }
+
+    /// After `typedef`: `T name;`, `T *p, a[3];`
+    void typedef_rest() {
+        Span sp = span();
+        auto [base, k0] = base_type(false);
+        for (;;) {
+            auto [ty, k] = declarator_type(base, k0);
+            if (at(P::LParen)) error("function pointer types are not supported");
+            Span nsp = span();
+            std::string name = ident();
+            ty = array_suffix(ty);
+            declare_alias(name, Alias{ty, k, {}}, nsp);
+            if (!eat(P::Comma)) break;
+        }
+        (void)sp;
+        expect(P::Semi);
+    }
+
+    /// After `using name =`: the type and `;`.
+    void using_alias(const std::string& name, std::vector<std::string> tparams, Span sp) {
+        auto [base, k0] = base_type(false);
+        auto [ty, k] = declarator_type(base, k0);
+        if (at(P::LParen)) error("function types are not supported here");
+        ty = array_suffix(ty);
+        expect(P::Semi);
+        declare_alias(name, Alias{ty, k, std::move(tparams)}, sp);
+    }
     NameSet class_templates_, fn_templates_, member_templates_;
 
     // ----- Namespaces: names declared in a namespace are qualified (`test::Case`) -----
     std::vector<std::string> ns_stack_;  // enclosing namespaces, qualified (`a`, `a::b`)
+    // Several source files (see `Program::file_tu`): the source file being parsed
+    std::vector<int> file_tu_;
+    int tu_ = 0;
+    std::set<std::string, std::less<>> extern_names_;  // globals declared `extern`
+    int tu_of(Span sp) const {
+        return static_cast<size_t>(sp.file) < file_tu_.size() ? file_tu_[static_cast<size_t>(sp.file)] : 0;
+    }
     std::set<std::string, std::less<>> namespaces_;
     std::map<std::string, std::vector<std::string>> using_dirs_;
     std::map<std::string, std::map<std::string, std::string, std::less<>>> using_decls_;
@@ -347,6 +508,9 @@ private:
             if (auto u = using_dirs_.find(p); u != using_dirs_.end() && depth < 8)
                 for (const auto& x : u->second)
                     if (auto r = self(self, x, depth + 1)) return r;
+            if (tu_ > 0 && depth < 8)
+                if (std::string h = hidden_ns(p, tu_); namespaces_.count(h))
+                    if (auto r = self(self, h, depth + 1)) return r;
             return std::nullopt;
         };
         std::string p = cur_ns();
@@ -461,7 +625,9 @@ private:
             size_t k = skip_angles(1);
             return !(k && peek(k).is_p(P::ColonColon));  // `K<4>::value` is a value
         }
-        return is_type_keyword(t) || t.is_kw(Kw::Const) || is_class(t) || is_type_param(t) || t.is_ident("ostream");
+        if (is_enum(t) && peek(1).is_p(P::ColonColon)) return false;  // `Color::Red` is a value
+        return is_type_keyword(t) || t.is_kw(Kw::Const) || t.is_ident("volatile") || is_class(t) ||
+               is_type_param(t) || is_alias(t) || is_enum(t) || t.is_ident("ostream");
     }
 
     std::vector<TemplateArg> template_args() {
@@ -525,7 +691,7 @@ private:
                 }
             } else {
                 AType bt = base_type(false).first;
-                if (bt.kind != AType::PrimT || is_floating(bt.prim)) {
+                if ((bt.kind != AType::PrimT || is_floating(bt.prim)) && bt.kind != AType::Enum) {
                     fail("non-type template parameters must be integral", p.span);
                 }
                 p.is_type = false;
@@ -572,10 +738,29 @@ private:
         }
 
         Item it;
+        if (peek().is_kw(Kw::Using) && !nested) {  // alias template `template <class T> using V = K<T>;`
+            bump();
+            Span nsp = span();
+            std::string n = ident();
+            expect(P::Assign);
+            std::vector<std::string> names;
+            for (const auto& p : params) {
+                if (!p.is_type || p.is_pack || p.def)
+                    fail("alias templates only support plain type parameters", p.span);
+                names.push_back(p.name);
+            }
+            if (explicit_spec) fail("alias templates cannot be specialized", sp);
+            using_alias(n, std::move(names), nsp);
+            tparams_.pop_back();
+            it.kind = IK::Globals;  // nothing to declare
+            it.span = sp;
+            return it;
+        }
         if (nested && (peek().is_kw(Kw::Class) || peek().is_kw(Kw::Struct))) {
             error("member class templates (nested classes) are not supported");
         }
-        if (peek().is_kw(Kw::Class) || peek().is_kw(Kw::Struct)) {
+        if (peek().is_kw(Kw::Class) || peek().is_kw(Kw::Struct) ||
+            (peek().is_ident("union") && peek(1).is_ident())) {
             it.kind = IK::Class;
             it.span = span();
             it.cls = class_decl(true);
@@ -641,7 +826,10 @@ private:
         // Pre-filter: if no class (not even a nested one) has this name, `n` is not a
         // class name – without building `Class::n` for every enclosing class.
         if (!simple_class_names_.count(last_part(n))) return std::nullopt;
-        return resolve(n, [&](const std::string& q) { return classes_.count(q) > 0; });
+        auto q = resolve(n, [&](const std::string& q) { return classes_.count(q) > 0; });
+        if (q)
+            if (auto a = class_alias_.find(*q); a != class_alias_.end()) return a->second;
+        return q;
     }
 
     bool is_class(const Token& t) const { return t.is_ident() && lookup_class(t.text).has_value(); }
@@ -691,9 +879,22 @@ private:
             else if (eat_kw(Kw::Virtual)) s.is_virtual = true;
             else if (eat_kw(Kw::Explicit))
                 s.is_explicit = true;
+            else if (eat_word("extern"))
+                s.is_extern = true;
+            else if (eat_word("constexpr") || eat_word("consteval") || eat_word("constinit"))
+                s.is_constexpr = true;
+            else if (eat_word("mutable"))
+                s.is_mutable = true;
             else if (!eat_kw(Kw::Inline))
                 return s;
         }
+    }
+
+    /// Contextual keyword spelled as an identifier (`extern`, `final`, ...).
+    bool eat_word(std::string_view w) {
+        if (!peek().is_ident(w)) return false;
+        bump();
+        return true;
     }
 
     Item top_decl(bool in_template = false) {
@@ -748,6 +949,7 @@ private:
 
         Specifiers spec = specifiers();
         if (spec.is_virtual) error("`virtual` is only allowed inside a class");
+        if (spec.is_mutable) error("`mutable` is only allowed for fields");
         auto [base, konst0] = base_type(false);
         auto [ty, konst] = declarator_type(base, konst0);
 
@@ -789,6 +991,21 @@ private:
             return it;
         }
 
+        // several source files: `static` names and `const` globals are private to their file
+        struct Pop {
+            std::vector<std::string>& s;
+            size_t n;
+            ~Pop() { s.resize(n); }
+        } pop{ns_stack_, ns_stack_.size()};
+        if (int tu = tu_of(sp); tu > 0 && class_scope_.empty() && peek().is_ident()) {
+            bool konst_var = (konst || spec.is_constexpr) && !spec.is_extern && !peek(1).is_p(P::LParen) &&
+                             !extern_names_.count(qualify(std::string(peek().text)));
+            if (spec.is_static || konst_var) {
+                std::string h = hidden_ns(cur_ns(), tu);
+                namespaces_.insert(h);
+                ns_stack_.push_back(h);
+            }
+        }
         FnName name = fn_name();
         const std::string plain = name.name;
         // in a namespace: `test::run_all` (operators stay global: they are found by their argument types)
@@ -809,8 +1026,8 @@ private:
             it.func.spec_args = std::move(spec_args);
             it.func.is_static = spec.is_static;
             it.func.ns = cur_ns();
-            if (it.func.is_const || it.func.is_override || it.func.is_pure) {
-                fail("`const`, `override` and `= 0` are only allowed for methods", sp);
+            if (it.func.is_const || it.func.is_override || it.func.is_pure || it.func.is_final) {
+                fail("`const`, `override`, `final` and `= 0` are only allowed for methods", sp);
             }
             return it;
         }
@@ -818,8 +1035,14 @@ private:
         Item it;
         it.kind = IK::Globals;
         it.span = sp;
-        it.globals = var_decls_rest(plain, ty, konst, base, konst0, sp);
-        for (auto& d : it.globals) d.name = qualify(d.name);
+        it.globals =
+            var_decls_rest(plain, ty, konst || spec.is_constexpr, base, konst0 || spec.is_constexpr, sp);
+        for (auto& d : it.globals) {
+            d.name = qualify(d.name);
+            d.is_extern = spec.is_extern && d.init.kind == Init::None;
+            if (spec.is_extern) extern_names_.insert(d.name);
+            d.is_static = false;
+        }
         return it;
     }
 
@@ -845,6 +1068,14 @@ private:
                     case P::Bang: case P::Assign: case P::PlusEq: case P::MinusEq:
                     case P::StarEq:
                     case P::SlashEq:
+                    case P::Pipe:
+                    case P::Amp:
+                    case P::Caret:
+                    case P::Tilde:
+                    case P::PipeEq:
+                    case P::AmpEq:
+                    case P::CaretEq:
+                    case P::PercentEq:
                     case P::Shl:
                     case P::Shr:
                     case P::Arrow: n.name = p_symbol(t.p); return n;
@@ -859,13 +1090,27 @@ private:
 
     // ----- Types -----------------------------------------------------------
 
+    /// `const` and `volatile` in any order.
+    void cv(bool& konst, bool& vol) {
+        for (;;) {
+            if (eat_kw(Kw::Const))
+                konst = true;
+            else if (eat_word("volatile"))
+                vol = true;
+            else
+                return;
+        }
+    }
+
     std::pair<AType, bool> base_type(bool konst) {
-        konst = konst || eat_kw(Kw::Const);
+        bool vol = false;
+        cv(konst, vol);
         AType t;
         const size_t start = pos_;
         // `typename List<T>::Iterator`: the keyword is mere decoration here,
         // because nested classes of instances are resolved anyway.
         if (peek().is_kw(Kw::Typename) && is_class_template(peek(1)) && peek(2).is_p(P::Lt)) bump();
+        if (peek().is_ident("enum") && is_enum(peek(1))) bump();  // `enum Color c;`
         const Token& p = peek();
         if (is_type_keyword(p)) {
             t = builtin_type();
@@ -892,6 +1137,30 @@ private:
                 n.name = rel;
                 t = n;
             }
+        } else if (is_enum(p)) {
+            t = AType::simple(AType::Enum);
+            t.name = *enum_name(bump().text);
+        } else if (is_alias(p)) {
+            Alias a = *find_alias(p.text);
+            Span asp = span();
+            std::string an(bump().text);
+            konst = konst || a.konst;
+            if (a.tparams.empty()) {
+                t = a.ty;
+            } else {
+                if (!at(P::Lt)) error("alias template `" + an + "` needs template arguments");
+                auto args = template_args();
+                if (args.size() != a.tparams.size())
+                    fail("wrong number of template arguments for `" + an + "`", asp);
+                std::map<std::string, AType> b;
+                for (size_t i = 0; i < args.size(); ++i) {
+                    if (!args[i].is_type || args[i].pack_expand)
+                        fail("`" + an + "` takes types as arguments", asp);
+                    b[a.tparams[i]] = args[i].type;
+                }
+                t = subst_alias(a.ty, b);
+            }
+            vol = vol || t.vol;
         } else if (p.is_kw(Kw::Typename)) {
             error("dependent names (`typename T::...`) are not supported");
         } else if (is_class(p)) {
@@ -920,7 +1189,8 @@ private:
             Span sp = peek(1).span;
             fail("`" + outer + "` has no nested class `" + std::string(peek(1).text) + "`", sp);
         }
-        if (eat_kw(Kw::Const)) konst = true;
+        cv(konst, vol);
+        t.vol = vol;
         return {t, konst};
     }
 
@@ -1000,7 +1270,8 @@ private:
         bool cur = konst;
         while (eat(P::Star)) {
             t = AType::wrap(AType::Ptr, t, cur);
-            cur = eat_kw(Kw::Const);
+            cur = false;
+            cv(cur, t.vol);
         }
         if (eat(P::Amp)) {
             t = AType::wrap(AType::Ref, t, cur);
@@ -1031,6 +1302,7 @@ private:
         expect(P::RBracket);
         if (at(P::LBracket)) error("multidimensional arrays are not supported");
         AType a = AType::wrap(AType::Array, ty, false);
+        a.vol = ty.vol;
         a.len = len;
         a.len_param = len_param;
         a.len_expr = len_expr;
@@ -1086,8 +1358,16 @@ private:
         f.span = sp;
         f.params = params();
         f.is_const = eat_kw(Kw::Const);
+        if (peek().is_ident("volatile")) error("`volatile` methods are not supported");
         skip_noexcept();
-        f.is_override = eat_kw(Kw::Override);
+        for (;;) {
+            if (eat_kw(Kw::Override))
+                f.is_override = true;
+            else if (eat_word("final"))
+                f.is_final = true;
+            else
+                break;
+        }
         if (eat(P::Assign)) {
             if (eat_kw(Kw::Delete)) {
                 f.is_deleted = true;
@@ -1150,7 +1430,8 @@ private:
         expect(P::LParen);
         expect(P::RParen);
         skip_noexcept();
-        if (eat_kw(Kw::Override)) d.is_virtual = true;  // `~D() override`: the base destructor is virtual
+        while (eat_kw(Kw::Override) || eat_word("final"))
+            d.is_virtual = true;  // `~D() override`: the base destructor is virtual
         if (eat(P::Assign)) {
             if (!eat_kw(Kw::Default)) error("only `= default` is allowed here");
             expect(P::Semi);
@@ -1168,7 +1449,9 @@ private:
     ClassDecl class_decl(bool is_template = false, const std::string& outer = "") {
         ClassDecl c;
         c.span = span();
-        c.is_struct = bump().is_kw(Kw::Struct);
+        const Token& head = bump();
+        c.is_struct = head.is_kw(Kw::Struct);
+        c.is_union = head.is_ident("union");
         c.name = ident();
         if (!outer.empty()) {
             c.name = outer + "::" + c.name;
@@ -1206,7 +1489,12 @@ private:
             c.forward = true;
             return c;
         }
-        Access default_access = c.is_struct ? Access::Public : Access::Private;
+        if (peek().is_ident("final") && (peek(1).is_p(P::Colon) || peek(1).is_p(P::LBrace))) {
+            bump();
+            c.is_final = true;
+        }
+        Access default_access = c.is_struct || c.is_union ? Access::Public : Access::Private;
+        if (c.is_union && at(P::Colon)) error("a union cannot have a base class");
         if (eat(P::Colon)) {
             BaseSpec b;
             b.access = default_access;
@@ -1245,6 +1533,16 @@ private:
             if (eat(P::Semi)) continue;
             attempt([&] { member(simple, c.name, access, c.members); });
         }
+        if (c.is_union) {  // all fields share their storage: one anonymous union
+            int group = ++union_groups_;
+            for (auto& m : c.members) {
+                if (m.kind != MK::Field || m.is_static) continue;
+                if (m.union_group) fail("an anonymous union inside a union is not supported", m.span);
+                m.union_group = group;
+            }
+        }
+        if (peek().is_ident())
+            error("declaring variables together with a class is not supported (`};` expected)");
         expect(P::Semi);
         return c;
     }
@@ -1269,7 +1567,24 @@ private:
 
     void member(const std::string& cls, const std::string& qual, Access access, std::vector<Member>& out) {
         Span sp = span();
-        if (peek().is_ident("union")) {
+        if (eat_word("typedef")) return typedef_rest();
+        if (peek().is_ident("enum") && !is_enum(peek(1))) {
+            if (class_templates_.count(qual)) error("enums inside class templates are not supported");
+            Member m;
+            m.kind = MK::Enum;
+            m.access = access;
+            m.span = sp;
+            m.enm = enum_decl();
+            out.push_back(std::move(m));
+            return;
+        }
+        if (peek().is_kw(Kw::Using) && peek(1).is_ident() && peek(2).is_p(P::Assign)) {
+            bump();
+            std::string n = ident();
+            bump();
+            return using_alias(n, {}, sp);
+        }
+        if (peek().is_ident("union") && peek(1).is_p(P::LBrace)) {
             // anonymous union: its fields share their storage
             bump();
             expect(P::LBrace);
@@ -1285,11 +1600,12 @@ private:
                 }
             }
             expect(P::RBrace);
-            if (!at(P::Semi)) error("`;` expected after an anonymous union (named unions are not supported)");
+            if (!at(P::Semi)) error("`;` expected after an anonymous union");
             expect(P::Semi);
             return;
         }
-        if (peek().is_kw(Kw::Class) || peek().is_kw(Kw::Struct)) {
+        if (peek().is_kw(Kw::Class) || peek().is_kw(Kw::Struct) ||
+            (peek().is_ident("union") && peek(1).is_ident())) {
             Member m;
             m.kind = MK::Nested;
             m.access = access;
@@ -1394,18 +1710,24 @@ private:
             m.func = func_rest(name, ty, sp);
             m.func.is_virtual = spec.is_virtual;
             m.func.is_static = spec.is_static;
+            if (spec.is_mutable || spec.is_extern) fail("methods cannot be `mutable` or `extern`", sp);
             if (m.func.is_pure && !m.func.is_virtual) fail("`= 0` only for virtual methods", sp);
             out.push_back(std::move(m));
             return;
         }
         if (name.is_operator) error("`(` expected");
         if (spec.is_virtual) error("fields cannot be `virtual`");
-        for (auto& d : var_decls_rest(name.name, ty, konst, base, k0, sp)) {
+        if (spec.is_mutable && (spec.is_static || konst))
+            error("a `mutable` field cannot be `static` or `const`");
+        if (spec.is_extern) error("fields cannot be `extern`");
+        for (auto& d :
+             var_decls_rest(name.name, ty, konst || spec.is_constexpr, base, k0 || spec.is_constexpr, sp)) {
             Member m;
             m.kind = MK::Field;
             m.access = access;
             m.span = d.span;
             m.is_static = spec.is_static;
+            d.is_mutable = spec.is_mutable;
             m.decl = std::move(d);
             out.push_back(std::move(m));
         }
@@ -1507,6 +1829,11 @@ private:
 
     Block block() {
         Block b;
+        local_aliases_.emplace_back();
+        struct Pop {
+            std::vector<std::map<std::string, Alias, std::less<>>>& v;
+            ~Pop() { v.pop_back(); }
+        } pop{local_aliases_};
         b.span = expect(P::LBrace);
         while (!eat(P::RBrace)) {
             if (peek().kind == TokKind::Eof) error("`}` missing");
@@ -1521,6 +1848,9 @@ private:
             return is_type_keyword(t) || t.kw == Kw::Const || t.kw == Kw::Auto || t.kw == Kw::Static ||
                    t.kw == Kw::Typename;
         }
+        if (t.is_ident("constexpr") || t.is_ident("constinit") || t.is_ident("volatile") ||
+            t.is_ident("extern"))
+            return true;
         auto decl_follows = [](const Token& n) {
             return n.is_ident() || n.is_p(P::Star) || n.is_p(P::Amp) || n.is_p(P::AndAnd) ||
                    n.is_kw(Kw::Const);
@@ -1534,6 +1864,12 @@ private:
             return decl_follows(peek(k)) || unknown_nested(k);
         }
         if (is_type_param(t)) return decl_follows(peek(1));
+        if (is_enum(t)) return decl_follows(peek(1));
+        if (t.is_ident("enum")) return is_enum(peek(1));
+        if (is_alias(t)) {
+            size_t k = peek(1).is_p(P::Lt) ? skip_angles(1) : 1;
+            return k && decl_follows(peek(k));
+        }
         if (is_class_template(t) && peek(1).is_p(P::Lt)) {
             size_t k = skip_angles(1);
             std::string rel(t.text);  // `List<int>::Node k;`
@@ -1551,8 +1887,12 @@ private:
 
     /// `for_init`: in the parentheses of `for`, where `T x : range` starts a range-based loop.
     StmtP decl_stmt(bool for_init = false) {
-        bool is_static = eat_kw(Kw::Static);
+        Span ssp = span();
+        Specifiers spec = specifiers();
+        bool is_static = spec.is_static;
         if (is_static && for_init) error("`static` is not allowed here");
+        if (spec.is_virtual || spec.is_explicit || spec.is_mutable)
+            fail("this specifier is not allowed here", ssp);
         Span sp = span();
         auto [base, k0] = base_type(false);
         auto [ty, k] = declarator_type(base, k0);
@@ -1573,9 +1913,92 @@ private:
         auto s = make_arena_unique<Stmt>();
         s->kind = SK::Decl;
         s->span = sp;
-        s->decls = var_decls_rest(name, ty, k, base, k0, sp);
+        s->decls = var_decls_rest(name, ty, k || spec.is_constexpr, base, k0, sp);
+        if (spec.is_extern) {  // `extern int x;` in a block: names the global variable
+            for (auto& d : s->decls)
+                if (d.init.kind != Init::None)
+                    fail("an `extern` variable in a block cannot be initialized", d.span);
+            s->decls.clear();
+            s->kind = SK::Empty;
+            return s;
+        }
         for (auto& d : s->decls) d.is_static = is_static;
         return s;
+    }
+
+    /// Condition of `if`/`switch` after `(`: `cond`, `T x = v` (the condition is `x`), or with an
+    /// init statement `init; cond` (C++17). Returns the declaration or init statement, if any.
+    StmtP condition(ExprP& cond) {
+        StmtP pre;
+        Span sp = span();
+        if (is_decl_start()) {
+            auto [base, k0] = base_type(false);
+            auto [ty, k] = declarator_type(base, k0);
+            VarDecl d;
+            d.span = sp;
+            d.name = ident();
+            d.ty = ty;
+            d.konst = k;
+            d.init = init();
+            pre = make_arena_unique<Stmt>();
+            pre->kind = SK::Decl;
+            pre->span = sp;
+            if (at(P::Comma)) error("only one variable can be declared in a condition");
+            if (!at(P::Semi)) {
+                if (d.init.kind == Init::None)
+                    error("a variable declared in a condition must be initialized");
+                cond = mk(EK::Name, sp);
+                cond->s1 = d.name;
+                pre->decls.push_back(std::move(d));
+                return pre;
+            }
+            pre->decls.push_back(std::move(d));
+        } else if (!at(P::Semi)) {
+            ExprP e = expr();
+            if (!at(P::Semi)) {
+                cond = std::move(e);
+                return nullptr;
+            }
+            pre = make_arena_unique<Stmt>();
+            pre->kind = SK::Expr;
+            pre->span = sp;
+            pre->e = std::move(e);
+        } else {
+            pre = make_arena_unique<Stmt>();
+            pre->kind = SK::Empty;
+            pre->span = sp;
+        }
+        expect(P::Semi);
+        if (is_decl_start()) {  // `if (init; T x = v)`
+            ExprP inner;
+            StmtP d = condition(inner);
+            auto b = make_arena_unique<Stmt>();
+            b->kind = SK::Block;
+            b->span = sp;
+            b->block.span = sp;
+            b->block.stmts.push_back(std::move(pre));
+            b->block.stmts.push_back(std::move(d));
+            cond = std::move(inner);
+            return b;
+        }
+        cond = expr();
+        return pre;
+    }
+
+    /// `{ pre; s }`: the names declared in `pre` live as long as the statement `s`.
+    static StmtP with_init(StmtP pre, StmtP s) {
+        if (!pre) return s;
+        auto b = make_arena_unique<Stmt>();
+        b->kind = SK::Block;
+        b->span = s->span;
+        b->block.span = s->span;
+        if (pre->kind == SK::Block) {
+            for (auto& x : pre->block.stmts) b->block.stmts.push_back(std::move(x));
+        } else {
+            b->block.stmts.push_back(std::move(pre));
+        }
+        b->block.stmts.push_back(std::move(s));
+        return b;
     }
 
     StmtP stmt() {
@@ -1590,18 +2013,59 @@ private:
             s->kind = SK::Empty;
             return s;
         }
-        if (eat_kw(Kw::Using)) {  // `using namespace a;` / `using a::f;`
+        if (eat_kw(Kw::Using)) {  // `using namespace a;` / `using a::f;` / `using T = int;`
             using_rest();
             s->kind = SK::Empty;
             return s;
         }
+        if (eat_word("typedef")) {
+            typedef_rest();
+            s->kind = SK::Empty;
+            return s;
+        }
+        if (peek().is_ident("enum") && !is_enum(peek(1)))
+            error("enums must be declared outside of functions");
         if (eat_kw(Kw::If)) {
             s->kind = SK::If;
+            s->flag = eat_word("constexpr");
             expect(P::LParen);
-            s->e = expr();
+            StmtP pre = condition(s->e);
             expect(P::RParen);
             s->s1 = stmt();
             if (eat_kw(Kw::Else)) s->s2 = stmt();
+            return with_init(std::move(pre), std::move(s));
+        }
+        if (eat_word("switch")) {
+            s->kind = SK::Switch;
+            expect(P::LParen);
+            StmtP pre = condition(s->e);
+            expect(P::RParen);
+            s->s1 = stmt();
+            return with_init(std::move(pre), std::move(s));
+        }
+        if (eat_word("case")) {
+            s->kind = SK::Case;
+            s->e = cond();
+            expect(P::Colon);
+            return s;
+        }
+        if (peek().is_kw(Kw::Default) && peek(1).is_p(P::Colon)) {
+            bump();
+            bump();
+            s->kind = SK::Case;
+            s->flag = true;
+            return s;
+        }
+        if (eat_word("goto")) {
+            s->kind = SK::Goto;
+            s->label = ident();
+            expect(P::Semi);
+            return s;
+        }
+        if (peek().is_ident() && peek(1).is_p(P::Colon)) {  // `label:`
+            s->kind = SK::Label;
+            s->label = std::string(bump().text);
+            bump();
             return s;
         }
         if (eat_kw(Kw::While)) {
@@ -1835,13 +2299,16 @@ private:
     bool is_cast_start() const {
         if (!at(P::LParen)) return false;
         const Token& t = peek(1);
-        if (is_type_keyword(t) || t.is_kw(Kw::Const)) return true;
+        if (is_type_keyword(t) || t.is_kw(Kw::Const) || t.is_ident("volatile")) return true;
         if (is_class_template(t) && peek(2).is_p(P::Lt)) {
             size_t k = skip_angles(2);
             return k && (peek(k).is_p(P::RParen) || peek(k).is_p(P::Star) || peek(k).is_p(P::Amp));
         }
-        if (is_class(t) || is_type_param(t)) {
-            const Token& n = peek(is_class(t) ? class_chain(1) : 2);
+        if (is_class(t) || is_type_param(t) || is_alias(t) || is_enum(t)) {
+            size_t k = is_class(t) ? class_chain(1) : 2;
+            if (is_alias(t) && peek(2).is_p(P::Lt)) k = skip_angles(2);
+            if (!k) return false;
+            const Token& n = peek(k);
             return n.is_p(P::RParen) || n.is_p(P::Star) || n.is_p(P::Amp);
         }
         return false;
@@ -1916,6 +2383,23 @@ private:
             if (eat(P::LBracket)) {  // `delete[] p`
                 expect(P::RBracket);
                 e->flag = true;
+            }
+            e->a = unary();
+            return e;
+        }
+        if (peek().is_ident("sizeof") && !peek(1).is_p(P::Ellipsis)) {
+            bump();
+            ExprP e = mk(EK::Sizeof, sp);
+            if (at(P::LParen)) {
+                size_t save = pos_;
+                bump();
+                if (looks_like_type()) {  // `sizeof(T)`
+                    e->flag = true;
+                    e->set_type(array_suffix(cast_type()));
+                    expect(P::RParen);
+                    return e;
+                }
+                pos_ = save;
             }
             e->a = unary();
             return e;
@@ -2111,8 +2595,15 @@ private:
             expect(P::RParen);
             return e;
         }
-        if (eat_kw(Kw::StaticCast)) {
+        int cast_kind = peek().is_kw(Kw::StaticCast)          ? 0
+                        : peek().is_ident("const_cast")       ? 1
+                        : peek().is_ident("reinterpret_cast") ? 2
+                        : peek().is_ident("dynamic_cast")     ? 3
+                                                              : -1;
+        if (cast_kind >= 0 && peek(1).is_p(P::Lt)) {
+            bump();
             ExprP e = mk(EK::Cast, sp);
+            e->ival = static_cast<uint64_t>(cast_kind + 1);  // 0: C-style cast
             expect(P::Lt);
             e->set_type(cast_type());
             expect(P::Gt);
@@ -2125,6 +2616,38 @@ private:
             // functional cast `int(x)` or `double{x}`
             ExprP e = mk(EK::Construct, sp);
             e->set_type(builtin_type());
+            e->flag = at(P::LBrace);
+            if (e->flag) {
+                e->args = brace_list();
+            } else {
+                expect(P::LParen);
+                e->args = call_args();
+            }
+            return e;
+        }
+        if (is_enum(peek()) && peek(1).is_p(P::ColonColon) && peek(2).is_ident()) {  // `Color::Red`
+            ExprP e = mk(EK::Name, sp);
+            e->s1 = *enum_name(bump().text);
+            bump();
+            e->s1 += "::" + std::string(bump().text);
+            return e;
+        }
+        if (is_enum(peek()) && (peek(1).is_p(P::LParen) || peek(1).is_p(P::LBrace))) {  // `Color(2)`
+            ExprP e = mk(EK::Construct, sp);
+            e->set_type(base_type(false).first);
+            e->flag = at(P::LBrace);
+            if (e->flag) {
+                e->args = brace_list();
+            } else {
+                expect(P::LParen);
+                e->args = call_args();
+            }
+            return e;
+        }
+        if (is_alias(peek()) && (peek(1).is_p(P::LParen) || peek(1).is_p(P::LBrace) || peek(1).is_p(P::Lt))) {
+            // functional cast or construction through an alias: `Int(x)`, `Vec<int>{1, 2}`
+            ExprP e = mk(EK::Construct, sp);
+            e->set_type(base_type(false).first);
             e->flag = at(P::LBrace);
             if (e->flag) {
                 e->args = brace_list();
@@ -2186,6 +2709,16 @@ private:
         }
         if (is_class(peek())) {
             std::string n = qualified_class();
+            if (at(P::ColonColon) && peek(1).is_ident() &&
+                enums_.count(n + "::" + std::string(peek(1).text)) && peek(2).is_p(P::ColonColon) &&
+                peek(3).is_ident()) {  // `Shape::Kind::Circle`
+                bump();
+                ExprP e = mk(EK::Name, sp);
+                e->s1 = n + "::" + std::string(bump().text);
+                bump();
+                e->s1 += "::" + std::string(bump().text);
+                return e;
+            }
             if (eat(P::ColonColon)) {
                 ExprP e = mk(EK::Scoped, sp);
                 e->s1 = n;
@@ -2270,7 +2803,7 @@ void merge_namespace_names(std::vector<Token>& raw, std::deque<std::string>& nam
 
 }  // namespace
 
-Program parse(std::vector<Token> raw) {
+Program parse(std::vector<Token> raw, std::vector<int> file_tu) {
     // Filtering happens in place (`out` <= `i`): a second token list
     // would cost as much memory as the first one for large files.
     size_t out = 0;
@@ -2289,14 +2822,9 @@ Program parse(std::vector<Token> raw) {
             ++i;
             continue;
         }
+        if (t.is_ident("register")) continue;  // no meaning (removed in C++17; g++ accepts it with a warning)
         bool sizeof_pack = t.is_ident("sizeof") && i + 1 < raw.size() && raw[i + 1].is_p(P::Ellipsis);
-        bool anon_union = t.is_ident("union") && i + 1 < raw.size() && raw[i + 1].is_p(P::LBrace);
-        // `mutable` of a lambda: `[x]() mutable { ... }`
-        bool lambda_mutable = t.is_ident("mutable") && out > 0 &&
-                              (raw[out - 1].is_p(P::RParen) || raw[out - 1].is_p(P::RBracket)) &&
-                              i + 1 < raw.size() && (raw[i + 1].is_p(P::LBrace) || raw[i + 1].is_p(P::Arrow));
-        if (t.is_ident() && is_unsupported_keyword(t.text) && !sizeof_pack && !anon_union &&
-            !lambda_mutable) {
+        if (t.is_ident() && is_unsupported_keyword(t.text) && !sizeof_pack) {
             reject("`" + std::string(t.text) + "` is not supported by this C++ subset", t.span);
         } else if (t.is_p(P::Hash) || t.is_p(P::HashHash)) {
             reject("`#` outside of a preprocessor directive", t.span);
@@ -2316,7 +2844,7 @@ Program parse(std::vector<Token> raw) {
     // All Expr and Stmt nodes go into this arena; the program keeps it alive.
     auto arena = std::make_shared<Arena>();
     ArenaScope scope(*arena);
-    Parser parser(std::move(raw));
+    Parser parser(std::move(raw), std::move(file_tu));
     Program prog = parser.program();
     prog.arena = std::move(arena);
     parser.diagnostics().raise_if_any();

@@ -67,6 +67,21 @@ C code to standard output:
 | `-D NAME[=V]` | define a macro (also `-DNAME=V`)                                         |
 | `-E`          | run only the preprocessor and print the result                           |
 
+A program of several source files becomes one C file:
+
+```bash
+./build/cpp2c main.cpp shape.cpp util.cpp -o prog.c
+```
+
+Each `.cpp` file is preprocessed on its own, with its own macros and include guards, as with
+a C++ compiler. A header that several files include is translated only once. Names with internal
+linkage stay private to their file: `static` functions and variables, `const` globals and anonymous
+namespaces. Two files can each have their own `static int counter;` (in C they become
+`_tu1_counter` and `_tu2_counter`). What the linker would reject, cpp2c rejects too: a function
+defined in two files, or one that is declared but defined nowhere. A header must give the same
+code in every file that includes it; a header whose content depends on macros that differ
+between files is not supported.
+
 Preprocess only, e.g. to understand macros:
 
 ```bash
@@ -734,9 +749,9 @@ specializations, several packs in one function template, the general comma opera
 (only in fold expressions), member class templates, specializations of member templates,
 methods of nested classes of a class template outside the class,
 dependent names of template parameters (`typename T::x`), multiple and virtual inheritance, `inline namespace`,
-type aliases (`using T = ...`), `enum`, named unions, `switch`, the limits of exceptions and move semantics listed above,
-`++`/`--` as overloaded operators, conversion operators other than `operator bool`, nested brace lists,
-`sizeof`.
+`decltype`, concepts and `requires`, function pointer typedefs, enums inside functions or
+class templates, forward-declared enums, the limits of exceptions and move semantics listed above,
+`++`/`--` as overloaded operators, conversion operators other than `operator bool`, nested brace lists.
 
 The order in which function arguments are evaluated is unspecified in C++.
 cpp2c works from left to right, g++ often from right to left. With arguments that have

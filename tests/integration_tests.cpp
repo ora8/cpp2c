@@ -116,6 +116,42 @@ std::string like_gpp(const std::string& name, const std::string& src, const std:
     return got;
 }
 
+/// A program of several files (`.cpp` files and headers): cpp2c and g++ must print the same.
+std::string like_gpp_files(const std::string& name,
+                           const std::vector<std::pair<std::string, std::string>>& files) {
+    fs::path d = work_dir("files-" + name);
+    std::vector<cpp2c::SourceFile> srcs;
+    std::string cpps;
+    for (const auto& [file, text] : files) {
+        write_file(d / file, text);
+        if (!file.ends_with(".cpp")) continue;
+        srcs.push_back({(d / file).string(), text});
+        cpps += " " + quote((d / file).string());
+    }
+    std::string c_code;
+    try {
+        c_code = cpp2c::compile(srcs, {});
+    } catch (const cpp2c::CompileError& e) {
+        throw test::Failure{"  cpp2c reports for " + name + ":\n" + e.render(srcs[0].text, srcs[0].name)};
+    }
+    write_file(d / "prog.c", c_code);
+    RunResult build = run(quote(cc()) + " -std=c11 -Wall -Wextra -Wno-unused-parameter -Werror -o " +
+                          quote((d / "prog").string()) + " " + quote((d / "prog.c").string()) + " -lm 2>&1");
+    if (build.code != 0) throw test::Failure{"  C compiler reports for " + name + ":\n" + build.out};
+    RunResult r = run(quote((d / "prog").string()));
+    if (r.code != 0) throw test::Failure{"  " + name + " exited with code " + std::to_string(r.code)};
+    if (have_gpp()) {
+        RunResult gb = run("g++ -std=c++23 -fno-elide-constructors -w -o " + quote((d / "gpp").string()) +
+                           cpps + " 2>&1");
+        if (gb.code != 0) throw test::Failure{"  g++ rejects " + name + ":\n" + gb.out};
+        std::string want = run(quote((d / "gpp").string())).out;
+        if (r.out != want)
+            throw test::Failure{"  output of " + name + " differs from g++\n  cpp2c:\n" + r.out +
+                                "\n  g++:\n" + want};
+    }
+    return r.out;
+}
+
 std::vector<fs::path> examples() {
     std::vector<fs::path> v;
     for (const auto& e : fs::directory_iterator(fs::path(CPP2C_SOURCE_DIR) / "examples"))
@@ -1355,6 +1391,409 @@ TEST(function_names_as_values_and_brace_arguments) {
                                       })cpp");
 }
 
+TEST(switch_and_goto) {
+    like_gpp("switch_and_goto", R"cpp(#include <iostream>
+#include <string>
+
+                                      struct Noisy {
+                                          int id;
+                                          Noisy(int i) : id(i) { std::cout << "make " << id << "\n"; }
+                                          ~Noisy() { std::cout << "drop " << id << "\n"; }
+                                      };
+
+                                      const char* name(int d) {
+                                          switch (d) {
+                                              case 0: return "zero";
+                                              case 1:
+                                              case 2: return "small";
+                                              case 10 + 5: return "fifteen";
+                                              default: return "other";
+                                          }
+                                      }
+
+                                      int classify(char c) {
+                                          int r = 0;
+                                          switch (c) {
+                                              case 'a': r = 1; break;
+                                              case 'b': {
+                                                  Noisy n(2);
+                                                  r = 2;
+                                                  break;
+                                              }
+                                              case 'c': r = 3;  // falls through
+                                              case 'd': r += 10; break;
+                                          }
+                                          return r;
+                                      }
+
+                                      int main() {
+                                          constexpr int K = 2;
+                                          int vals[] = {0, 1, 2, 15, 7};
+                                          for (int i : vals) std::cout << name(i) << "\n";
+                                          std::cout << classify('a') << classify('b') << classify('c') << classify('d') << classify('z') << "\n";
+                                          for (int i = 0; i < 5; ++i) {
+                                              switch (i % 3) {
+                                                  case K: continue;
+                                                  case 0: std::cout << "zero "; break;
+                                                  default: std::cout << "one ";
+                                              }
+                                              std::cout << i << "\n";
+                                          }
+                                          switch (int v = 3 * K; v) {
+                                              case 6: std::cout << "six\n"; break;
+                                          }
+                                          // goto out of nested loops, with objects to destroy
+                                          for (int i = 0; i < 3; ++i) {
+                                              Noisy a(i);
+                                              for (int j = 0; j < 3; ++j) {
+                                                  Noisy b(10 + j);
+                                                  if (i == 1 && j == 1) goto done;
+                                              }
+                                          }
+                                      done:
+                                          std::cout << "done\n";
+                                          int n = 0;
+                                      again: {
+                                          Noisy t(100 + n);
+                                          ++n;
+                                          if (n < 3) goto again;
+                                      }
+                                          std::string s = "x";
+                                          switch (s.size()) {
+                                              case 1: std::cout << "one char\n"; break;
+                                          }
+                                          return 0;
+                                      }
+    )cpp");
+}
+
+TEST(keywords) {
+    like_gpp("keywords", R"cpp(#include <iostream>
+
+                               extern "C" {
+                               int add_c(int a, int b) {
+                                   return a + b;
+                               }
+                               }
+                               extern "C" int twice(int x);
+                               int twice(int x) {
+                                   return 2 * x;
+                               }
+
+                               extern int counter;
+                               int counter = 3;
+                               constexpr int N = 4;
+                               volatile int flag = 0;
+
+                               class Base {
+                               public:
+                                   virtual ~Base() = default;
+                                   virtual int id() const { return 1; }
+                                   virtual int other() const { return 10; }
+                               };
+
+                               class Mid : public Base {
+                               public:
+                                   int id() const override final { return 2; }
+                               };
+
+                               class Leaf final : public Mid {
+                               public:
+                                   int other() const override { return 30; }
+                               };
+
+                               class Cache {
+                               public:
+                                   int get() const {
+                                       ++hits;
+                                       return value;
+                                   }
+                                   int hits_so_far() const { return hits; }
+
+                               private:
+                                   int value = 7;
+                                   mutable int hits = 0;
+                               };
+
+                               constexpr int square(int x) {
+                                   return x * x;
+                               }
+
+                               int main() {
+                                   register int r = 5;
+                                   constexpr int M = N + 2;
+                                   int arr[M] = {};
+                                   volatile int v = 3;
+                                   v = v + 1;
+                                   extern int counter;
+                                   std::cout << add_c(1, 2) << " " << twice(4) << " " << counter << " " << r << " " << v << "\n";
+                                   std::cout << arr[0] << " " << square(5) << " " << flag << "\n";
+                                   Leaf l;
+                                   const Base& b = l;
+                                   std::cout << b.id() << " " << b.other() << "\n";
+                                   const Cache c;
+                                   c.get();
+                                   c.get();
+                                   std::cout << c.hits_so_far() << "\n";
+                                   if constexpr (N > 3) {
+                                       std::cout << "big\n";
+                                   } else {
+                                       std::cout << "small\n";
+                                   }
+                                   return 0;
+                               }
+    )cpp");
+}
+
+TEST(casts) {
+    like_gpp("casts", R"cpp(#include <iostream>
+#include <typeinfo>
+
+                            class Shape {
+                            public:
+                                virtual ~Shape() {}
+                                virtual const char* name() const { return "shape"; }
+                            };
+                            class Circle : public Shape {
+                            public:
+                                const char* name() const override { return "circle"; }
+                                int r = 3;
+                            };
+                            class Square : public Shape {
+                            public:
+                                int side = 4;
+                            };
+                            class BigCircle : public Circle {};
+
+                            void show(Shape* s) {
+                                if (Circle* c = dynamic_cast<Circle*>(s))
+                                    std::cout << "circle r=" << c->r << "\n";
+                                else if (auto* q = dynamic_cast<Square*>(s))
+                                    std::cout << "square side=" << q->side << "\n";
+                                else
+                                    std::cout << "unknown\n";
+                            }
+
+                            int main() {
+                                Circle c;
+                                Square q;
+                                BigCircle bc;
+                                Shape s;
+                                show(&c);
+                                show(&q);
+                                show(&bc);
+                                show(&s);
+                                show(nullptr);
+                                const int k = 5;
+                                int* pk = const_cast<int*>(&k);
+                                std::cout << *pk << "\n";
+                                int x = 0x01020304;
+                                unsigned char* bytes = reinterpret_cast<unsigned char*>(&x);
+                                std::cout << int(bytes[0]) << "\n";
+                                long addr = reinterpret_cast<long>(&x);
+                                int* back = reinterpret_cast<int*>(addr);
+                                std::cout << *back << "\n";
+                                Shape& sr = bc;
+                                Circle& cr = dynamic_cast<Circle&>(sr);
+                                std::cout << cr.r << "\n";
+                                const Shape& csr = c;
+                                std::cout << dynamic_cast<const Circle&>(csr).name() << "\n";
+                                Circle& down = static_cast<Circle&>(sr);
+                                std::cout << down.name() << "\n";
+                                try {
+                                    Square& bad = dynamic_cast<Square&>(sr);
+                                    std::cout << bad.side << "\n";
+                                } catch (const std::bad_cast& e) {
+                                    std::cout << "caught " << e.what() << "\n";
+                                }
+                                int y = 7;
+                                const int& cy = y;
+                                const_cast<int&>(cy) = 9;
+                                std::cout << y << "\n";
+                                return 0;
+                            }
+    )cpp");
+}
+
+TEST(unions_and_mutable) {
+    like_gpp("unions_and_mutable", R"cpp(#include <iostream>
+                                         struct A {
+                                             mutable int x = 0;
+                                             void f() const { x = x + 1; }
+                                         };
+                                         union U {
+                                             int i;
+                                             float f;
+                                         };
+                                         int main() {
+                                             const A a;
+                                             a.f();
+                                             a.f();
+                                             U u;
+                                             u.i = 5;
+                                             std::cout << a.x << " " << u.i << "\n";
+                                             U w = {7};
+                                             std::cout << w.i << "\n";
+                                         }
+    )cpp");
+}
+
+TEST(aliases_and_sizeof) {
+    like_gpp("aliases_and_sizeof", R"cpp(#include <iostream>
+                                         typedef unsigned long ulong;
+                                         using IntPtr = int*;
+                                         struct P {
+                                             int x;
+                                             double y;
+                                         };
+                                         typedef P Point;
+                                         template <class T>
+                                         struct Box {
+                                             T v;
+                                         };
+                                         template <class T>
+                                         using B = Box<T>;
+                                         int main() {
+                                             ulong n = 5;
+                                             int a = 3;
+                                             IntPtr p = &a;
+                                             Point q{1, 2.5};
+                                             B<int> b{7};
+                                             int arr[4];
+                                             std::cout << n << " " << *p << " " << q.y << " " << b.v << " "
+                                                       << sizeof(arr) / sizeof(arr[0]) << " " << sizeof(P)
+                                                       << " " << sizeof(int) << "\n";
+                                         }
+    )cpp");
+}
+
+TEST(enums) {
+    like_gpp("enums", R"cpp(#include <iostream>
+
+                            enum Color { Red, Green = 5, Blue };
+                            enum class Dir : unsigned char { Up = 1, Down, Left = 10, Right };
+                            enum Big { Small = 1, Huge = 3000000000 };
+
+                            namespace gfx {
+                            enum class Mode { Fill, Line };
+                            enum Layer { Back, Front };
+                            }  // namespace gfx
+
+                            class Shape {
+                            public:
+                                enum Kind { Circle, Square };
+                                enum class Size { S = 1, M, L };
+                                Shape(Kind k) : kind(k) {}
+                                Kind kind;
+                                Size size = Size::M;
+                                const char* name() const { return kind == Circle ? "circle" : "square"; }
+                                bool big() const { return size == Size::L; }
+                            };
+
+                            const char* dir_name(Dir d) {
+                                switch (d) {
+                                    case Dir::Up: return "up";
+                                    case Dir::Down: return "down";
+                                    case Dir::Left: return "left";
+                                    default: return "right";
+                                }
+                            }
+
+                            std::ostream& operator<<(std::ostream& os, gfx::Mode m) {
+                                return os << (m == gfx::Mode::Fill ? "fill" : "line");
+                            }
+
+                            void f(int) {
+                                std::cout << "f(int)\n";
+                            }
+                            void f(Color) {
+                                std::cout << "f(Color)\n";
+                            }
+                            void g(long) {
+                                std::cout << "g(long)\n";
+                            }
+
+                            template <class T>
+                            T twice(T x) {
+                                return x;
+                            }
+
+                            int arr[Blue];
+
+                            int main() {
+                                Color c = Blue;
+                                std::cout << Red << " " << Green << " " << c << " " << c + 1 << " " << (c > Green) << "\n";
+                                Dir d = Dir::Down;
+                                std::cout << dir_name(d) << " " << dir_name(Dir::Right) << " " << static_cast<int>(d) << "\n";
+                                std::cout << sizeof(Dir) << " " << sizeof(Color) << " " << sizeof(Big) << " " << Huge << "\n";
+                                Shape s(Shape::Square);
+                                std::cout << s.name() << " " << Shape::Circle << " " << s.big() << " "
+                                          << static_cast<int>(Shape::Size::L) << "\n";
+                                std::cout << gfx::Mode::Line << " " << gfx::Front << "\n";
+                                f(Red);
+                                f(1);
+                                g(Red);
+                                Color e = static_cast<Color>(1);
+                                std::cout << e << " " << (e == Red) << " " << sizeof(arr) / sizeof(arr[0]) << "\n";
+                                std::cout << twice(Green) << "\n";
+                                int x = Blue;
+                                x += Green;
+                                std::cout << x << "\n";
+                                switch (c) {
+                                    case Red: std::cout << "red\n"; break;
+                                    case Blue: std::cout << "blue\n"; break;
+                                    default: break;
+                                }
+                                Dir dirs[] = {Dir::Up, Dir::Left};
+                                for (Dir v : dirs) std::cout << dir_name(v) << "\n";
+                                return 0;
+                            }
+    )cpp");
+}
+
+TEST(enum_operators_and_templates) {
+    like_gpp("enum_operators_and_templates", R"cpp(#include <iostream>
+#include <vector>
+                                                   enum Flags { None = 0, Read = 1, Write = 2, Exec = 4 };
+                                                   inline Flags operator|(Flags a, Flags b) {
+                                                       return static_cast<Flags>(static_cast<int>(a) | static_cast<int>(b));
+                                                   }
+                                                   enum class Level { Low, High };
+                                                   struct Item {
+                                                       const char* name;
+                                                       Level level;
+                                                   };
+                                                   namespace net {
+                                                   enum Proto { Tcp = 6, Udp = 17 };
+                                                   }
+                                                   using namespace net;
+                                                   int pick(Level l = Level::High) {
+                                                       return l == Level::High ? 2 : 1;
+                                                   }
+                                                   template <Level L>
+                                                   int level_value() {
+                                                       return L == Level::Low ? 10 : 20;
+                                                   }
+                                                   int main() {
+                                                       Flags f = Read | Write;
+                                                       std::cout << f << " " << (f & Write) << " " << ((f & Exec) != 0) << "\n";
+                                                       Item it{"x", Level::Low};
+                                                       std::cout << it.name << " " << (it.level == Level::Low)
+                                                                 << " " << pick() << " " << pick(Level::Low)
+                                                                 << "\n";
+                                                       std::cout << Tcp << " " << net::Udp << "\n";
+                                                       std::vector<Level> v;
+                                                       v.push_back(Level::High);
+                                                       v.push_back(Level::Low);
+                                                       for (Level l : v) std::cout << static_cast<int>(l);
+                                                       std::cout << "\n" << level_value<Level::Low>() << " " << level_value<Level::High>() << "\n";
+                                                       Level l2 = v[0];
+                                                       l2 = Level::Low;
+                                                       std::cout << (l2 < Level::High) << "\n";
+                                                   }
+    )cpp");
+}
+
 TEST(own_test_framework_header) {
     // tests/test.hpp: namespaces, a static local registry, functions registered as callbacks
     std::string out = like_gpp("uses_test_hpp", R"(#include "test.hpp"
@@ -1367,3 +1806,161 @@ TEST(own_test_framework_header) {
 }
 
 TEST_MAIN
+
+// ----- Several source files ------------------------------------------------------
+
+// Headers included by several files are translated once; `static` names, `const` globals
+// and anonymous namespaces of different files do not collide.
+TEST(multiple_files) {
+    like_gpp_files("multi", {{"main.cpp", R"cpp(#include <iostream>
+#include "shape.hpp"
+#include "util.hpp"
+
+                                                namespace {
+                                                struct Impl {
+                                                    std::string s = "main-impl";
+                                                };
+                                                int helper() {
+                                                    return 42;
+                                                }
+                                                }  // namespace
+
+                                                static int counter = 1;
+                                                const int LIMIT = 20;
+
+                                                int main() {
+                                                    std::vector<Shape*> v = make_shapes();
+                                                    double total = 0;
+                                                    for (const Shape* s : v) total += s->area();
+                                                    std::cout << util::banner("total") << " " << total << "\n";
+                                                    std::cout << "created=" << created << " version=" << VERSION << "\n";
+                                                    std::cout
+                                                        << "main: LIMIT=" << LIMIT << " counter=" << counter
+                                                        << " helper=" << helper() << " impl=" << Impl{}.s
+                                                        << " sq=" << sq(5) << " twice=" << twice(2.5) << "\n";
+                                                    std::cout << util::banner("x") << " calls=" << util::calls() << "\n";
+                                                    Color c = Color::Green;
+                                                    std::cout << (c == Color::Green ? "green" : "red") << "\n";
+                                                    free_shapes(v);
+                                                    return 0;
+                                                }
+                              )cpp"},
+                             {"shape.cpp", R"cpp(#include "shape.hpp"
+#include <iostream>
+
+                                                 int created = 0;
+
+                                                 namespace {
+                                                 struct Impl {
+                                                     int v = 7;
+                                                 };
+                                                 int helper() {
+                                                     return Impl{}.v;
+                                                 }
+                                                 }  // namespace
+
+                                                 static int counter = 100;
+                                                 const int LIMIT = 10;
+
+                                                 Shape::Shape(std::string name) : name_(std::move(name)) {
+                                                     ++created;
+                                                     counter += helper();
+                                                 }
+
+                                                 Square::Square(double s) : Shape("square"), s_(s) {}
+                                                 double Square::area() const {
+                                                     return s_ * s_;
+                                                 }
+
+                                                 std::vector<Shape*> make_shapes() {
+                                                     std::vector<Shape*> v;
+                                                     for (int i = 1; i <= 3; ++i) v.push_back(new Square(i));
+                                                     std::cout << "shape.cpp: LIMIT=" << LIMIT << " counter=" << counter << " twice=" << twice(LIMIT) << "\n";
+                                                     return v;
+                                                 }
+
+                                                 void free_shapes(std::vector<Shape*>& v) {
+                                                     for (Shape* s : v) delete s;
+                                                     v.clear();
+                                                 }
+                              )cpp"},
+                             {"util.cpp", R"cpp(#include "util.hpp"
+
+                                                static int n_calls = 0;
+
+                                                namespace util {
+                                                namespace {
+                                                std::string frame(const std::string& s) {
+                                                    return "[" + s + "]";
+                                                }
+                                                }  // namespace
+                                                std::string banner(const std::string& s) {
+                                                    ++n_calls;
+                                                    return frame(s);
+                                                }
+                                                int calls() {
+                                                    return n_calls;
+                                                }
+                                                }  // namespace util
+                              )cpp"},
+                             {"shape.hpp", R"cpp(#pragma once
+#include <string>
+#include <vector>
+#include "util.hpp"
+
+                                                 const int VERSION = 3;
+                                                 extern int created;
+
+                                                 class Shape {
+                                                 public:
+                                                     explicit Shape(std::string name);
+                                                     virtual ~Shape() = default;
+                                                     virtual double area() const = 0;
+                                                     const std::string& name() const { return name_; }
+
+                                                 private:
+                                                     std::string name_;
+                                                 };
+
+                                                 class Square : public Shape {
+                                                 public:
+                                                     explicit Square(double s);
+                                                     double area() const override;
+
+                                                 private:
+                                                     double s_;
+                                                 };
+
+                                                 template <class T>
+                                                 T twice(T x) {
+                                                     return x + x;
+                                                 }
+
+                                                 inline int sq(int x) {
+                                                     return x * x;
+                                                 }
+
+                                                 std::vector<Shape*> make_shapes();
+                                                 void free_shapes(std::vector<Shape*>& v);
+                              )cpp"},
+                             {"util.hpp", R"cpp(#ifndef UTIL_HPP
+#define UTIL_HPP
+#include <string>
+                                                namespace util {
+                                                std::string banner(const std::string& s);
+                                                int calls();
+                                                }  // namespace util
+                                                enum class Color { Red, Green };
+#endif
+                              )cpp"}});
+    // one function, two definitions: as the linker would, cpp2c rejects it
+    try {
+        cpp2c::compile(
+            std::vector<cpp2c::SourceFile>{{"a.cpp", "int f() { return 1; }\n"},
+                                           {"b.cpp", "int f() { return 2; }\nint main() { return f(); }\n"}});
+        throw test::Failure{"  two definitions of `f` were accepted"};
+    } catch (const cpp2c::CompileError& e) {
+        if (std::string(e.what()).find("defined more than once") == std::string::npos)
+            throw test::Failure{std::string("  unexpected error: ") + e.what()};
+    }
+}

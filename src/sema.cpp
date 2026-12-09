@@ -66,9 +66,12 @@ std::string Sema::ns_of(const std::string& q) const {
 }
 
 std::string Sema::find_ns(const std::string& n) const {
-    auto has = [&](const std::string& q) {
+    return find_in_ns(n, [&](const std::string& q) {
         return globals_.count(q) || free_fns_.count(q) || fn_templates_.count(q);
-    };
+    });
+}
+
+std::string Sema::find_in_ns(const std::string& n, const std::function<bool(const std::string&)>& has) const {
     // `n` in the namespace `p`: declared there, by `using p2::n;` there, or (`using namespace x;`) in `x`
     std::function<std::optional<std::string>(const std::string&, int)> in =
         [&](const std::string& p, int depth) -> std::optional<std::string> {
@@ -79,6 +82,9 @@ std::string Sema::find_ns(const std::string& n) const {
         if (auto u = using_dirs_.find(p); u != using_dirs_.end() && depth < 8)
             for (const auto& x : u->second)
                 if (auto r = in(x, depth + 1)) return r;
+        if (cx_.tu > 0 && depth < 8)
+            if (std::string h = ast::hidden_ns(p, cx_.tu); namespaces_.count(h))
+                if (auto r = in(h, depth + 1)) return r;
         return std::nullopt;
     };
     std::string p = cx_.ns;
@@ -108,7 +114,9 @@ std::string op_word(const std::string& sym, bool unary) {
         {"<=", "le"},         {">", "gt"},          {">=", "ge"},         {"!", "not"},
         {"=", "assign"},      {"+=", "add_assign"}, {"-=", "sub_assign"}, {"*=", "mul_assign"},
         {"/=", "div_assign"}, {"[]", "index"},      {"<<", "shl"},        {">>", "shr"},
-        {" bool", "bool"},    {"()", "call"},
+        {" bool", "bool"},    {"()", "call"},       {"|", "or"},          {"&", "and"},
+        {"^", "xor"},         {"~", "compl"},       {"|=", "or_assign"},  {"&=", "and_assign"},
+        {"^=", "xor_assign"}, {"%=", "mod_assign"},
     };
     for (const auto& [s, w] : words)
         if (sym == s) return w;
@@ -125,6 +133,7 @@ TProgram Sema::run(const ast::Program& program) {
     add_builtins();
     namespaces_ = program.namespaces;
     using_dirs_ = program.using_dirs;
+    file_tu_ = program.file_tu;
     using_decls_ = program.using_decls;
     for (const auto& item : program.items) {
         // top-level classes, also those of namespaces (`test::Case`); not nested ones (`Outer::Inner`)
@@ -175,6 +184,7 @@ void Sema::poison_item(const ast::Item& item) {
             for (const auto& g : item.globals) poisoned_.insert(g.name);
             break;
         case ast::IK::StaticFieldDef: poisoned_.insert(item.name); break;
+        case ast::IK::Enum: poisoned_.insert(item.enm->name); break;
         case ast::IK::OutOfLine: break;
     }
 }
@@ -262,6 +272,13 @@ Type Sema::resolve_type(const ast::AType& t, Span span) {
     switch (t.kind) {
         case ast::AType::Void: return Type::void_();
         case ast::AType::PrimT: return Type::of(t.prim);
+        case ast::AType::Enum: {
+            auto it = enum_ids_.find(t.name);
+            if (it == enum_ids_.end()) fail("unknown enum `" + t.name + "`", span);
+            Type e = Type::of(enums_[it->second - 1].underlying);
+            e.enm = it->second;
+            return e;
+        }
         case ast::AType::Ostream: return Type::ostream();
         case ast::AType::Auto: fail("`auto` is not allowed here", span);
         case ast::AType::Class: {
@@ -332,10 +349,77 @@ Type Sema::object_type(Type t, Span span) const {
     return t;
 }
 
+/// `enum E : T { A, B = v };`: the enumerators are constants of type `E`. Without a fixed
+/// underlying type, it is `int`, or a larger type that holds all values (as with g++).
+void Sema::declare_enum(const ast::EnumDecl& d) {
+    bool fixed = d.scoped || d.underlying;
+    Prim u = d.underlying ? resolve_type(*d.underlying, d.span).prim : Prim::Int;
+    auto id = static_cast<uint32_t>(enums_.size() + 1);
+    enums_.push_back(EnumInfo{d.name.empty() ? "(anonymous enum)" : d.name, u, d.scoped});
+    if (!d.name.empty()) enum_ids_[d.name] = id;
+    std::string saved = enum_scope_;
+    enum_scope_ = d.scoped ? d.name : d.scope;
+    struct Restore {
+        std::string& s;
+        std::string v;
+        ~Restore() { s = v; }
+    } restore{enum_scope_, saved};
+    std::vector<std::string> keys;
+    int64_t next = 0;
+    bool all_int = true, all_uint = true;
+    for (const auto& [n, v] : d.items) {
+        int64_t value = v ? const_value(*v) : next;
+        next = value + 1;
+        all_int = all_int && value >= INT32_MIN && value <= INT32_MAX;
+        all_uint = all_uint && value >= 0 && value <= static_cast<int64_t>(UINT32_MAX);
+        if (fixed) {
+            int bits = prim_bits(u);
+            bool ok = is_unsigned(u) ? value >= 0 && (bits >= 64 || value < (int64_t(1) << bits))
+                                     : bits >= 64 || (value >= -(int64_t(1) << (bits - 1)) &&
+                                                      value < (int64_t(1) << (bits - 1)));
+            if (!ok) fail("the value of `" + n + "` does not fit into `" + prim_name(u) + "`", d.span);
+        }
+        Type t = Type::of(u);
+        t.enm = id;
+        std::vector<std::string> names;
+        if (!d.scoped) names.push_back(d.scope.empty() ? n : d.scope + "::" + n);
+        if (!d.name.empty()) names.push_back(d.name + "::" + n);
+        for (const auto& k : names) {
+            if (enum_consts_.count(k) || globals_.count(k))
+                fail("`" + n + "` is declared more than once", d.span);
+            enum_consts_[k] = EnumConst{t, value};
+            keys.push_back(k);
+        }
+    }
+    if (!fixed && !all_int) {
+        u = all_uint ? Prim::UInt : Prim::Long;
+        enums_[id - 1].underlying = u;
+        for (const auto& k : keys) enum_consts_[k].ty.prim = u;
+    }
+}
+
+const Sema::EnumConst* Sema::find_enum_const(const std::string& n) const {
+    auto get = [&](const std::string& k) -> const EnumConst* {
+        auto it = enum_consts_.find(k);
+        return it == enum_consts_.end() ? nullptr : &it->second;
+    };
+    if (const EnumConst* c = get(n)) return c;  // fully qualified
+    if (!enum_scope_.empty())
+        if (const EnumConst* c = get(enum_scope_ + "::" + n)) return c;
+    // members of the class (and its bases and enclosing classes); in a lambda those of the method's class
+    std::optional<ClassId> cls = cx_.cls;
+    if (cls && *cls < classes_.size() && classes_[*cls].is_closure) cls = classes_[*cls].lambda_scope;
+    for (auto o = cls; o; o = classes_[*o].outer) {
+        for (std::optional<ClassId> c = o; c; c = classes_[*c].base)
+            if (const EnumConst* e = get(classes_[*c].key + "::" + n)) return e;
+    }
+    return get(find_in_ns(n, [&](const std::string& q) { return enum_consts_.count(q) > 0; }));
+}
+
 std::string Sema::type_name(const Type& t) const {
     switch (t.kind) {
         case TypeKind::Void: return "void";
-        case TypeKind::Prim: return prim_name(t.prim);
+        case TypeKind::Prim: return t.enm ? enums_[t.enm - 1].name : prim_name(t.prim);
         case TypeKind::Class: return classes_[t.cls].name;
         case TypeKind::Ptr: return (t.konst ? "const " : "") + type_name(*t.inner) + "*";
         case TypeKind::Ref: return (t.konst ? "const " : "") + type_name(*t.inner) + (t.rvalue ? "&&" : "&");
@@ -416,6 +500,7 @@ void Sema::declare_item(const ast::Item& item) {
     }
     switch (item.kind) {
         case ast::IK::Class: declare_class(item.cls); return;
+        case ast::IK::Enum: declare_enum(*item.enm); return;
         case ast::IK::Function: declare_free(item.func); return;
         case ast::IK::OutOfLine: attach_out_of_line(item); return;
         case ast::IK::StaticFieldDef: {
@@ -436,6 +521,9 @@ void Sema::declare_item(const ast::Item& item) {
         case ast::IK::Globals:
             for (const auto& d : item.globals) {
                 Type ty = object_type(resolve_type(d.ty, d.span), d.span);
+                // `extern int x;`: only a declaration; the definition follows (names in function bodies
+                // are resolved after all declarations)
+                if (d.is_extern) continue;
                 if (ty.is_class()) {
                     // global object: constructed at the start of `main`, destroyed at its end
                     require_complete(ty, d.span);
@@ -452,6 +540,7 @@ void Sema::declare_item(const ast::Item& item) {
                 // as in C++, every object is constructed, even an unused one, but not those of the library
                 auto file = static_cast<size_t>(d.span.file);
                 globals_[d.name].used = !(file < library_files.size() && library_files[file]);
+                globals_[d.name].vol = d.ty.vol;
                 global_order_.push_back(d.name);
             }
             return;
@@ -467,15 +556,15 @@ FnId Sema::declare_free(const ast::FuncDecl& f) {
     // `static` (internal linkage) changes nothing in a program of one translation unit
     if (f.name.is_operator) {
         const std::string& op = f.name.name;
-        bool ok = op == "!"                               ? params.size() == 1
+        bool ok = (op == "!" || op == "~")                ? params.size() == 1
                   : (op == "-" || op == "+" || op == "*") ? (params.size() == 1 || params.size() == 2)
                   : (op == "=" || op == "[]")             ? false
                                                           : params.size() == 2;
         if (!ok) fail("`operator" + op + "` has the wrong number of parameters as a free function", f.span);
         bool has_class = std::ranges::any_of(params, [](const Param& p) {
-            return p.ty.unref().is_class() || p.ty.unref().is(TypeKind::Ostream);
+            return p.ty.unref().is_class() || p.ty.unref().is(TypeKind::Ostream) || p.ty.unref().is_enum();
         });
-        if (!has_class) fail("an overloaded operator needs a class parameter", f.span);
+        if (!has_class) fail("an overloaded operator needs a class or enum parameter", f.span);
     }
     if (name == "main") {
         Type argv = Type::ptr(Type::ptr(Type::of(Prim::Char), false), false);
@@ -564,7 +653,7 @@ void Sema::declare_class(const ast::ClassDecl& decl) {
         ~CtxGuard() { ref = std::move(saved); }
     } guard{cx_, std::move(cx_)};
     cx_ = Ctx{};
-    cx_.ns = classes_[id].ns;
+    enter_ns(classes_[id].ns, classes_[id].span);
     if (classes_[id].defined) fail("class `" + decl.name + "` is defined more than once", decl.span);
     if (decl.base) {
         if (decl.base->access != Access::Public) {
@@ -574,10 +663,18 @@ void Sema::declare_class(const ast::ClassDecl& decl) {
         if (bid == id || !classes_[bid].defined) {
             fail("base class `" + decl.base->name + "` is incomplete at this point", decl.base->span);
         }
+        if (classes_[bid].is_final) {
+            fail("`" + classes_[bid].name + "` is `final` and cannot be a base class", decl.base->span);
+        }
+        if (classes_[bid].is_union) fail("a union cannot be a base class", decl.base->span);
         classes_[id].base = bid;
     }
     classes_[id].span = decl.span;
-    // Nested classes first: fields and methods of the outer class may use them.
+    classes_[id].is_final = decl.is_final;
+    classes_[id].is_union = decl.is_union;
+    // Enums and nested classes first: fields and methods of the outer class may use them.
+    for (const auto& m : decl.members)
+        if (m.kind == ast::MK::Enum) declare_enum(*m.enm);
     for (const auto& m : decl.members)
         if (m.kind == ast::MK::Nested) register_nested(id, *m.nested, m.access);
     for (const auto& m : decl.members)
@@ -598,6 +695,7 @@ void Sema::declare_class(const ast::ClassDecl& decl) {
         }
         switch (m.kind) {
             case ast::MK::Nested: break;  // already declared above
+            case ast::MK::Enum: break;    // already declared above
             case ast::MK::Field:
                 declare_field(id, m.decl, m.is_static, m.access);
                 if (m.union_group) union_field(id, m.union_group, m.span);
@@ -702,9 +800,11 @@ void Sema::declare_field(ClassId id, const ast::VarDecl& v, bool is_static, Acce
     f.ty = ty;
     f.is_ref = is_ref;
     f.konst = v.konst;
+    f.is_mutable = v.is_mutable;
     f.access = access;
     f.init = init;
     f.span = v.span;
+    f.vol = v.ty.vol;
     c.fields.push_back(std::move(f));
 }
 
@@ -750,6 +850,7 @@ FnId Sema::declare_method(ClassId id, const ast::FuncDecl& f, Access access) {
     func.is_pure = f.is_pure;
     func.is_deleted = f.is_deleted;
     func.is_override = f.is_override;
+    func.is_final = f.is_final;
     func.access = access;
     if (f.body) func.body = Body{nullptr, f.body.get()};
     return add_func(std::move(func));
@@ -996,6 +1097,8 @@ void Sema::build_vtable(ClassId id) {
             if (!(vt[i].ret == f.ret)) {
                 fail("`" + f.name + "` overrides a virtual method with a different return type", f.span);
             }
+            if (vt[i].is_final) fail("`" + f.name + "` overrides a `final` method", f.span);
+            vt[i].is_final = f.is_final;
             vt[i].imp = f.is_pure ? std::nullopt : std::optional<FnId>(fid);
             Func& g = funcs_[fid];
             g.is_virtual = true;
@@ -1011,12 +1114,15 @@ void Sema::build_vtable(ClassId id) {
             s.is_const = f.is_const;
             s.ret = f.ret;
             s.introducer = id;
+            s.is_final = f.is_final;
             if (!f.is_pure) s.imp = fid;
             s.field = slot_field_name(vt, base);
             vt.push_back(std::move(s));
             funcs_[fid].slot = vt.size() - 1;
         } else if (f.is_override) {
             fail("`" + f.name + "` is marked `override` but does not override a virtual method", f.span);
+        } else if (f.is_final) {
+            fail("`" + f.name + "` is marked `final` but is not virtual", f.span);
         }
     }
     FnId dtor = *classes_[id].dtor;
@@ -1069,8 +1175,9 @@ void Sema::compute_traits(ClassId id) {
     bool trivial_default = implicit(c.default_ctor, Implicit::DefaultCtor) && !c.polymorphic && no_field_inits &&
                            all(&Class::trivial_default);
     bool trivial_assign = c.assign.has_value() && !c.polymorphic && all(&Class::trivial_assign);
-    bool aggregate = !c.has_user_ctor && !c.base && !c.polymorphic && all_public &&
-                     std::ranges::none_of(c.fields, [](const FieldInfo& f) { return f.union_group > 0; });
+    bool aggregate =
+        !c.has_user_ctor && !c.base && !c.polymorphic && all_public &&
+        (c.is_union || std::ranges::none_of(c.fields, [](const FieldInfo& f) { return f.union_group > 0; }));
     Class& m = classes_[id];
     m.trivial_dtor = trivial_dtor;
     m.trivial_copy = trivial_copy;
@@ -1108,6 +1215,7 @@ void Sema::attach_out_of_line(const ast::Item& item, bool replace) {
             if (!(g.ret == ret)) fail("return type of `" + cname + "::" + name + "` differs from the declaration", span);
             if ((g.body && !replace) || g.is_pure) fail("`" + cname + "::" + name + "` is already defined", span);
             copy_names(g.params, params);
+            g.def_span = span;
             if (f.body) g.body = Body{nullptr, f.body.get()};
             return;
         }
@@ -1123,6 +1231,7 @@ void Sema::attach_out_of_line(const ast::Item& item, bool replace) {
             if (g.body && !replace) fail("constructor is already defined", span);
             if (!item.ctor.body) fail("constructor without a body", span);
             copy_names(g.params, params);
+            g.def_span = span;
             g.body = Body{&item.ctor.inits, item.ctor.body.get()};
             return;
         }
@@ -1130,6 +1239,7 @@ void Sema::attach_out_of_line(const ast::Item& item, bool replace) {
             Func& g = funcs_[*classes_[id].dtor];
             if (g.implicit) fail("`~" + cname + "` is not declared in the class", span);
             if (g.body && !replace) fail("destructor is already defined", span);
+            g.def_span = span;
             if (item.dtor.body) g.body = Body{nullptr, item.dtor.body.get()};
             return;
         }
@@ -1142,6 +1252,7 @@ std::string Sema::type_code(const Type& t) const {
     switch (t.kind) {
         case TypeKind::Void: return "v";
         case TypeKind::Prim:
+            if (t.enm) return "e" + c_flat(enums_[t.enm - 1].name);
             switch (t.prim) {
                 case Prim::Bool: return "b";
                 case Prim::Char: return "c";
@@ -1269,9 +1380,10 @@ TProgram Sema::check_all() {
             for (const auto& name : global_order_) {
                 const GlobalVar g = globals_.at(name);
                 if (g.ty.is_class()) continue;  // objects: below, once they are used
-                cx_.ns = ns_of(name);
+                enter_ns(ns_of(name), g.span);
                 guarded([&] {
-                    prog.globals.push_back(TGlobal{g.c_name, g.ty, constant_init(g.ty, g.init, g.konst, g.span)});
+                    prog.globals.push_back(
+                        TGlobal{g.c_name, g.ty, constant_init(g.ty, g.init, g.konst, g.span), g.vol});
                 });
             }
         }
@@ -1292,12 +1404,12 @@ TProgram Sema::check_all() {
             g.prepared = true;
             progress = true;
             cx_ = Ctx{};
-            cx_.ns = ns_of(name);
+            enter_ns(ns_of(name), g.span);
             guarded([&] {
                 std::vector<TStmt> init, destroy;
                 global_object(name, init, destroy);
                 global_objects_.emplace_back(g.order, std::move(init), std::move(destroy));
-                prog.globals.push_back(TGlobal{g.c_name, g.ty, nullptr});
+                prog.globals.push_back(TGlobal{g.c_name, g.ty, nullptr, g.vol});
             });
         }
     }
@@ -1332,6 +1444,7 @@ TProgram Sema::check_all() {
     for (ClassId id = 0; id < classes_.size(); ++id) prog.classes.push_back(layout(id));
     prog.class_order = class_order_;
     prog.exceptions = exceptions_;
+    prog.dyncasts = dyncasts_;
     prog.exc_types = exc_types_;
     return prog;
 }
@@ -1411,7 +1524,7 @@ ClassLayout Sema::layout(ClassId id) const {
     l.base = c.base;
     l.owns_vptr = c.owns_vptr;
     for (const auto& f : c.fields) {
-        l.fields.emplace_back(f.c_name, f.ty);
+        l.fields.emplace_back(f.vol ? "volatile " + f.c_name : f.c_name, f.ty);
         l.union_groups.push_back(f.union_group);
     }
     if (c.polymorphic) {

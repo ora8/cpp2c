@@ -311,6 +311,79 @@ TExprP Sema::convert_to_class(const TExprP& e, ClassId cls, Span span) {
     return c;
 }
 
+Type Sema::sizeof_type(const ast::Expr& e) {
+    Type t = e.flag ? resolve_type(e.type(), e.span) : expr(*e.a)->ty;
+    t = t.unref();  // `sizeof(T&)` is `sizeof(T)`
+    if (t.is_void() || t.is(TypeKind::Func) || t.is(TypeKind::Ostream)) {
+        fail("`sizeof` cannot be applied to `" + type_name(t) + "`", e.span);
+    }
+    if (t.is_class()) require_complete(t, e.span);
+    if (t.is(TypeKind::Array) && t.len == 0) fail("`sizeof` of an array without a length", e.span);
+    return t;
+}
+
+/// `sizeof(T)` / `sizeof x`: computed by the C compiler (`sizeof` of the C type), which lays out
+/// the classes exactly as they are declared in C.
+TExprP Sema::expr_sizeof(const ast::Expr& e) {
+    Type t = sizeof_type(e);
+    auto r = mk(TKind::SizeOf, Type::of(Prim::ULong));
+    // `sizeof x` of a variable keeps the variable (it counts as used in C); otherwise only the type
+    if (!e.flag && e.a->kind == ast::EK::Name) {
+        TExprP v = expr(*e.a);
+        if (v->kind == TKind::Var && v->ty == t) {
+            r->a = v;
+            return r;
+        }
+    }
+    r->a = mk(TKind::Lit, t);  // only carries the type
+    return r;
+}
+
+std::pair<uint64_t, uint64_t> Sema::size_align(const Type& t) const {
+    switch (t.kind) {
+        case TypeKind::Prim: {
+            uint64_t n = static_cast<uint64_t>(prim_bits(t.prim) / 8);
+            return {n, n};
+        }
+        case TypeKind::Ptr:
+        case TypeKind::Ref:
+        case TypeKind::NullPtr:
+        case TypeKind::Ostream: return {8, 8};
+        case TypeKind::Array: {
+            auto [n, a] = size_align(t.elem());
+            return {n * t.len, a};
+        }
+        case TypeKind::Class: {
+            const Class& c = classes_[t.cls];
+            uint64_t off = 0, al = 1;
+            auto add = [&](uint64_t n, uint64_t a) {
+                off = (off + a - 1) / a * a + n;
+                al = std::max(al, a);
+            };
+            if (c.base) {
+                auto [n, a] = size_align(Type::class_(*c.base));
+                add(n, a);
+            }
+            if (c.owns_vptr) add(8, 8);
+            for (size_t i = 0; i < c.fields.size();) {
+                auto [n, a] = size_align(c.fields[i].ty);
+                int g = c.fields[i].union_group;
+                size_t j = i + 1;
+                for (; g && j < c.fields.size() && c.fields[j].union_group == g; ++j) {  // a union
+                    auto [n2, a2] = size_align(c.fields[j].ty);
+                    a = std::max(a, a2);
+                    n = std::max(n, n2);
+                }
+                add((n + a - 1) / a * a, a);
+                i = j;
+            }
+            if (off == 0) add(1, 1);  // `char _empty;`
+            return {(off + al - 1) / al * al, al};
+        }
+        default: return {1, 1};
+    }
+}
+
 TExprP Sema::expr_brace_list(const ast::Expr& e) {
     auto x = mk(TKind::BraceArgs, Type::void_());
     for (const auto& a : e.args) {
@@ -395,6 +468,13 @@ std::optional<int> Sema::rank(const TExprP& e, const Type& to) const {
             if (is_derived(et.cls, to.cls)) return 2;
             return template_converts(e, to.cls) ? std::optional<int>(3) : std::nullopt;
         case TypeKind::Prim:
+            if (et.is_enum() || to.is_enum()) {
+                if (et == to) return 0;
+                // nothing converts implicitly to an enum; a scoped enum converts to nothing
+                if (to.is_enum() || !et.is_arith() || is_scoped_enum(et)) return std::nullopt;
+                if (to.prim == promote(et.prim) && !to.is_prim(Prim::Bool)) return 1;  // integral promotion
+                return 2;
+            }
             if (et.is_arith()) {
                 if (et.prim == to.prim) return 0;
                 if (promotes_to(et.prim, to.prim)) return 1;
@@ -425,6 +505,8 @@ TExprP Sema::convert(const TExprP& e, const Type& to, Span span) {
     auto bad = [&]() -> TExprP {
         fail("`" + type_name(et) + "` cannot be converted to `" + type_name(to) + "`", span);
     };
+    // nothing converts implicitly to an enum; an `enum class` converts to nothing
+    if ((to.is_enum() || is_scoped_enum(et)) && to.kind == TypeKind::Prim) return bad();
     if (to.is_arith() && et.is_arith()) {
         // Floating → integer is implicit in C as well, but compilers warn about it
         // (clang: -Wliteral-conversion). An explicit cast has the same semantics.
@@ -902,6 +984,10 @@ VarInitP Sema::ctor_init(ClassId c, std::vector<TExprP> args, bool brace, Span s
 
 VarInitP Sema::aggregate_init(ClassId c, const std::vector<TExprP>& args, Span span) {
     std::vector<FieldInfo> fields = classes_[c].fields;
+    if (classes_[c].is_union) {  // initializes the first member
+        if (args.size() > 1) fail("a union is initialized by at most one value (its first member)", span);
+        if (fields.size() > 1) fields.resize(1);
+    }
     if (args.size() > fields.size()) fail("too many initializers for `" + classes_[c].name + "`", span);
     auto out = vi(VIK::Aggregate);
     for (size_t i = 0; i < fields.size(); ++i) {
@@ -1023,6 +1109,10 @@ TExprP Sema::expr_name(const ast::Expr& e) { return name_expr(e.s1, e.span); }
 TExprP Sema::expr_scoped(const ast::Expr& e) {
     Span span = e.span;
     ClassId cid = scoped_class(e);
+    for (std::optional<ClassId> c = cid; c;
+         c = classes_[*c].base)  // `Shape::Circle` (unscoped enum in a class)
+        if (auto it = enum_consts_.find(classes_[*c].key + "::" + e.s2); it != enum_consts_.end())
+            return mk_text(TKind::Lit, std::to_string(it->second.value), it->second.ty);
     ClassId owner;
     StaticInfo st;
     if (!find_static(cid, e.s2, owner, st)) fail("`" + e.s1 + "::" + e.s2 + "` is not a static field", span);
@@ -1044,7 +1134,8 @@ TExprP Sema::expr_construct(const ast::Expr& e) {
         c->init = ctor_init(ty.cls, exprs(e.args), e.flag, span);
         return c;
     }
-    if (!ty.is_arith()) fail("invalid type for a construction", span);
+    if (ty.is(TypeKind::Ptr) && e.args.empty()) return mk_text(TKind::Lit, "NULL", ty);  // `T()`: null
+    if (!ty.is_arith() && !ty.is_enum()) fail("invalid type for a construction", span);
     if (e.args.empty()) return mk_text(TKind::Lit, "0", ty);
     if (e.args.size() > 1) fail("too many arguments for a conversion", span);
     TExprP v = expr(*e.args[0]);
@@ -1144,6 +1235,40 @@ TExprP Sema::expr_cast(const ast::Expr& e) {
     Span span = e.span;
     Type ty = resolve_type(e.type(), span);
     TExprP v = expr(*e.a);
+    const char* names[] = {"cast", "static_cast", "const_cast", "reinterpret_cast", "dynamic_cast"};
+    const std::string what = names[e.ival < 5 ? e.ival : 0];
+    if (e.ival == 4) return dynamic_cast_expr(ty, v, span);
+    if (ty.is(TypeKind::Ref)) {
+        // `static_cast<D&>(b)`, `const_cast<T&>(x)`, `reinterpret_cast<T&>(x)`: through the address.
+        // `static_cast<T&&>(x)` is `std::move(x)`.
+        const Type& target = ty.elem();
+        if (ty.rvalue && v->ty == target) {
+            TExprP r = as_xvalue(v);
+            return r;
+        }
+        if (!v->lvalue) fail("`" + what + "` to a reference needs an object (an lvalue)", span);
+        bool ok = v->ty == target || e.ival == 2 || e.ival == 3 || e.ival == 0 ||
+                  (target.is_class() && v->ty.is_class() &&
+                   (is_derived(target.cls, v->ty.cls) || is_derived(v->ty.cls, target.cls)));
+        if (!ok)
+            fail("`" + what + "` from `" + type_name(v->ty) + "` to `" + type_name(ty) + "` is not allowed",
+                 span);
+        if (v->konst && !ty.konst && e.ival != 2 && e.ival != 0)
+            fail("`" + what + "` cannot remove `const` (use `const_cast`)", span);
+        TExprP addr = unary_node(TKind::AddrOf, "", v, Type::ptr(v->ty, v->konst));
+        auto c = mk(TKind::Cast, Type::ptr(target, ty.konst));
+        c->a = addr;
+        return deref(c, target, ty.konst);
+    }
+    if (e.ival == 2 && !ty.is(TypeKind::Ptr)) fail("`const_cast` needs a pointer or reference type", span);
+    if (e.ival == 2 && !(v->ty.is_pointer() || v->ty.is(TypeKind::Array))) {
+        fail("`const_cast` needs a pointer, not `" + type_name(v->ty) + "`", span);
+    }
+    if (e.ival == 3 && ty.is_arith() && !ty.is_integer()) {
+        fail("`reinterpret_cast` cannot convert to `" + type_name(ty) + "`", span);
+    }
+    if (e.ival == 1 && ty.is(TypeKind::Ptr) && v->ty.is_integer())
+        fail("`static_cast` cannot convert an integer to a pointer (use `reinterpret_cast`)", span);
     // `(bool)stream`: an explicit conversion may use an `explicit operator bool`
     if (ty == Type::of(Prim::Bool) && v->ty.unref().is_class()) return truth(v, span);
     const Type& vt = v->ty;
@@ -1153,6 +1278,61 @@ TExprP Sema::expr_cast(const ast::Expr& e) {
     if (!ok) fail("conversion from `" + type_name(vt) + "` to `" + type_name(ty) + "` is not supported", span);
     auto c = mk(TKind::Cast, ty);
     c->a = v;
+    return c;
+}
+
+/// `dynamic_cast<D*>(p)`: null unless `*p` is a `D` (checked against the vtables of `D` and the
+/// classes derived from it); `dynamic_cast<D&>(r)` throws `std::bad_cast` instead (through a
+/// helper template of <typeinfo>).
+TExprP Sema::dynamic_cast_expr(const Type& ty, const TExprP& v, Span span) {
+    if (ty.is(TypeKind::Ref)) {
+        const Type& target = ty.elem();
+        if (!target.is_class() || !v->ty.is_class() || ty.rvalue) {
+            fail("`dynamic_cast` needs a pointer or reference to a class", span);
+        }
+        if (v->konst && !ty.konst) fail("`dynamic_cast` cannot remove `const`", span);
+        if (target.cls == v->ty.cls || is_derived(v->ty.cls, target.cls)) {  // to a base: always succeeds
+            if (!v->lvalue) fail("`dynamic_cast` to a reference needs an object (an lvalue)", span);
+            TExprP addr = unary_node(TKind::AddrOf, "", v, Type::ptr(v->ty, v->konst));
+            auto c = mk(TKind::Cast, Type::ptr(target, ty.konst));
+            c->a = addr;
+            return deref(c, target, ty.konst);
+        }
+        std::string helper = ty.konst ? "__dynamic_cast_cref" : "__dynamic_cast_ref";
+        if (!fn_templates_.count(helper)) {
+            fail("`dynamic_cast` to a reference needs `#include <typeinfo>` (it throws `std::bad_cast`)",
+                 span);
+        }
+        auto arg = [](const Type& t) {
+            ast::TemplateArg a;
+            a.type = ast::AType::simple(ast::AType::Resolved);
+            a.type.resolved = make_ref_count_ptr<const Type>(t);
+            return a;
+        };
+        std::vector<TExprP> args{v};
+        auto cands = template_candidates(helper, true, {arg(target), arg(v->ty)}, args, span);
+        if (cands.empty()) fail("`dynamic_cast` from `" + type_name(v->ty) + "` is not possible", span);
+        return make_call(cands[0], nullptr, args, false, span);
+    }
+    if (!ty.is(TypeKind::Ptr) || !ty.elem().is_class()) {
+        fail("`dynamic_cast` needs a pointer or reference to a class", span);
+    }
+    if (!v->ty.is(TypeKind::Ptr) || !v->ty.elem().is_class()) {
+        fail("`dynamic_cast` needs a pointer to a class, not `" + type_name(v->ty) + "`", span);
+    }
+    if (v->ty.konst && !ty.konst) fail("`dynamic_cast` cannot remove `const`", span);
+    ClassId d = ty.elem().cls, b = v->ty.elem().cls;
+    if (d == b || is_derived(b, d)) return convert(v, ty, span);  // to a base: always succeeds
+    if (!classes_[b].polymorphic) {
+        fail("`dynamic_cast` needs a polymorphic class (one with a virtual method), `" + classes_[b].name +
+                 "` is not",
+             span);
+    }
+    dyncasts_.insert(d);
+    auto c = mk(TKind::Cast, ty);
+    c->a = v;
+    c->flag = true;
+    c->cls = d;
     return c;
 }
 
@@ -1278,6 +1458,8 @@ TExprP Sema::name_expr(const std::string& name, Span span) {
     }
     // a lambda that captured `this`: members of the enclosing class
     if (in_closure_with_this()) return in_enclosing_method([&] { return name_expr(name, span); });
+    if (const EnumConst* c = find_enum_const(name))
+        return mk_text(TKind::Lit, std::to_string(c->value), c->ty);
     const std::string q = find_ns(name);
     auto g = globals_.find(q);
     if (g != globals_.end()) {
@@ -1332,7 +1514,7 @@ TExprP Sema::field_access(const TExprP& obj, const std::string& name, Span span)
 /// just because the object is).
 TExprP Sema::field_node(const TExprP& obj, const FieldInfo& f, const std::string& path,
                         bool obj_const) const {
-    auto x = mk_lv(TKind::Field, f.ty, (obj_const && !f.is_ref) || f.konst);
+    auto x = mk_lv(TKind::Field, f.ty, (obj_const && !f.is_ref && !f.is_mutable) || f.konst);
     x->a = obj;
     x->s = path;
     if (!f.is_ref) return x;
@@ -1562,6 +1744,15 @@ TExprP Sema::binary(BinOp op, const ast::Expr& l, const ast::Expr& r, Span span)
             return print;
         }
         TExprP rv = expr(r);
+        if (rv->ty.is_enum()) {  // a user's `operator<<`, or (unscoped) the value as an integer
+            if (auto f = find_operator("<<", lv, &rv, span)) return operator_call(*f, lv, &rv, span);
+            if (is_scoped_enum(rv->ty))
+                fail("`" + type_name(rv->ty) + "` (an `enum class`) cannot be printed without a conversion",
+                     span);
+            auto c = mk(TKind::Cast, Type::of(promote(rv->ty.prim)));
+            c->a = rv;
+            rv = c;
+        }
         const char* conv = nullptr;
         const Type& t = rv->ty;
         if (t.is_arith()) conv = printf_conv(t.prim);
@@ -1578,6 +1769,26 @@ TExprP Sema::binary(BinOp op, const ast::Expr& l, const ast::Expr& r, Span span)
     TExprP rv = expr(r);
     if (op == BinOp::And || op == BinOp::Or) rv = truth(rv, r.span);
     if (lv->ty.is_class() || rv->ty.is_class()) return overloaded(ast::binop_symbol(op), lv, &rv, span);
+    if (lv->ty.is_enum() || rv->ty.is_enum()) {
+        std::string sym = ast::binop_symbol(op);
+        if (op != BinOp::And && op != BinOp::Or)
+            if (auto f = find_operator(sym, lv, &rv, span)) return operator_call(*f, lv, &rv, span);
+        bool scoped = is_scoped_enum(lv->ty) || is_scoped_enum(rv->ty);
+        if (scoped && !(ast::is_comparison(op) && lv->ty == rv->ty) && op != BinOp::And && op != BinOp::Or) {
+            fail("operator `" + sym + "` is not applicable to `" + type_name(lv->ty) + "` and `" +
+                     type_name(rv->ty) + "` (an `enum class` has only comparisons)",
+                 span);
+        }
+        // the built-in operators work on the underlying values
+        auto plain = [](const TExprP& v) {
+            if (!v->ty.is_enum()) return v;
+            TExprP x = mk(v->kind, v->ty);
+            *x = *v;
+            x->ty = v->ty.underlying();
+            return x;
+        };
+        return builtin_binary(op, plain(lv), plain(rv), span);
+    }
     return builtin_binary(op, lv, rv, span);
 }
 

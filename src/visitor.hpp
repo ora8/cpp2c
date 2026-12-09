@@ -85,6 +85,7 @@ public:
             case EK::Lambda: return self.expr_lambda(e, args...);
             case EK::Throw: return self.expr_throw(e, args...);
             case EK::BraceList: return self.expr_brace_list(e, args...);
+            case EK::Sizeof: return self.expr_sizeof(e, args...);
         }
         detail::bad_kind();
     }
@@ -117,6 +118,7 @@ public:
     R expr_lambda(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
     R expr_throw(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
     R expr_brace_list(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
+    R expr_sizeof(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
 };
 
 /// Visitor over statements (`SK`). Handlers: `stmt_<kind>(const Stmt&, Args...)`.
@@ -138,6 +140,10 @@ public:
             case SK::Return: return self.stmt_return(s, args...);
             case SK::Empty: return self.stmt_empty(s, args...);
             case SK::Try: return self.stmt_try(s, args...);
+            case SK::Switch: return self.stmt_switch(s, args...);
+            case SK::Case: return self.stmt_case(s, args...);
+            case SK::Goto: return self.stmt_goto(s, args...);
+            case SK::Label: return self.stmt_label(s, args...);
         }
         detail::bad_kind();
     }
@@ -155,6 +161,10 @@ public:
     R stmt_return(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
     R stmt_empty(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
     R stmt_try(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
+    R stmt_switch(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
+    R stmt_case(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
+    R stmt_goto(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
+    R stmt_label(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
 };
 
 }  // namespace ast
@@ -190,6 +200,7 @@ public:
             case TKind::InitList: return self.texpr_init_list(e, args...);
             case TKind::BraceArgs: return self.texpr_brace_args(e, args...);
             case TKind::Destroy: return self.texpr_destroy(e, args...);
+            case TKind::SizeOf: return self.texpr_size_of(e, args...);
         }
         detail::bad_kind();
     }
@@ -218,6 +229,7 @@ public:
     R texpr_init_list(this auto& self, const TExprP& e, Args... a) { return self.texpr_default(e, a...); }
     R texpr_brace_args(this auto& self, const TExprP& e, Args... a) { return self.texpr_default(e, a...); }
     R texpr_destroy(this auto& self, const TExprP& e, Args... a) { return self.texpr_default(e, a...); }
+    R texpr_size_of(this auto& self, const TExprP& e, Args... a) { return self.texpr_default(e, a...); }
 };
 
 /// Visitor over TIR statements (`TSK`). Handlers: `tstmt_<kind>(const TStmt&, Args...)`.
@@ -242,6 +254,10 @@ public:
             case TSK::ReturnClass: return self.tstmt_return_class(s, args...);
             case TSK::Throw: return self.tstmt_throw(s, args...);
             case TSK::Try: return self.tstmt_try(s, args...);
+            case TSK::Switch: return self.tstmt_switch(s, args...);
+            case TSK::Case: return self.tstmt_case(s, args...);
+            case TSK::Goto: return self.tstmt_goto(s, args...);
+            case TSK::Label: return self.tstmt_label(s, args...);
         }
         detail::bad_kind();
     }
@@ -262,6 +278,10 @@ public:
     R tstmt_return_class(this auto& self, const TStmt& s, Args... a) { return self.tstmt_default(s, a...); }
     R tstmt_throw(this auto& self, const TStmt& s, Args... a) { return self.tstmt_default(s, a...); }
     R tstmt_try(this auto& self, const TStmt& s, Args... a) { return self.tstmt_default(s, a...); }
+    R tstmt_switch(this auto& self, const TStmt& s, Args... a) { return self.tstmt_default(s, a...); }
+    R tstmt_case(this auto& self, const TStmt& s, Args... a) { return self.tstmt_default(s, a...); }
+    R tstmt_goto(this auto& self, const TStmt& s, Args... a) { return self.tstmt_default(s, a...); }
+    R tstmt_label(this auto& self, const TStmt& s, Args... a) { return self.tstmt_default(s, a...); }
 };
 
 /// Visitor over object initializations (`VIK`). Handlers: `var_init_<kind>(const VarInit&, Args...)`.

@@ -103,7 +103,64 @@ std::vector<TStmt> Sema::loop_body(const ast::Stmt& s) {
 void Sema::stmt(const ast::Stmt& s, std::vector<TStmt>& out) { visit_stmt(s, out); }
 
 void Sema::stmt_decl(const ast::Stmt& s, std::vector<TStmt>& out) {
-    for (const auto& d : s.decls) var_decl(d, out);
+    for (const auto& d : s.decls) {
+        var_decl(d, out);
+        if (!cx_.switches.empty() && cx_.scopes.size() == cx_.switches.back().depth && !d.is_static &&
+            d.init.kind != ast::Init::None)
+            cx_.switches.back().crossed = d.name;
+    }
+}
+
+void Sema::stmt_switch(const ast::Stmt& s, std::vector<TStmt>& out) {
+    TExprP v = expr(*s.e);
+    if (!v->ty.is_integer())
+        fail("`switch` needs an integer value, not `" + type_name(v->ty) + "`", s.e->span);
+    TStmt t = stmt_of(TSK::Switch);
+    t.e = v;
+    cx_.switches.push_back(Ctx::Switch{{}, false, cx_.scopes.size() + 1, ""});
+    struct Pop {
+        Ctx& c;
+        ~Pop() { c.switches.pop_back(); }
+    } pop{cx_};
+    ++cx_.loops;  // for `break` (codegen sends `continue` to the enclosing loop)
+    struct Dec {
+        int& n;
+        ~Dec() { --n; }
+    } dec{cx_.loops};
+    t.body = sub(*s.s1);
+    out.push_back(std::move(t));
+}
+
+void Sema::stmt_case(const ast::Stmt& s, std::vector<TStmt>& out) {
+    if (cx_.switches.empty())
+        fail(s.flag ? "`default` outside of a `switch`" : "`case` outside of a `switch`", s.span);
+    auto& sw = cx_.switches.back();
+    if (!sw.crossed.empty() && cx_.scopes.size() == sw.depth)
+        fail("jump to a `case` label crosses the initialization of `" + sw.crossed + "`", s.span);
+    TStmt t = stmt_of(TSK::Case);
+    if (s.flag) {
+        if (sw.has_default) fail("more than one `default` in a `switch`", s.span);
+        sw.has_default = true;
+    } else {
+        int64_t v = const_value(*s.e);
+        if (!sw.values.insert(v).second) fail("duplicate `case` value " + std::to_string(v), s.span);
+        t.name = std::to_string(v) + (v > 2147483647LL || v < -2147483647LL ? "LL" : "");
+    }
+    out.push_back(std::move(t));
+}
+
+void Sema::stmt_goto(const ast::Stmt& s, std::vector<TStmt>& out) {
+    cx_.gotos.emplace_back(s.label, s.span);
+    TStmt t = stmt_of(TSK::Goto);
+    t.name = "L_" + s.label;
+    out.push_back(std::move(t));
+}
+
+void Sema::stmt_label(const ast::Stmt& s, std::vector<TStmt>& out) {
+    if (!cx_.labels.insert(s.label).second) fail("label `" + s.label + "` is defined more than once", s.span);
+    TStmt t = stmt_of(TSK::Label);
+    t.name = "L_" + s.label;
+    out.push_back(std::move(t));
 }
 
 void Sema::stmt_expr(const ast::Stmt& s, std::vector<TStmt>& out) {
@@ -244,6 +301,15 @@ void Sema::stmt_try(const ast::Stmt& s, std::vector<TStmt>& out) {
 }
 
 void Sema::stmt_if(const ast::Stmt& s, std::vector<TStmt>& out) {
+    if (s.flag) {  // `if constexpr`: the discarded branch is not checked (it may be invalid for this
+                   // instance)
+        const ast::Stmt* taken = const_value(*s.e) ? s.s1.get() : s.s2.get();
+        if (!taken) return;
+        TStmt b = stmt_of(TSK::Block);
+        b.body = sub(*taken);
+        out.push_back(std::move(b));
+        return;
+    }
     TStmt t = stmt_of(TSK::If);
     t.e = cond(*s.e);
     t.body = sub(*s.s1);
@@ -544,10 +610,10 @@ void Sema::static_local(const ast::VarDecl& d, std::vector<TStmt>& out) {
     var->s = c;
     bool literal = init->kind == VIK::None || (init->kind == VIK::Expr && init->e->kind == TKind::Lit);
     if (!ty.is_class() && literal) {
-        static_globals_.push_back(TGlobal{c, ty, init->kind == VIK::None ? nullptr : init->e});
+        static_globals_.push_back(TGlobal{c, ty, init->kind == VIK::None ? nullptr : init->e, d.ty.vol});
         return;
     }
-    static_globals_.push_back(TGlobal{c, ty, nullptr});
+    static_globals_.push_back(TGlobal{c, ty, nullptr, d.ty.vol});
     static_globals_.push_back(TGlobal{c + "_done", Type::of(Prim::Bool), nullptr});
     TStmt first = stmt_of(TSK::If);
     first.e = mk_text(TKind::Lit, "!" + c + "_done", Type::of(Prim::Bool));
@@ -572,13 +638,17 @@ void Sema::var_decl(const ast::VarDecl& d, std::vector<TStmt>& out) {
         }
         fail(std::string(what) + " needs exactly one initializer", span);
     };
-    if (d.ty.kind == ast::AType::Auto) {
+    bool auto_ptr = d.ty.kind == ast::AType::Ptr && d.ty.inner && d.ty.inner->kind == ast::AType::Auto;
+    if (d.ty.kind == ast::AType::Auto || auto_ptr) {  // `auto x = v;`, `auto* p = v;`
         TExprP v = expr(single("`auto`"));
         Type ty = v->ty;
         if (ty.is_void() || ty.is(TypeKind::NullPtr) || ty.is(TypeKind::Ostream)) {
             fail("type cannot be deduced here", span);
         }
         if (ty.is(TypeKind::Array)) ty = Type::ptr(ty.elem(), v->konst);
+        if (auto_ptr && !ty.is(TypeKind::Ptr))
+            fail("`auto*` needs a pointer, not `" + type_name(ty) + "`", span);
+        if (auto_ptr && d.ty.konst) ty = Type::ptr(ty.elem(), true);  // `const auto* p`
         if (ty.is_class()) require_concrete(ty.cls, span);
         VarInitP init = ty.is_class() ? copy_or_move(v, ty.cls, span) : vi_expr(v);
         auto destroy = destroy_of(ty);
@@ -621,7 +691,11 @@ void Sema::var_decl(const ast::VarDecl& d, std::vector<TStmt>& out) {
     VarInitP init = init_for(ty, d.init, span);
     auto destroy = destroy_of(ty);
     if (!ty.is_class()) name = declare_local(d.name, ty, d.konst, LocalMode::Direct, span);
+    bool constant = d.konst && ty.is_integer() && d.init.kind != ast::Init::None;
+    if (constant) cx_.scopes.back()[d.name].const_init = &d.init;
     out.push_back(decl_stmt(name, ty, init, destroy));
+    out.back().vol = d.ty.vol;
+    out.back().maybe_unused = constant;
 }
 
 /// `T& r = x;` becomes `T* r = &x;` – for `const T&` to a temporary
@@ -692,7 +766,7 @@ TFunction Sema::check_function(FnId fid) {
     cx_.this_const = f.is_const;
     cx_.ret = f.ret;
     cx_.fn_name = f.name;
-    cx_.ns = f.cls ? classes_[*f.cls].ns : f.ns;
+    enter_ns(f.cls ? classes_[*f.cls].ns : f.ns, f.def_span.value_or(f.span));
     TFunction tf;
     tf.c_name = f.c_name;
     if (has_this) {
@@ -766,6 +840,8 @@ TFunction Sema::check_function(FnId fid) {
     } else {
         tf.body = block(b.block->stmts);
     }
+    for (const auto& [l, sp] : cx_.gotos)
+        if (!cx_.labels.count(l)) fail("label `" + l + "` is not defined", sp);
     if (f.auto_ret) {
         // the return type is now fixed (without `return`: void)
         Type ret = cx_.ret;

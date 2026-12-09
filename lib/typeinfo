@@ -1,0 +1,25 @@
+// <typeinfo> of cpp2c: `std::bad_cast`, thrown by `dynamic_cast` to a reference that fails,
+// written in the C++ subset that cpp2c itself translates. `typeid` is not supported.
+#pragma once
+
+#include <exception>
+
+class bad_cast : public exception {
+public:
+    const char* what() const override { return "std::bad_cast"; }
+};
+
+// `dynamic_cast<D&>(b)` and `dynamic_cast<const D&>(b)` are translated into calls of these.
+template <class D, class B>
+D& __dynamic_cast_ref(B& b) {
+    D* p = dynamic_cast<D*>(&b);
+    if (!p) throw bad_cast();
+    return *p;
+}
+
+template <class D, class B>
+const D& __dynamic_cast_cref(const B& b) {
+    const D* p = dynamic_cast<const D*>(&b);
+    if (!p) throw bad_cast();
+    return *p;
+}

@@ -98,13 +98,37 @@ TEST(type_errors) {
 }
 
 TEST(unsupported) {
-    expect("enum Color { Red }; int main() {}", "`enum` is not supported by this C++ subset");
-    expect("int main() { switch (1) {} }", "`switch`");
+    expect("int main() { requires x; }", "`requires` is not supported by this C++ subset");
+    expect("int main() { decltype(1) x = 1; }", "`decltype`");
     expect("template<> struct Z {}; int main() {}", "explicit specializations");
     expect("struct A { template <class T> class B {}; }; int main() {}", "member class templates");
     expect("#pragma once\n#line 3\n#foo\nint main() {}", "unknown preprocessor directive `#foo`");
     expect("int main() { std::string s; }", "std::string");
     expect("class A {}; class B : private A {}; int main() {}", "public");
+}
+
+TEST(enums) {
+    expect("enum C { A }; int main() { C c = 1; }", "`int` cannot be converted to `C`");
+    expect("enum class D { U }; int main() { int i = D::U; }", "`D` cannot be converted to `int`");
+    expect("enum class D { U }; int main() { auto x = D::U + 1; }", "an `enum class` has only comparisons");
+    expect("#include <iostream>\nenum class D { U }; int main() { std::cout << D::U; }", "cannot be printed");
+    expect("enum class D : char { U = 300 }; int main() {}", "does not fit into `char`");
+    expect("enum A { X }; enum B { X }; int main() {}", "`X` is declared more than once");
+    expect("int main() { enum E { Q }; }", "enums must be declared outside of functions");
+    expect("enum class D; int main() {}", "forward declarations of enums");
+    expect("enum class D : double { U }; int main() {}", "must be an integer type");
+}
+
+TEST(switch_and_goto) {
+    expect("int main() { int x = 1; switch (x) { case 1: int y = 2; break; case 2: break; } }",
+           "jump to a `case` label crosses the initialization of `y`");
+    expect("int main() { switch (1) { case 1: case 1: break; } }", "duplicate `case` value 1");
+    expect("int main() { switch (1) { default: default: break; } }", "more than one `default`");
+    expect("int main() { case 3: ; }", "`case` outside of a `switch`");
+    expect("int main() { double d = 1; switch (d) { default: break; } }", "`switch` needs an integer value");
+    expect("int main() { int n = 2; switch (1) { case n: break; } }", "constant integer expression");
+    expect("int main() { goto nowhere; }", "label `nowhere` is not defined");
+    expect("int main() { a: ; a: ; }", "label `a` is defined more than once");
 }
 
 TEST(templates) {
@@ -220,7 +244,7 @@ TEST(unions_reference_fields_and_call_operator) {
            "members of a union must be numbers, pointers, arrays of them or objects");
     expect("struct A { union { int i = 1; double d; }; }; int main() {}",
            "cannot have a default initializer");
-    expect("union U { int i; }; int main() {}", "`union` is not supported");
+    expect("union U { int i; }; struct D : U {}; int main() {}", "a union cannot be a base class");
     expect("struct A { A() : i(1), d(2) {} union { int i; double d; }; }; int main() {}",
            "only one member of a union can be initialized");
     expect("struct A { int& r; }; int main() { A a; }",
@@ -293,7 +317,7 @@ TEST(multiple_errors_syntax) {
     // error at end of file: only one message
     CHECK_EQ(all_errors("int main() { return 0;").size(), 1u);
     // unsupported keywords: all at once
-    CHECK_EQ(all_errors("int main() { switch (1) {} goto x; }").size(), 2u);
+    CHECK_EQ(all_errors("int main() { requires; decltype(1) x; }").size(), 2u);
 }
 
 TEST(multiple_errors_preprocessor) {

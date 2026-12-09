@@ -23,13 +23,14 @@ namespace fs = std::filesystem;
 
 namespace {
 
-const char* const USAGE = R"(Usage: cpp2c <file.cpp> [options]
+const char* const USAGE = R"(Usage: cpp2c <file.cpp>... [options]
 
-Translates a subset of C++ to C.
+Translates a subset of C++ to C. Several source files are translated together
+into one C file (each one is preprocessed on its own).
 
 Options:
   -o <file>      write the C output to <file> (`-` = standard output).
-                 Default: <file>.c next to the source file
+                 Default: <file>.c next to the (first) source file
   -r, --run      compile the result with the C compiler and run it right away
       --cc <cc>  C compiler to use (default: $CC or `cc`)
   -I <dir>       search path for `#include` (may be repeated, also `-Idir`)
@@ -39,7 +40,7 @@ Options:
 )";
 
 struct Options {
-    fs::path input;
+    std::vector<fs::path> inputs;
     std::optional<std::string> output;
     bool run = false;
     bool preprocess_only = false;
@@ -54,7 +55,6 @@ struct Options {
 std::expected<Options, std::string> parse_args(int argc, char** argv) {
     Options opts;
     if (const char* cc = std::getenv("CC")) opts.cc = cc;
-    bool have_input = false;
     for (int i = 1; i < argc; ++i) {
         std::string_view a = argv[i];
         if (a == "-h" || a == "--help") {
@@ -81,14 +81,11 @@ std::expected<Options, std::string> parse_args(int argc, char** argv) {
                 opts.defines.emplace_back(d.substr(0, eq), d.substr(eq + 1));
         } else if (a.starts_with('-')) {
             return std::unexpected(std::format("unknown or incomplete option `{}`", a));
-        } else if (have_input) {
-            return std::unexpected("only one source file can be given");
         } else {
-            opts.input = a;
-            have_input = true;
+            opts.inputs.emplace_back(a);
         }
     }
-    if (!have_input) return std::unexpected("no source file given");
+    if (opts.inputs.empty()) return std::unexpected("no source file given");
     return opts;
 }
 
@@ -132,26 +129,46 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    std::ifstream in(opts.input, std::ios::binary);
-    if (!in) {
-        std::println(stderr, "error: `{}` cannot be read", opts.input.string());
-        return 1;
+    std::vector<cpp2c::SourceFile> srcs;
+    for (const auto& input : opts.inputs) {
+        std::ifstream in(input, std::ios::binary);
+        if (!in) {
+            std::println(stderr, "error: `{}` cannot be read", input.string());
+            return 1;
+        }
+        std::stringstream buf;
+        buf << in.rdbuf();
+        srcs.push_back({input.string(), buf.str()});
     }
-    std::stringstream buf;
-    buf << in.rdbuf();
-    const std::string src = buf.str();
+    // errors in the first file are shown with its text; those of the others carry their own
+    const std::string& src = srcs[0].text;
 
     cpp2c::CompileOptions copts;
-    copts.file_name = opts.input.string();
+    copts.file_name = srcs[0].name;
     copts.include_dirs = opts.include_dirs;
     copts.defines = opts.defines;
     std::vector<std::string> warnings;
     copts.warnings = &warnings;
     std::string c_code;
     try {
-        c_code = opts.preprocess_only ? cpp2c::preprocess_only(src, copts) : cpp2c::compile(src, copts);
+        if (!opts.preprocess_only) {
+            c_code = cpp2c::compile(srcs, copts);
+        } else {
+            std::vector<std::string> all;
+            for (const auto& f : srcs) {
+                copts.file_name = f.name;
+                try {
+                    c_code += cpp2c::preprocess_only(f.text, copts);
+                } catch (const cpp2c::CompileError& e) {  // each file has its own file ids
+                    std::print(stderr, "{}", e.render(f.text, f.name));
+                    return 1;
+                }
+                all.insert(all.end(), warnings.begin(), warnings.end());
+            }
+            warnings = std::move(all);
+        }
     } catch (const cpp2c::CompileError& e) {
-        std::print(stderr, "{}", e.render(src, opts.input.string()));
+        std::print(stderr, "{}", e.render(src, srcs[0].name));
         return 1;
     }
     for (const auto& w : warnings) std::println(stderr, "{}", w);
@@ -168,7 +185,7 @@ int main(int argc, char** argv) {
         if (!write_file(*opts.output, c_code)) return 1;
         written = fs::path(*opts.output);
     } else if (!opts.run) {
-        fs::path out = opts.input;
+        fs::path out = opts.inputs[0];
         out.replace_extension(".c");
         if (!write_file(out, c_code)) return 1;
         written = out;

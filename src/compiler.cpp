@@ -1,5 +1,9 @@
 #include "compiler.hpp"
 
+#include <algorithm>
+#include <set>
+#include <tuple>
+
 #include "codegen.hpp"
 #include "parser.hpp"
 #include "preprocessor.hpp"
@@ -38,19 +42,59 @@ auto with_origin(const SourceManager& sm, F f) {
 }  // namespace
 
 std::string compile(const std::string& src, const CompileOptions& opts) {
+    return compile(std::vector<SourceFile>{{opts.file_name, src}}, opts);
+}
+
+std::string compile(const std::vector<SourceFile>& srcs, const CompileOptions& opts) {
     SourceManager sm;
     return with_origin(sm, [&] {
-        PreprocessResult pp = preprocess(src, pp_options(opts), sm);
-        if (opts.warnings) *opts.warnings = pp.warnings;
+        std::vector<Token> tokens;
+        Token eof;
+        std::vector<int> mains;                            // file id of each source file
+        std::set<std::tuple<std::string, int, int>> seen;  // header tokens of earlier files
+        if (opts.warnings) opts.warnings->clear();
+        for (size_t k = 0; k < srcs.size(); ++k) {
+            PreprocessOptions po = pp_options(opts);
+            po.file_name = srcs[k].name;
+            int main_id = static_cast<int>(sm.size());
+            mains.push_back(main_id);
+            PreprocessResult pp = preprocess(srcs[k].text, po, sm);
+            if (opts.warnings)
+                opts.warnings->insert(opts.warnings->end(), pp.warnings.begin(), pp.warnings.end());
+            // A header included by several files is translated once: its tokens
+            // are already there (at the same place of the same file).
+            std::set<std::tuple<std::string, int, int>> here;
+            for (Token& t : pp.tokens) {
+                if (t.kind == TokKind::Eof) {
+                    eof = std::move(t);
+                    break;
+                }
+                if (t.span.file != main_id) {
+                    std::tuple<std::string, int, int> key{sm.path(t.span.file), t.span.line, t.span.col};
+                    if (seen.count(key)) continue;
+                    here.insert(std::move(key));
+                }
+                tokens.push_back(std::move(t));
+            }
+            seen.merge(here);
+        }
+        tokens.push_back(std::move(eof));  // that of the last file
         // The syntax tree is a temporary: it is freed after analyze, even
         // before generate (the TIR does not refer to it). This lowers memory use.
         std::vector<bool> library(sm.size());
+        std::vector<int> file_tu;  // several files: file id → number of the source file (1, 2, ...)
+        if (srcs.size() > 1) {
+            file_tu.assign(sm.size(), 0);
+            for (size_t k = 0; k < mains.size(); ++k)
+                file_tu[static_cast<size_t>(mains[k])] = static_cast<int>(k) + 1;
+        }
         // the standard headers of lib/ (`<string>`); the program itself may also be `<input>`
         for (size_t f = 0; f < sm.size(); ++f) {
             const std::string& path = sm.path(static_cast<int>(f));
-            library[f] = path.starts_with("<") && path != opts.file_name;
+            library[f] =
+                path.starts_with("<") && std::ranges::find(mains, static_cast<int>(f)) == mains.end();
         }
-        TProgram tir = analyze(parse(std::move(pp.tokens)), std::move(library));
+        TProgram tir = analyze(parse(std::move(tokens), std::move(file_tu)), std::move(library));
         return generate(tir);
     });
 }

@@ -8,8 +8,9 @@ TypeP Type::node(Type inner) {
     // Share only leaves: types with their own `inner` (pointer to pointer …) are rare.
     if (inner.inner || inner.konst || inner.len != 0) return make_ref_count_ptr<const Type>(std::move(inner));
     // key from kind, base type and class; a ClassId fits into the upper bits.
+    // (an enumeration's id takes the place of the class: both are 0 otherwise)
     uint64_t key = static_cast<uint64_t>(inner.kind) | (static_cast<uint64_t>(inner.prim) << 8) |
-                   (static_cast<uint64_t>(inner.cls) << 16);
+                   (static_cast<uint64_t>(inner.cls + inner.enm) << 16);
     if (inner.cls >= (uint64_t(1) << 48)) return make_ref_count_ptr<const Type>(std::move(inner));
     thread_local std::unordered_map<uint64_t, TypeP> leaves;
     TypeP& p = leaves[key];
@@ -117,7 +118,7 @@ bool promotes_to(Prim from, Prim to) {
 bool Type::operator==(const Type& o) const {
     if (kind != o.kind) return false;
     switch (kind) {
-        case TypeKind::Prim: return prim == o.prim;
+        case TypeKind::Prim: return prim == o.prim && enm == o.enm;
         case TypeKind::Class: return cls == o.cls;
         case TypeKind::Ptr: return konst == o.konst && *inner == *o.inner;
         case TypeKind::Ref: return konst == o.konst && rvalue == o.rvalue && *inner == *o.inner;

@@ -11,6 +11,7 @@
 
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -55,7 +56,7 @@ enum class TKind {
     Logical,      // a && b (flag) or a || b
     Assign,       // a s= b (s empty for `=`)
     Cond,         // a ? b : c
-    Cast,         // (ty) a
+    Cast,         // (ty) a; flag: `dynamic_cast` to `cls *` (null if the object is no `cls`)
     Call,         // s(this = a, args); flag = class return via `_ret`
     VCall,        // virtual: object pointer a, slot s, cls = static class, cls2 = this class
     Construct,    // temporary object of class cls, init
@@ -67,6 +68,7 @@ enum class TKind {
     InitList,     // std::initializer_list (class cls) over a hidden array of args (element type args[i].ty)
     Destroy,      // explicit destructor call `a.~T()` (class cls)
     BraceArgs,    // `{args}` as an argument: only during overload resolution, replaced by convert_arg
+    SizeOf,       // sizeof the type of `a` (`a` itself is not evaluated)
 };
 
 enum class PrintK { Fmt, Str, Endl };
@@ -136,6 +138,10 @@ enum class TSK {
     Throw,        // e = pointer to the new exception object of type ty (missing: rethrow),
                   // name = its type descriptor, step = `what()` (or missing)
     Try,          // body, catches
+    Switch,       // switch (e) { body }
+    Case,         // label: `case name:` (the value as C text), `default:` if name is empty
+    Goto,         // goto name
+    Label,        // name:
 };
 
 struct TCatch;
@@ -151,6 +157,8 @@ struct TStmt {
     std::vector<TStmt> body, els, init_stmts;
     std::vector<TCatch> catches;  // Try
     bool has_else = false;
+    bool vol = false;           // Decl: `volatile` variable
+    bool maybe_unused = false;  // Decl: a constant that may only be used in constant expressions
 };
 
 /// A handler of a `try`: `type` is the descriptor of the caught type (empty: `catch (...)`);
@@ -192,6 +200,7 @@ struct TGlobal {
     std::string c_name;
     Type ty;
     TExprP init;  // may be missing
+    bool vol = false;  // `volatile`
 };
 
 struct TFunction {
@@ -215,6 +224,7 @@ struct TProgram {
     bool statics = false;            // static local objects: destroyed at the end of `main`
     bool exceptions = false;         // `throw` or `try` is used: the run time of exceptions is needed
     std::vector<ExcType> exc_types;  // bases before derived classes
+    std::set<ClassId> dyncasts;      // targets of `dynamic_cast`: a check function `cpp_dyncast_K` each
 };
 
 // ----- Building blocks --------------------------------------------------------

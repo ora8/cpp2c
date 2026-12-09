@@ -40,6 +40,7 @@ struct AType {
         Resolved,    // type substituted during instantiation (resolved)
         Nested,      // nested class of a class template: `inner::name`, e.g. `List<T>::Node`
         Func,        // function type `R(Args...)` as a template argument (inner = R, targs = parameters)
+        Enum,        // enumeration (name, qualified)
     };
     std::string name;                     // Class, TParam, TemplateId
     std::string len_param;                // array whose length is a template parameter `T a[N]`
@@ -52,6 +53,7 @@ struct AType {
     Prim prim = Prim::Int;                // PrimT
     bool konst = false;                   // Ptr/Ref: target is `const`
     bool rvalue = false;                  // Ref: `T&&`
+    bool vol = false;  // the object of this type is `volatile` (pointee volatility is ignored)
 
     // Definitions further below – `TemplateArg` must be complete for them.
     AType();
@@ -137,7 +139,8 @@ enum class EK : uint8_t {
     Binary,      // a bop b
     Assign,      // a = b or a bop= b (has_bop)
     Cond,        // a ? b : c
-    Cast,        // (type) a
+    Cast,        // (type) a; ival: 0 = C-style or functional, 1 = static_cast, 2 = const_cast,
+                 // 3 = reinterpret_cast, 4 = dynamic_cast
     New,         // new type, flag = with arguments (args)
     Delete,      // delete a
     PackExpand,  // pattern `a...` in a list (arguments, initializers)
@@ -148,6 +151,7 @@ enum class EK : uint8_t {
     Lambda,      // [captures](params) -> ret { body } (lambda)
     Throw,       // throw a; `throw;` (rethrow) without a
     BraceList,   // `{args}` as a function argument: initializes the parameter (`v.push_back({1, "a"})`)
+    Sizeof,      // `sizeof(type)` (flag, type) or `sizeof a`
 };
 
 struct Lambda;
@@ -200,6 +204,8 @@ struct VarDecl {
     AType ty;
     bool konst = false;
     bool is_static = false;  // static local variable
+    bool is_extern = false;  // `extern T x;`: declaration only
+    bool is_mutable = false;  // `mutable` field: can be modified through a `const` object
     Init init;
     Span span;
 };
@@ -225,7 +231,11 @@ enum class SK {
     Continue,
     Return,  // e (may be missing); `return {...}`: decls[0].init
     Empty,
-    Try,  // try block catches
+    Try,     // try block catches
+    Switch,  // switch (e) s1
+    Case,    // label `case e:`; flag: `default:`
+    Goto,    // goto label
+    Label,   // `label:`
 };
 
 /// `catch (T name) { ... }`; `catch (...)` has `all`.
@@ -244,6 +254,8 @@ struct Stmt {
     StmtP s1, s2;
     Block block;
     std::vector<Catch> catches;  // Try
+    std::string label;           // Goto, Label
+    bool flag = false;           // If: `if constexpr`; Case: `default`
 };
 
 struct FnName {
@@ -271,6 +283,7 @@ struct FuncDecl {
     bool is_const = false, is_virtual = false, is_override = false, is_pure = false,
          is_static = false;
     bool is_deleted = false;  // `= delete`
+    bool is_final = false;    // `final`: cannot be overridden
     std::string ns;           // free function: the namespace it is declared in (`a::b`; empty: global)
     Span span;
 };
@@ -318,9 +331,19 @@ struct Lambda {
     Span span;
 };
 
-enum class MK { Field, Method, Ctor, Dtor, FriendFunction, FriendClass, Nested };
+enum class MK { Field, Method, Ctor, Dtor, FriendFunction, FriendClass, Nested, Enum };
 
 struct ClassDecl;
+
+/// `enum Name : type { A, B = 3 };` or `enum class Name { ... };`
+struct EnumDecl {
+    std::string name;     // qualified (`ns::Color`, `Shape::Kind`); empty for an anonymous enum
+    std::string scope;    // where unscoped enumerators are declared (namespace or class), qualified
+    bool scoped = false;  // `enum class`
+    std::optional<AType> underlying;
+    std::vector<std::pair<std::string, ref_count_ptr<const Expr>>> items;  // value may be missing
+    Span span;
+};
 
 struct Member {
     MK kind = MK::Field;
@@ -333,6 +356,7 @@ struct Member {
     DtorDecl dtor;      // Dtor
     std::string name;   // FriendClass
     ref_count_ptr<ClassDecl> nested;  // Nested: nested class
+    ref_count_ptr<const EnumDecl> enm;  // Enum
     int union_group = 0;  // Field: > 0 for the members of an anonymous union (same number = same union)
     Span span;
 };
@@ -349,6 +373,8 @@ struct ClassDecl {
     bool has_spec_args = false;            // `class Name<args>`: (partial) specialization
     std::vector<TemplateArg> spec_args;
     bool is_struct = false;
+    bool is_union = false;  // `union U { ... }`: all fields share their storage
+    bool is_final = false;  // `class K final`: cannot be a base class
     bool forward = false;
     std::optional<BaseSpec> base;
     std::vector<Member> members;
@@ -361,6 +387,7 @@ enum class IK {
     OutOfLine,       // class_name::(func | ctor | dtor), depending on oo
     Globals,         // globals
     StaticFieldDef,  // ty class_name::name init
+    Enum,            // enm
 };
 
 enum class OOK { Method, Ctor, Dtor };
@@ -378,6 +405,7 @@ struct Item {
     CtorDecl ctor;
     DtorDecl dtor;
     std::vector<VarDecl> globals;
+    ref_count_ptr<const EnumDecl> enm;  // Enum
     std::string name;
     AType ty;
     Init init;
@@ -392,6 +420,16 @@ struct Program {
     std::map<std::string, std::vector<std::string>> using_dirs;  // namespace → `using namespace X;` in it
     std::map<std::string, std::map<std::string, std::string>>
         using_decls;  // namespace → `using X::n;`: n → X::n
+    /// Several source files: file id → number of the source file (1, 2, ...; 0: a header).
+    /// Their internal names (`static`, anonymous namespace) are in the namespace `_tuN`
+    /// inside the enclosing one, visible only from that source file (see `hidden_ns`).
+    std::vector<int> file_tu;
 };
+
+/// The namespace of the internal names of source file `tu` inside the namespace `ns`.
+inline std::string hidden_ns(const std::string& ns, int tu) {
+    std::string h = "_tu" + std::to_string(tu);
+    return ns.empty() ? h : ns + "::" + h;
+}
 
 }  // namespace cpp2c::ast

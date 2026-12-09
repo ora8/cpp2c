@@ -21,6 +21,18 @@ struct CompileOptions {
     std::vector<std::string>* warnings = nullptr;
 };
 
+/// One source file of a program.
+struct SourceFile {
+    std::string name;
+    std::string text;
+};
+
+/// Translates a program of several `.cpp` files to one C file. Each file is preprocessed
+/// on its own (own macros, own include guards); a header that several files include is
+/// translated once. `static` names and anonymous namespaces stay private to their file.
+/// `opts.file_name` is ignored.
+std::string compile(const std::vector<SourceFile>& srcs, const CompileOptions& opts = {});
+
 /// Translates a C++ program to C. Throws `CompileError`; if the error comes
 /// from an included file, the error knows its name and text.
 std::string compile(const std::string& src, const CompileOptions& opts = {});

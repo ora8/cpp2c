@@ -46,6 +46,7 @@ struct Type {
     bool konst = false;     // Ptr/Ref: target is `const`
     bool rvalue = false;    // Ref: rvalue reference `T&&`
     uint64_t len = 0;       // Array (0 = unknown)
+    uint32_t enm = 0;       // Prim: an enumeration (index + 1) with the underlying type `prim`; 0 = none
 
     static Type void_() { return Type{}; }
     static Type of(Prim p) {
@@ -117,7 +118,14 @@ struct Type {
     bool is_pointer() const { return kind == TypeKind::Ptr || kind == TypeKind::NullPtr; }
     bool is_scalar() const { return is_arith() || is_pointer(); }
     bool is_class() const { return kind == TypeKind::Class; }
-    bool is_prim(Prim p) const { return kind == TypeKind::Prim && prim == p; }
+    bool is_prim(Prim p) const { return kind == TypeKind::Prim && prim == p && enm == 0; }
+    bool is_enum() const { return kind == TypeKind::Prim && enm != 0; }
+    /// An enumeration as its underlying type.
+    Type underlying() const {
+        Type t = *this;
+        t.enm = 0;
+        return t;
+    }
     const Type& elem() const { return *inner; }
     /// `T&` → `T`, otherwise unchanged.
     const Type& unref() const { return kind == TypeKind::Ref ? *inner : *this; }

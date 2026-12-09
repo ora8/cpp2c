@@ -68,10 +68,9 @@ constexpr KwEntry KEYWORDS[] = {
 };
 
 constexpr std::string_view UNSUPPORTED[] = {
-    "enum",     "union",        "switch",           "case",       "goto",
-    "typedef",  "dynamic_cast", "reinterpret_cast", "const_cast", "mutable",
-    "volatile", "constexpr",    "decltype",         "sizeof",     "final",
-    "extern",   "register",     "concept",          "requires",
+    "decltype",
+    "concept",
+    "requires",
 };
 
 struct PEntry {

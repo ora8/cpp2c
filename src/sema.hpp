@@ -51,6 +51,8 @@ struct FieldInfo {
     bool is_ref = false;  // reference field: accesses dereference the pointer
     int union_group = 0;  // > 0: member of an anonymous union
     bool konst = false;
+    bool is_mutable = false;  // `mutable`: modifiable through a `const` object
+    bool vol = false;         // `volatile`
     Access access = Access::Public;
     const ast::Init* init = nullptr;  // default member initializer in the class body
     Span span;
@@ -75,6 +77,7 @@ struct Slot {
     std::optional<FnId> imp;
     std::string field;
     bool is_dtor = false;
+    bool is_final = false;  // the implementation is `final`
 };
 
 /// Value of a template argument.
@@ -146,6 +149,7 @@ struct Local {
     LocalMode mode = LocalMode::Direct;
     bool is_ref = false;     // a reference (not an object of its own: `return r;` does not move)
     bool is_static = false;  // static local variable: lambdas use it without capturing it
+    const ast::Init* const_init = nullptr;  // `const`/`constexpr` integer: its value in constant expressions
 };
 
 struct Class {
@@ -168,6 +172,7 @@ struct Class {
     std::optional<FnId> move_ctor, move_assign;  // `T(T&&)`, `T& operator=(T&&)` (declared or implicit)
     bool has_user_ctor = false;
     bool owns_vptr = false, polymorphic = false, is_abstract = false;
+    bool is_final = false, is_union = false;
     std::vector<Slot> vtable;
     std::vector<MemberTemplate> member_templates;
     std::vector<std::string> friends, friend_classes;
@@ -216,8 +221,8 @@ struct Func {
     Type ret;
     bool is_explicit = false;  // constructor: not used for implicit conversions
     bool is_deleted = false;   // `= delete`, also implicit members whose base/field member is deleted
-    bool is_static = false, is_const = false, is_virtual = false, is_pure = false,
-         is_override = false;
+    bool is_static = false, is_const = false, is_virtual = false, is_pure = false, is_override = false,
+         is_final = false;
     Access access = Access::Public;
     std::optional<size_t> slot;
     std::optional<Body> body;
@@ -231,6 +236,7 @@ struct Func {
     bool used = false;
     std::string context;         // suffix for error messages, e.g. "in the instantiation of ..."
     std::string ns;              // free function: the namespace it is declared in
+    std::optional<Span> def_span;  // defined outside the class: there (its source file's names are visible)
     Span span;
 
     std::vector<Type> param_types() const {
@@ -248,6 +254,7 @@ struct GlobalVar {
     const ast::Init* init = nullptr;
     Span span;
     size_t order = 0;       // position in the program (initialization order)
+    bool vol = false;       // `volatile`
     bool used = false;      // objects: only used ones are created
     bool prepared = false;  // objects: initialization already translated
 };
@@ -264,7 +271,17 @@ struct Ctx {
     int loops = 0;
     std::string fn_name;
     std::string ns;   // namespace whose names are visible without qualification
+    int tu = 0;       // several source files: the one of the code (its internal names are visible)
     TExprP this_ptr;  // set: `this` is this pointer (members of the enclosing class in a lambda)
+    struct Switch {
+        std::set<int64_t> values;
+        bool has_default = false;
+        size_t depth = 0;     // scope depth of the switch body
+        std::string crossed;  // a variable initialized at the top level of the body so far
+    };
+    std::vector<Switch> switches;
+    std::set<std::string> labels;                     // labels of the function
+    std::vector<std::pair<std::string, Span>> gotos;  // their uses (checked at the end)
 };
 
 /// Result of overload ranking: function and rank per argument.
@@ -331,6 +348,10 @@ private:
     std::map<std::pair<ClassId, std::string>, int64_t> static_values_;
     class ConstEval;  // visitor that evaluates constant expressions (sema_template.cpp)
     int64_t const_value(const ast::Expr& e);
+    /// Type of a value template parameter if it is an enum (its values keep that type), else void.
+    Type value_type(const ast::TemplateParam& p) {
+        return p.value_type.kind == ast::AType::Enum ? resolve_type(p.value_type, p.span) : Type{};
+    }
     void declare_template_item(const ast::Item& item);
     void declare_function_spec(const ast::Item& item);
     void apply_member_spec(const ast::Item& item, ClassId inst);
@@ -423,12 +444,42 @@ private:
     // ----- Namespaces -----
     std::set<std::string> namespaces_;
     std::map<std::string, std::vector<std::string>> using_dirs_;
+    std::vector<int> file_tu_;  // see `ast::Program::file_tu`
+    int tu_of(Span sp) const {
+        return static_cast<size_t>(sp.file) < file_tu_.size() ? file_tu_[static_cast<size_t>(sp.file)] : 0;
+    }
+    /// Sets the namespace (and source file) whose names the code at `sp` sees.
+    void enter_ns(std::string ns, Span sp) {
+        cx_.ns = std::move(ns);
+        cx_.tu = tu_of(sp);
+    }
     std::map<std::string, std::map<std::string, std::string>> using_decls_;
     /// `a::b::f` → `a::b` (the namespace part of a qualified name; classes are skipped).
     std::string ns_of(const std::string& q) const;
     /// A function, function template or global variable named `n` as seen from the current
     /// namespace: `a::b::n`, `a::n`, `n`, or through `using`. Unchanged if there is none.
     std::string find_ns(const std::string& n) const;
+    /// Like `find_ns` for any kind of name (`has` says whether a qualified name exists).
+    std::string find_in_ns(const std::string& n, const std::function<bool(const std::string&)>& has) const;
+
+    // ----- Enumerations -----
+    struct EnumInfo {
+        std::string name;  // for messages
+        Prim underlying = Prim::Int;
+        bool scoped = false;
+    };
+    struct EnumConst {
+        Type ty;
+        int64_t value = 0;
+    };
+    std::vector<EnumInfo> enums_;                   // `Type::enm` - 1
+    std::map<std::string, uint32_t> enum_ids_;      // qualified name → `Type::enm`
+    std::map<std::string, EnumConst> enum_consts_;  // qualified enumerator → value
+    std::string enum_scope_;                        // while declaring an enum: the scope of its enumerators
+    void declare_enum(const ast::EnumDecl& d);
+    /// The enumerator `n` (also `Color::Red`) as seen from the current class and namespace.
+    const EnumConst* find_enum_const(const std::string& n) const;
+    bool is_scoped_enum(const Type& t) const { return t.is_enum() && enums_[t.enm - 1].scoped; }
     FnId declare_free(const ast::FuncDecl& f);
     void declare_class(const ast::ClassDecl& decl);
     ClassId register_nested(ClassId outer, const ast::ClassDecl& decl, Access access);
@@ -510,6 +561,8 @@ private:
     TExprP expr_assign(const ast::Expr& e);
     TExprP expr_cond(const ast::Expr& e);
     TExprP expr_cast(const ast::Expr& e);
+    TExprP dynamic_cast_expr(const Type& ty, const TExprP& v, Span span);
+    std::set<ClassId> dyncasts_;
     TExprP expr_new(const ast::Expr& e);
     TExprP expr_delete(const ast::Expr& e);
     TExprP expr_pack_expand(const ast::Expr& e);
@@ -518,6 +571,11 @@ private:
     TExprP expr_comma(const ast::Expr& e);
     TExprP expr_lambda(const ast::Expr& e);
     TExprP expr_brace_list(const ast::Expr& e);
+    TExprP expr_sizeof(const ast::Expr& e);
+    /// The type measured by `sizeof` (not evaluated).
+    Type sizeof_type(const ast::Expr& e);
+    /// Size and alignment of `t` in the generated C code (x86-64), for constant expressions.
+    std::pair<uint64_t, uint64_t> size_align(const Type& t) const;
     TExprP expr_throw(const ast::Expr& e);
     TExprP cond(const ast::Expr& e);
     TExprP name_expr(const std::string& name, Span span);
@@ -562,6 +620,10 @@ private:
     void stmt_return(const ast::Stmt& s, std::vector<TStmt>& out);
     void stmt_empty(const ast::Stmt& s, std::vector<TStmt>& out);
     void stmt_try(const ast::Stmt& s, std::vector<TStmt>& out);
+    void stmt_switch(const ast::Stmt& s, std::vector<TStmt>& out);
+    void stmt_case(const ast::Stmt& s, std::vector<TStmt>& out);
+    void stmt_goto(const ast::Stmt& s, std::vector<TStmt>& out);
+    void stmt_label(const ast::Stmt& s, std::vector<TStmt>& out);
     void throw_stmt(const ast::Expr& e, std::vector<TStmt>& out);
     /// Run-time descriptor of a thrown or caught type (registered once, with its base classes).
     std::string exc_type(const Type& t);

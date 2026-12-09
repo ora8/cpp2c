@@ -132,6 +132,7 @@ struct Subst {
                 if (it->second.is_pack) unexpanded(t.name, Span{});
                 AType x = AType::simple(AType::Resolved);
                 x.resolved = make_ref_count_ptr<const Type>(it->second.type);
+                x.vol = t.vol;
                 return x;
             }
             case AType::Class: r.name = rename(t.name); return r;
@@ -295,6 +296,15 @@ struct Subst {
             auto it = s.b.find(e.s1);
             if (it != s.b.end() && !it->second.is_type) {
                 if (it->second.is_pack) unexpanded(e.s1, e.span);
+                if (it->second.type.is_enum()) {  // a value of an enum parameter keeps its type
+                    auto c = make_arena_unique<Expr>();
+                    c->kind = EK::Cast;
+                    c->span = e.span;
+                    c->set_type(AType::simple(AType::Resolved)).resolved =
+                        make_ref_count_ptr<const Type>(it->second.type);
+                    c->a = literal(it->second.value, e.span);
+                    return c;
+                }
                 return literal(it->second.value, e.span);
             }
             if (s.fn_packs.count(e.s1)) unexpanded(e.s1, e.span);
@@ -388,6 +398,8 @@ struct Subst {
         r.ty = type(d.ty);
         r.konst = d.konst;
         r.is_static = d.is_static;
+        r.is_extern = d.is_extern;
+        r.is_mutable = d.is_mutable;
         r.init = init(d.init);
         r.span = d.span;
         return r;
@@ -408,10 +420,12 @@ struct Subst {
         auto r = make_arena_unique<Stmt>();
         r->kind = s.kind;
         r->span = s.span;
+        r->flag = s.flag;
         for (const auto& d : s.decls) r->decls.push_back(var(d));
         if (s.e) r->e = expr(*s.e);
         if (s.step) r->step = expr(*s.step);
         if (s.s1) r->s1 = stmt(*s.s1);
+        r->label = s.label;
         if (s.s2) r->s2 = stmt(*s.s2);
         r->block = block(s.block);
         for (const auto& c : s.catches) {
@@ -485,6 +499,7 @@ struct Subst {
         r.is_pure = f.is_pure;
         r.is_deleted = f.is_deleted;
         r.is_static = f.is_static;
+        r.is_final = f.is_final;
         r.ns = f.ns;
         r.span = f.span;
         return r;
@@ -524,6 +539,8 @@ struct Subst {
         ClassDecl r;
         r.name = rename(c.name);
         r.is_struct = c.is_struct;
+        r.is_union = c.is_union;
+        r.is_final = c.is_final;
         r.forward = c.forward;
         if (c.base) {
             BaseSpec bs = *c.base;
@@ -602,6 +619,12 @@ public:
 
     // `K<N - 1>::value` – static constant, also of a template instance
     int64_t expr_scoped(const Expr& e) {
+        if (e.type().kind != AType::TemplateId)
+            if (auto c = s_.class_ids_.find(e.s1); c != s_.class_ids_.end())
+                for (std::optional<ClassId> k = c->second; k; k = s_.classes_[*k].base)
+                    if (auto it = s_.enum_consts_.find(s_.classes_[*k].key + "::" + e.s2);
+                        it != s_.enum_consts_.end())
+                        return it->second.value;
         if (s_.const_depth_ > 400) fail("template instantiation is nested too deeply (endless recursion?)", e.span);
         ++s_.const_depth_;
         struct Dec {
@@ -626,8 +649,14 @@ public:
         return v;
     }
 
-    // global `const int`
+    // local or global `const int` / `constexpr int`
     int64_t expr_name(const Expr& e) {
+        if (const Local* l = s_.lookup_local(e.s1)) {
+            if (!l->const_init) return expr_default(e);
+            const ast::Init& in = *l->const_init;
+            return visit_expr(in.kind == ast::Init::Assign ? *in.expr : *in.list.at(0));
+        }
+        if (const EnumConst* c = s_.find_enum_const(e.s1)) return c->value;
         auto g = s_.globals_.find(s_.find_ns(e.s1));
         if (g != s_.globals_.end() && g->second.konst && g->second.ty.is_integer() && g->second.init &&
             g->second.init->kind != ast::Init::None) {
@@ -647,6 +676,10 @@ public:
         if (integer_type(e) && e.args.size() == 1) return visit_expr(*e.args[0]);
         if (integer_type(e) && e.args.empty()) return 0;
         return expr_default(e);
+    }
+
+    int64_t expr_sizeof(const Expr& e) {
+        return static_cast<int64_t>(s_.size_align(s_.sizeof_type(e)).first);
     }
 
     int64_t expr_int(const Expr& e) { return static_cast<int64_t>(e.ival); }
@@ -694,11 +727,13 @@ public:
     int64_t expr_cond(const Expr& e) { return visit_expr(*e.a) ? visit_expr(*e.b) : visit_expr(*e.c); }
 
     [[noreturn]] int64_t expr_default(const Expr& e) {
-        fail("a constant integer expression is required here (template argument)", e.span);
+        fail("a constant integer expression is required here", e.span);
     }
 
 private:
-    static bool integer_type(const Expr& e) { return e.type().kind == AType::PrimT && is_integer(e.type().prim); }
+    static bool integer_type(const Expr& e) {
+        return (e.type().kind == AType::PrimT && is_integer(e.type().prim)) || e.type().kind == AType::Enum;
+    }
 
     Sema& s_;
 };
@@ -727,7 +762,10 @@ std::vector<TemplateValue> Sema::template_values(const std::vector<TemplateParam
                 TemplateValue v;
                 v.is_type = p.is_type;
                 if (p.is_type) v.type = resolve_type(args[j].type, span);
-                else v.value = const_value(*args[j].value);
+                else {
+                    v.value = const_value(*args[j].value);
+                    v.type = value_type(p);
+                }
                 pack.elems.push_back(v);
             }
             s.b[p.name] = pack;
@@ -758,6 +796,7 @@ std::vector<TemplateValue> Sema::template_values(const std::vector<TemplateParam
             }
             v.is_type = false;
             v.value = const_value(*a.value);
+            v.type = value_type(p);
         }
         s.b[p.name] = v;
         vals.push_back(v);
@@ -1167,7 +1206,9 @@ std::optional<std::vector<TemplateValue>> Sema::deduce_args(const std::vector<Pa
                 for (size_t j = i; j < targs.size() && ok; ++j) {
                     if (targs[j].is_type != pp.is_type) ok = false;
                     else if (pp.is_type) pack.elems.push_back(TemplateValue{true, resolve_type(targs[j].type, span), 0, false, {}});
-                    else pack.elems.push_back(TemplateValue{false, Type{}, const_value(*targs[j].value), false, {}});
+                    else
+                        pack.elems.push_back(
+                            TemplateValue{false, value_type(pp), const_value(*targs[j].value), false, {}});
                 }
                 b[pp.name] = pack;
                 fixed.insert(pp.name);
@@ -1178,7 +1219,8 @@ std::optional<std::vector<TemplateValue>> Sema::deduce_args(const std::vector<Pa
             } else if (targs[i].is_type) {
                 b[params[i].name] = TemplateValue{true, resolve_type(targs[i].type, span), 0, false, {}};
             } else {
-                b[params[i].name] = TemplateValue{false, Type{}, const_value(*targs[i].value), false, {}};
+                b[params[i].name] =
+                    TemplateValue{false, value_type(params[i]), const_value(*targs[i].value), false, {}};
             }
             fixed.insert(params[i].name);
         }
@@ -1229,7 +1271,10 @@ std::optional<std::vector<TemplateValue>> Sema::deduce_args(const std::vector<Pa
             TemplateValue v;
             v.is_type = p.is_type;
             if (p.is_type) v.type = resolve_type(d.type, span);
-            else v.value = const_value(*d.value);
+            else {
+                v.value = const_value(*d.value);
+                v.type = value_type(p);
+            }
             vals.push_back(v);
         } else {
             ok = false;
@@ -1679,6 +1724,7 @@ void Sema::declare_template_item(const Item& item) {
             return;
         }
         case IK::Globals: fail("variable templates are not supported", item.span);
+        case IK::Enum: fail("enum templates do not exist", item.span);
     }
 }
 

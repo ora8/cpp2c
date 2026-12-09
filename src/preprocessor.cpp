@@ -26,13 +26,12 @@ const char* const SYSTEM_HEADERS[] = {
 /// Standard headers that exist in C++ but whose library cpp2c does not provide.
 /// Including one is an error with a clear message instead of "not found".
 const char* const UNSUPPORTED_HEADERS[] = {
-    "string_view",     "array",       "list",     "deque",     "map",      "set",        "unordered_map",
-    "unordered_set",   "queue",       "stack",    "span",      "variant",  "any",        "tuple",
-    "fstream",         "iosfwd",      "ios",      "streambuf", "expected", "ranges",     "numeric",
-    "iterator",        "type_traits", "concepts", "compare",   "limits",   "new",        "typeinfo",
-    "charconv",        "chrono",      "thread",   "mutex",     "atomic",   "filesystem", "regex",
-    "random",          "bitset",      "cctype",   "cerrno",    "cfloat",   "ctime",      "cstdarg",
-    "source_location",
+    "string_view",   "array",       "list",     "deque",     "map",        "set",     "unordered_map",
+    "unordered_set", "queue",       "stack",    "span",      "variant",    "any",     "tuple",
+    "fstream",       "iosfwd",      "ios",      "streambuf", "expected",   "ranges",  "numeric",
+    "iterator",      "type_traits", "concepts", "compare",   "limits",     "new",     "charconv",
+    "chrono",        "thread",      "mutex",    "atomic",    "filesystem", "regex",   "random",
+    "bitset",        "cctype",      "cerrno",   "cfloat",    "ctime",      "cstdarg", "source_location",
 };
 
 bool is_unsupported_header(const std::string& name) {
@@ -169,6 +168,8 @@ public:
         define_builtin("__FILE__", "\"\"");
         for (const auto& [name, value] : opts_.defines) define_builtin(name, value.empty() ? "1" : value);
         fs::path dir = fs::path(opts_.file_name).parent_path();
+        // indexed by file id: the SourceManager may already hold the files of other source files
+        canon_.resize(static_cast<size_t>(main_file));
         canon_.push_back(canonical(opts_.file_name));
         try {
             push_file(main_file, dir);
