@@ -352,6 +352,11 @@ template <class T> std::string kind(T) { return "something"; }
 template <std::integral T> std::string kind(T) { return "integral"; }
 template <std::signed_integral T> std::string kind(T) { return "signed"; }  // most constrained wins
 
+template <std::integral... Ts> int sum(Ts... xs) { return (0 + ... + xs); }  // each one integral
+
+auto twice = [](std::integral auto x) { return x * 2; };                    // lambdas, too
+auto len = []<class T>(const T& c) requires requires { c.size(); } { return c.size(); };
+
 template <class A, class B>
 auto add(A a, B b) -> decltype(a + b) { return a + b; }
 ```
@@ -370,9 +375,12 @@ generating code; `Concept<T>` and `requires { ... }` are also `bool` constants, 
 and `decltype(expr)` the type of the expression (`T&` for an lvalue). `typename T::name` names
 a nested class or a member type (`using value_type = T;`) of a template argument.
 
-Not supported: `decltype(auto)`, constrained parameter packs (`template <Concept... Ts>`),
-constraints in lambdas and on non-template members of class templates (`void f() requires C<T>`
-is accepted there, but not checked).
+A constrained pack (`template <Concept... Ts>`, `Concept auto... xs`) requires the concept for
+each element. A trailing `requires` may use the function's parameters. Lambdas take
+constraints like function templates (`[]<Concept T>`, `Concept auto`, `requires`).
+
+Not supported: `decltype(auto)`, constraints on non-template members of class templates
+(`void f() requires C<T>` is accepted there, but not checked).
 
 ## Standard library: strings, vectors, string streams, `std::format` and `std::print`
 

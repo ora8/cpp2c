@@ -591,7 +591,8 @@ private:
     mutable std::string constraint_failure_;
     /// Are the constraints `c` (of a template with `params`) satisfied for `vals`? `what`: for messages.
     bool constraint_ok(const ast::Expr* c, const std::vector<ast::TemplateParam>& params,
-                       const std::vector<TemplateValue>& vals, const std::string& what, Span span);
+                       const std::vector<TemplateValue>& vals, const std::string& what, Span span,
+                       const std::vector<ast::ParamDecl>* fparams = nullptr);
     bool eval_constraint(const ast::Expr& e);
     bool concept_satisfied(const std::string& name, const std::vector<ast::TemplateArg>& targs, Span span);
     bool concept_satisfied(const std::string& name, const std::vector<TemplateValue>& vals, Span span);

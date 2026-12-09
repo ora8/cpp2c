@@ -615,9 +615,10 @@ private:
         return e;
     }
 
-    /// `Concept<T, args...>`: the constraint of `template <Concept<args...> T>` or `Concept<args...> auto`.
+    /// `Concept<T, args...>`: the constraint of `template <Concept<args...> T>` or `Concept<args...> auto`;
+    /// for a pack (`template <Concept... Ts>`) `(Concept<Ts> && ...)`.
     static ExprP concept_id(const std::string& name, const std::string& tparam,
-                            std::vector<TemplateArg> extra, Span sp) {
+                            std::vector<TemplateArg> extra, Span sp, bool pack = false) {
         ExprP e = mk(EK::ConceptId, sp);
         e->s1 = name;
         TemplateArg first;
@@ -626,12 +627,44 @@ private:
         e->targs.push_back(std::move(first));
         for (auto& a : extra) e->targs.push_back(std::move(a));
         e->has_targs = true;
-        return e;
+        if (!pack) return e;
+        ExprP f = mk(EK::Fold, sp);
+        f->ival = 0;  // (pattern && ...)
+        f->bop = BinOp::And;
+        f->a = std::move(e);
+        return f;
     }
 
     /// After `requires`: a constraint, i.e. primary expressions joined by `&&` and `||`
-    /// (`requires Integral<T> && (sizeof(T) > 2)`).
+    /// (`requires Integral<T> && (sizeof(T) > 2)`). Only primary expressions: in
+    /// `[]<class T> requires C<T> (T x)` the parameters do not belong to the constraint.
     ExprP requires_clause() {
+        int saved = no_gt_;
+        no_gt_ = 0;
+        auto term = [&] {
+            if (at(P::Bang))
+                fail("a negation in a requires clause needs parentheses: `requires (!C<T>)`", span());
+            return primary();
+        };
+        auto join = [&](auto next, P tok, BinOp op) {
+            ExprP e = next();
+            while (at(tok)) {
+                ExprP x = mk(EK::Binary, bump().span);
+                x->bop = op;
+                x->a = std::move(e);
+                x->b = next();
+                e = std::move(x);
+            }
+            return e;
+        };
+        auto conjunction = [&] { return join(term, P::AndAnd, BinOp::And); };
+        ExprP e = join(conjunction, P::OrOr, BinOp::Or);
+        no_gt_ = saved;
+        return e;
+    }
+
+    /// A full constraint expression (concept definitions, nested requirements).
+    ExprP constraint_expr() {
         int saved = no_gt_;
         no_gt_ = 0;
         ExprP e = binary(1);
@@ -676,7 +709,7 @@ private:
                 }
             } else if (eat_word("requires")) {
                 q.kind = Requirement::Nested;
-                q.expr = share(requires_clause());
+                q.expr = share(constraint_expr());
             } else {
                 q.kind = Requirement::Simple;
                 q.expr = share(expr());
@@ -703,10 +736,8 @@ private:
                 tp.is_type = true;
                 tp.is_pack = p.is_pack;
                 tp.span = p.span;
-                if (!t.name.empty()) {
-                    if (p.is_pack) fail("constrained `auto...` parameters are not supported", p.span);
-                    cons = conj(std::move(cons), concept_id(t.name, name, t.targs, p.span));
-                }
+                if (!t.name.empty())
+                    cons = conj(std::move(cons), concept_id(t.name, name, t.targs, p.span, p.is_pack));
                 it.tparams.push_back(std::move(tp));
                 AType r = AType::simple(AType::TParam);
                 r.name = name;
@@ -843,10 +874,8 @@ private:
                 p.is_type = true;
                 p.name = ident();
                 tparams_.back()[p.name] = true;
-                if (cname) {
-                    if (p.is_pack) fail("constrained parameter packs are not supported", p.span);
-                    constraints->push_back(concept_id(*cname, p.name, std::move(cargs), p.span));
-                }
+                if (cname)
+                    constraints->push_back(concept_id(*cname, p.name, std::move(cargs), p.span, p.is_pack));
                 if (eat(P::Assign)) {
                     TemplateArg d;
                     d.type = cast_type();
@@ -903,7 +932,7 @@ private:
             it.name = qualify(n);
             concepts_.insert(it.name);
             expect(P::Assign);
-            it.constraint = share(requires_clause());
+            it.constraint = share(constraint_expr());
             expect(P::Semi);
             tparams_.pop_back();
             it.tparams = std::move(params);
@@ -2756,7 +2785,9 @@ private:
             bump();
             tparams_.emplace_back();
             scope = true;
-            if (template_params(l.tparams)) error("a lambda's template parameter list cannot be empty");
+            std::vector<ExprP> pc;
+            if (template_params(l.tparams, &pc)) error("a lambda's template parameter list cannot be empty");
+            l.fn.constraint = head_constraint(pc);
         }
         l.fn.name.is_operator = true;
         l.fn.name.name = "()";
@@ -2776,6 +2807,7 @@ private:
             }
         }
         if (eat(P::Arrow)) l.fn.ret = cast_type();
+        if (eat_word("requires")) l.fn.constraint = conj(std::move(l.fn.constraint), requires_clause());
         l.fn.is_const = !l.is_mutable;
         l.fn.body = std::make_unique<Block>(block());
         if (scope) tparams_.pop_back();

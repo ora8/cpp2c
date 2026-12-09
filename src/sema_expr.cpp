@@ -711,22 +711,26 @@ FnId Sema::pick(const std::vector<Scored>& cands, const std::string& what, const
         if (unique) return b->f;
     }
     // Equally good: an ordinary function wins over a template instance,
-    // a template with fixed parameters over a variadic one (it is more specialized).
+    // a template with fixed parameters over a variadic one (it is more specialized),
+    // of equally specialized templates the more constrained one.
     if (!best.empty()) {
         bool all_equal =
             std::ranges::all_of(best, [&](const Scored* x) { return x->ranks == best[0]->ranks; });
         if (all_equal) {
-            for (int level = 0; level < 2; ++level) {
+            for (int level = 0; level < 3; ++level) {
                 std::vector<FnId> pick_set;
                 for (const auto& c : cands) {
                     if (c.ranks != best[0]->ranks) continue;
                     const Func& f = funcs_[c.f];
-                    if (level == 0 ? !f.from_template : (f.from_template && !f.from_variadic)) pick_set.push_back(c.f);
+                    bool in_level = level == 0   ? !f.from_template
+                                    : level == 1 ? f.from_template && !f.from_variadic
+                                                 : f.from_template && f.from_variadic;
+                    if (in_level) pick_set.push_back(c.f);
                 }
                 if (pick_set.size() == 1) return pick_set[0];
                 if (!pick_set.empty()) {
                     // equally good templates: the more constrained one (C++20)
-                    if (level == 1)
+                    if (level > 0)
                         if (auto m = most_constrained(pick_set)) return *m;
                     break;
                 }

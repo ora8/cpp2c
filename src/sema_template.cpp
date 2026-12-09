@@ -995,6 +995,46 @@ ClassId Sema::instantiate_class(const std::string& name, const std::vector<Templ
 }
 
 namespace {
+/// The `auto` in a parameter type (`auto`, `const auto&`, `Concept auto*`), or null.
+const AType* find_auto(const AType& t) {
+    if (t.kind == AType::Auto) return &t;
+    if ((t.kind == AType::Ref || t.kind == AType::Ptr) && t.inner) return find_auto(*t.inner);
+    return nullptr;
+}
+
+/// `Concept<T, args...>` for `Concept<args...> auto` (`T` = `tparam`); `(Concept<T> && ...)` for a pack.
+ExprP auto_constraint(const AType& a, const std::string& tparam, bool pack, Span span) {
+    auto e = make_arena_unique<Expr>();
+    e->kind = EK::ConceptId;
+    e->span = span;
+    e->s1 = a.name;
+    TemplateArg first;
+    first.type = AType::simple(AType::TParam);
+    first.type.name = tparam;
+    e->targs.push_back(std::move(first));
+    for (const auto& x : a.targs) e->targs.push_back(x);
+    e->has_targs = true;
+    if (!pack) return e;
+    auto f = make_arena_unique<Expr>();
+    f->kind = EK::Fold;
+    f->span = span;
+    f->bop = BinOp::And;
+    f->a = std::move(e);
+    return f;
+}
+
+ExprP conj(ExprP a, ExprP b) {
+    if (!a) return b;
+    if (!b) return a;
+    auto e = make_arena_unique<Expr>();
+    e->kind = EK::Binary;
+    e->span = a->span;
+    e->bop = BinOp::And;
+    e->a = std::move(a);
+    e->b = std::move(b);
+    return e;
+}
+
 /// `auto` in a parameter type (`auto`, `const auto&`, `auto*`) → the template parameter `name`.
 bool replace_auto(AType& t, const std::string& name) {
     if (t.kind == AType::Auto) {
@@ -1066,6 +1106,9 @@ ClassId Sema::closure_class(const ast::Lambda& l, const std::vector<ClosureField
     for (size_t i = 0; i < call.func.params.size(); ++i) {
         ast::ParamDecl& p = call.func.params[i];
         std::string tp = "__auto" + std::to_string(i);
+        if (const AType* a = find_auto(p.ty); a && !a->name.empty())  // `Concept auto x`
+            call.func.constraint =
+                conj(std::move(call.func.constraint), auto_constraint(*a, tp, p.is_pack, p.span));
         if (!replace_auto(p.ty, tp)) {
             if (p.is_pack) fail("only `auto...` parameter packs are supported in lambdas", p.span);
             continue;
@@ -1331,7 +1374,7 @@ std::vector<FnId> Sema::template_candidates(const std::string& name, bool has_ta
         const FuncTemplate ft = it->second[k];
         if (auto vals = deduce_args(ft.decl->params, *ft.params, has_targs, targs, args, span)) {
             if (!constraint_ok(ft.decl->constraint.get(), *ft.params, *vals, template_display(name, *vals),
-                               span))
+                               span, &ft.decl->params))
                 continue;
             FnId f = instantiate_function(name, k, *vals, span);
             funcs_[f].constraint_atoms = constraint_atoms(ft.decl->constraint.get(), *ft.params, *vals);
@@ -1385,12 +1428,26 @@ Type Sema::member_type(ClassId c, const std::string& name, Span span) {
 }
 
 bool Sema::constraint_ok(const Expr* c, const std::vector<TemplateParam>& params,
-                         const std::vector<TemplateValue>& vals, const std::string& what, Span span) {
+                         const std::vector<TemplateValue>& vals, const std::string& what, Span span,
+                         const std::vector<ParamDecl>* fparams) {
     (void)span;
     if (!c) return true;
     bool ok = false;
     try {
-        ExprP e = bind_params(params, vals).expr(*c);
+        Subst s = bind_params(params, vals);
+        SavedCtx saved(cx_);
+        if (fparams) {  // a trailing `requires` may use the function's parameters (unevaluated)
+            cx_.scopes.emplace_back();
+            for (const auto& p : resolve_params(s.params(*fparams))) {
+                if (!p.name) continue;
+                if (p.ty.is(TypeKind::Ref))
+                    declare_local(*p.name, p.ty.elem(), p.ty.konst, LocalMode::Deref, p.span, true);
+                else
+                    declare_local(*p.name, p.ty, p.konst,
+                                  p.ty.is_class() ? LocalMode::Deref : LocalMode::Direct, p.span);
+            }
+        }
+        ExprP e = s.expr(*c);
         ok = eval_constraint(*e);
     } catch (const CompileError&) {
         ok = false;  // substitution failure: not satisfied
@@ -1458,12 +1515,10 @@ bool Sema::concept_satisfied(const std::string& name, const std::vector<Template
 }
 
 bool Sema::requires_satisfied(const ast::RequiresExpr& r) {
+    // its own parameters in a new scope; names around it stay visible (the parameters of a
+    // function in its trailing `requires`)
     SavedCtx saved(cx_);
-    std::string ns = cx_.ns;
-    int tu = cx_.tu;
-    cx_ = Ctx{};
-    cx_.ns = ns;
-    cx_.tu = tu;
+    cx_.scopes.emplace_back();
     try {
         for (const auto& p : resolve_params(r.params)) {
             if (!p.name) continue;
@@ -1715,7 +1770,9 @@ std::optional<std::vector<FnId>> Sema::method_candidates(ClassId cls, const std:
             const auto& params = mt.def_params ? *mt.def_params : *mt.params;
             if (auto vals = deduce_args(fparams, params, has_targs, targs, args, span)) {
                 const Expr* cons = mt.func->constraint.get();
-                if (!constraint_ok(cons, *mt.params, *vals, template_display(name, *vals), span)) continue;
+                if (!constraint_ok(cons, *mt.params, *vals, template_display(name, *vals), span,
+                                   &mt.func->params))
+                    continue;
                 FnId f = instantiate_member_template(c, k, *vals, span);
                 funcs_[f].constraint_atoms = constraint_atoms(cons, *mt.params, *vals);
                 out.push_back(f);
@@ -1736,7 +1793,8 @@ std::vector<FnId> Sema::ctor_template_candidates(ClassId c, const std::vector<TE
         const auto& params = mt.def_params ? *mt.def_params : *mt.params;
         if (auto vals = deduce_args(fparams, params, false, {}, args, span)) {
             const Expr* cons = mt.ctor->constraint.get();
-            if (!constraint_ok(cons, *mt.params, *vals, template_display(classes_[c].name, *vals), span))
+            if (!constraint_ok(cons, *mt.params, *vals, template_display(classes_[c].name, *vals), span,
+                               &mt.ctor->params))
                 continue;
             FnId f = instantiate_member_template(c, k, *vals, span);
             funcs_[f].constraint_atoms = constraint_atoms(cons, *mt.params, *vals);

@@ -121,6 +121,16 @@ TEST(concepts_and_decltype) {
         "int main() { return f(4); }",
         "call of `f` is ambiguous");
     expect("template <Foo T> void f(T) {}\nint main() {}", "unknown concept `Foo`");
+    expect(
+        "#include <concepts>\nint main() { auto t = [](std::integral auto x) { return x * 2; }; return "
+        "t(1.5); }",
+        "the constraints of `operator()<double>` are not satisfied");
+    expect(
+        "#include <concepts>\ntemplate <std::integral... Ts> int sum(Ts... xs) { return (0 + ... + xs); }\n"
+        "int main() { return sum(1, 2.5); }",
+        "the constraints of `sum<int, double>` are not satisfied");
+    expect("#include <concepts>\ntemplate <class T> requires !std::integral<T> void f(T) {}\nint main() {}",
+           "a negation in a requires clause needs parentheses");
     expect("int main() { int x = 1; decltype(auto) y = x; }", "`decltype(auto)` is not supported");
     expect("template <class T> concept C = true;\ntemplate <class T> concept C = false;\nint main() {}",
            "concept `C` is defined more than once");

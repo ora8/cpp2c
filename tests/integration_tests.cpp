@@ -2043,6 +2043,76 @@ TEST(concepts_members_and_packs) {
     )cpp");
 }
 
+TEST(constrained_packs_and_lambdas) {
+    like_gpp(
+        "concepts4",
+        R"cpp(#include <concepts>
+#include <iostream>
+#include <string>
+
+              // constrained parameter packs
+              template <std::integral... Ts>
+              int sum_ints(Ts... xs) {
+                  return (0 + ... + xs);
+              }
+
+              template <class... Ts>
+              std::string sum_ints(Ts...) {
+                  return "not all integral";
+              }
+
+              template <std::convertible_to<double>... Ts>
+              double avg(Ts... xs) {
+                  return (0.0 + ... + xs) / sizeof...(xs);
+              }
+
+              void print_all(const std::integral auto&... xs) {
+                  ((std::cout << xs << ' '), ...);
+                  std::cout << "\n";
+              }
+
+              template <class T>
+              concept Small = sizeof(T) <= 4;
+
+              template <class... Ts>
+                  requires(Small<Ts> && ...)
+              int count_small(Ts...) {
+                  return sizeof...(Ts);
+              }
+
+              int main() {
+                  std::cout << sum_ints(1, 2, 3) << " " << sum_ints(1, 2.5) << " " << sum_ints() << "\n";
+                  std::cout << avg(1, 2.5f, 3L) << "\n";
+                  print_all(1, 2L, 'c');
+                  std::cout << count_small(1, 'a', 2.5f) << "\n";
+
+                  // constraints in lambdas
+                  auto twice = [](std::integral auto x) { return x * 2; };
+                  auto len = []<class T>(const T& c)
+                      requires requires { c.size(); }
+                  { return c.size(); };
+                  auto pick = []<std::floating_point T>(T a, T b) { return a < b ? a : b; };
+                  auto kind = [](auto x) {
+                      if constexpr (std::integral<decltype(x)>)
+                          return "integral";
+                      else
+                          return "other";
+                  };
+                  auto all = [](std::integral auto... xs) { return (0 + ... + xs); };
+                  auto head = []<class T>(T x)
+                      requires Small<T>
+                  { return x; };
+                  std::cout << twice(21) << " " << len(std::string("hello")) << " " << pick(2.5, 1.5) << "\n";
+                  std::cout << kind(1) << " " << kind(std::string("s")) << " " << all(1, 2, 3) << " " << head(7) << "\n";
+                  std::cout
+                      << std::invocable<
+                             decltype(twice),
+                             int> << std::invocable<decltype(twice), double> << std::invocable<decltype(pick), int, int> << std::invocable<decltype(pick), float, float> << "\n";
+                  return 0;
+              }
+        )cpp");
+}
+
 TEST(concepts_member_types) {
     like_gpp("concepts3", R"cpp(#include <concepts>
 #include <iostream>
