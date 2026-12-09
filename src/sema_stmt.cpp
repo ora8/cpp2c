@@ -303,7 +303,9 @@ void Sema::stmt_try(const ast::Stmt& s, std::vector<TStmt>& out) {
 void Sema::stmt_if(const ast::Stmt& s, std::vector<TStmt>& out) {
     if (s.flag) {  // `if constexpr`: the discarded branch is not checked (it may be invalid for this
                    // instance)
-        const ast::Stmt* taken = const_value(*s.e) ? s.s1.get() : s.s2.get();
+        bool cond = const_value(*s.e) != 0;
+        const ast::Stmt* taken = cond ? s.s1.get() : s.s2.get();
+        if (const ast::Stmt* other = cond ? s.s2.get() : s.s1.get()) note_unevaluated(*other);
         if (!taken) return;
         TStmt b = stmt_of(TSK::Block);
         b.body = sub(*taken);
@@ -755,7 +757,40 @@ void Sema::bind_ref(const std::string& local, const Type& t, bool c, const TExpr
 
 // ----- Functions -------------------------------------------------------------
 
+namespace {
+
+/// Declarations of variables that are only named in unevaluated operands (`decltype(x)`):
+/// in C they would be unused.
+void mark_maybe_unused(std::vector<TStmt>& stmts, const std::set<std::string>& names) {
+    for (auto& s : stmts) {
+        if (s.kind == TSK::Decl && names.count(s.name)) s.maybe_unused = true;
+        mark_maybe_unused(s.body, names);
+        mark_maybe_unused(s.els, names);
+        mark_maybe_unused(s.init_stmts, names);
+        for (auto& c : s.catches) mark_maybe_unused(c.body, names);
+    }
+}
+
+}  // namespace
+
 TFunction Sema::check_function(FnId fid) {
+    struct Restore {
+        std::set<std::string>& ref;
+        std::set<std::string> saved;
+        ~Restore() { ref = std::move(saved); }
+    } restore{unevaluated_names_, std::exchange(unevaluated_names_, {})};
+    TFunction tf = check_function_body(fid);
+    if (!unevaluated_names_.empty()) {
+        mark_maybe_unused(tf.body, unevaluated_names_);
+        for (const auto& [name, ty] : tf.params)
+            if (unevaluated_names_.count(name) &&
+                std::ranges::find(tf.unused_params, name) == tf.unused_params.end())
+                tf.unused_params.push_back(name);
+    }
+    return tf;
+}
+
+TFunction Sema::check_function_body(FnId fid) {
     const Func f = funcs_[fid];
     bool has_this = f.cls && !f.is_static;
     cx_ = Ctx{};

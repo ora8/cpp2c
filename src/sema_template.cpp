@@ -14,6 +14,7 @@
 //    arguments (deduction, without conversions).
 
 #include <algorithm>
+#include <cstdio>
 #include <functional>
 #include <memory>
 #include <utility>
@@ -144,6 +145,8 @@ struct Subst {
                 return r;
             case AType::Ptr:
             case AType::Ref: r.inner = make_ref_count_ptr<const AType>(type(*t.inner)); return r;
+            case AType::Decltype: r.len_expr = share(expr(*t.len_expr)); return r;
+            case AType::Auto: r.targs = targs(t.targs); return r;
             case AType::Array: {
                 r.inner = make_ref_count_ptr<const AType>(type(*t.inner));
                 if (t.len_expr) r.len_expr = share(expr(*t.len_expr));
@@ -351,6 +354,27 @@ struct Subst {
             return r;
         }
 
+        /// `requires (T a) { ... }`: parameters and requirements are substituted.
+        ExprP expr_requires(const Expr& e) {
+            RequiresExpr n;
+            auto saved = s.fn_packs;
+            n.params = s.params(e.req->params);
+            for (const auto& q : e.req->reqs) {
+                Requirement x;
+                x.kind = q.kind;
+                x.span = q.span;
+                if (q.expr) x.expr = share(s.expr(*q.expr));
+                if (q.kind == Requirement::Type) x.type = s.type(q.type);
+                x.concept_name = q.concept_name;
+                x.concept_args = s.targs(q.concept_args);
+                n.reqs.push_back(std::move(x));
+            }
+            s.fn_packs = saved;
+            ExprP r = expr_default(e);
+            r->req = make_ref_count_ptr<const RequiresExpr>(std::move(n));
+            return r;
+        }
+
         ExprP expr_scoped(const Expr& e) {
             ExprP r = expr_default(e);
             if (e.type().kind != AType::TemplateId) r->s1 = s.rename(e.s1);
@@ -500,6 +524,7 @@ struct Subst {
         r.is_deleted = f.is_deleted;
         r.is_static = f.is_static;
         r.is_final = f.is_final;
+        if (f.constraint) r.constraint = expr(*f.constraint);
         r.ns = f.ns;
         r.span = f.span;
         return r;
@@ -522,6 +547,7 @@ struct Subst {
         r.is_default = c.is_default;
         r.is_explicit = c.is_explicit;
         r.is_deleted = c.is_deleted;
+        if (c.constraint) r.constraint = expr(*c.constraint);
         r.span = c.span;
         return r;
     }
@@ -616,6 +642,10 @@ CompileError with_context(const CompileError& e, const std::string& ctx) {
 class Sema::ConstEval : public ast::ExprVisitor<int64_t> {
 public:
     explicit ConstEval(Sema& s) : s_(s) {}
+
+    int64_t expr_concept_id(const Expr& e) { return s_.concept_satisfied(e.s1, e.targs, e.span) ? 1 : 0; }
+    int64_t expr_requires(const Expr& e) { return s_.requires_satisfied(*e.req) ? 1 : 0; }
+    int64_t expr_trait(const Expr& e) { return s_.trait_value(e) ? 1 : 0; }
 
     // `K<N - 1>::value` – static constant, also of a template instance
     int64_t expr_scoped(const Expr& e) {
@@ -839,6 +869,11 @@ ClassId Sema::instantiate_class(const std::string& name, const std::vector<Templ
     std::vector<TemplateValue> vals = template_values(*ct.params, args, span, name);
     std::string key = template_key(vals);
     if (auto f = ct.instances.find(key); f != ct.instances.end()) return f->second;
+    if (!constraint_ok(ct.decl->constraint.get(), *ct.params, vals, template_display(name, vals), span)) {
+        fail(
+            "`" + template_display(name, vals) + "`: the constraints of the class template are not satisfied",
+            span);
+    }
 
     std::string c_name = c_flat(name) + "_" + key;
     while (class_ids_.count(c_name)) c_name += "_";
@@ -1119,7 +1154,7 @@ FnId Sema::instantiate_function(const std::string& name, size_t index, const std
     try {
         f.params = resolve_params(fd.params);
         f.auto_ret = fd.ret.kind == AType::Auto;
-        f.ret = f.auto_ret ? Type::void_() : resolve_type(fd.ret, fd.span);
+        f.ret = f.auto_ret ? Type::void_() : ret_type(fd, f.params);
     } catch (const CompileError& e) {
         throw with_context(e, ctx);
     }
@@ -1295,9 +1330,285 @@ std::vector<FnId> Sema::template_candidates(const std::string& name, bool has_ta
     for (size_t k = 0; k < it->second.size(); ++k) {
         const FuncTemplate ft = it->second[k];
         if (auto vals = deduce_args(ft.decl->params, *ft.params, has_targs, targs, args, span)) {
-            out.push_back(instantiate_function(name, k, *vals, span));
+            if (!constraint_ok(ft.decl->constraint.get(), *ft.params, *vals, template_display(name, *vals),
+                               span))
+                continue;
+            FnId f = instantiate_function(name, k, *vals, span);
+            funcs_[f].constraint_atoms = constraint_atoms(ft.decl->constraint.get(), *ft.params, *vals);
+            out.push_back(f);
         }
     }
+    return out;
+}
+
+// ----- Constraints (concepts and `requires`) ------------------------------------------
+
+namespace {
+
+/// Bindings of template parameters to values (a pack takes the remaining values).
+Subst bind_params(const std::vector<TemplateParam>& params, const std::vector<TemplateValue>& vals) {
+    Subst s;
+    for (size_t i = 0; i < params.size(); ++i) {
+        if (params[i].is_pack && !(i < vals.size() && vals[i].is_pack)) {
+            TemplateValue pack;
+            pack.is_pack = true;
+            pack.is_type = params[i].is_type;
+            for (size_t j = i; j < vals.size(); ++j) pack.elems.push_back(vals[j]);
+            s.b[params[i].name] = pack;
+            break;
+        }
+        if (i < vals.size()) s.b[params[i].name] = vals[i];
+    }
+    return s;
+}
+
+/// Restores the context after a tentative check (expressions of a requires expression
+/// or `decltype`: their code is not used).
+struct SavedCtx {
+    Ctx& ref;
+    Ctx saved;
+    explicit SavedCtx(Ctx& c) : ref(c), saved(c) {}
+    ~SavedCtx() { ref = std::move(saved); }
+};
+
+}  // namespace
+
+Type Sema::member_type(ClassId c, const std::string& name, Span span) {
+    const Class& k = classes_[c];
+    std::string owner = k.tmpl ? *k.tmpl : k.key;
+    auto it = member_types_ ? member_types_->find(owner + "::" + name) : decltype(member_types_->end()){};
+    if (!member_types_ || it == member_types_->end())
+        fail("`" + k.name + "` has no member type `" + name + "`", span);
+    if (!k.tmpl) return resolve_type(it->second, span);
+    const ClassTemplate& ct = class_templates_.at(*k.tmpl);
+    return resolve_type(bind_params(*ct.params, k.targs).type(it->second), span);
+}
+
+bool Sema::constraint_ok(const Expr* c, const std::vector<TemplateParam>& params,
+                         const std::vector<TemplateValue>& vals, const std::string& what, Span span) {
+    (void)span;
+    if (!c) return true;
+    bool ok = false;
+    try {
+        ExprP e = bind_params(params, vals).expr(*c);
+        ok = eval_constraint(*e);
+    } catch (const CompileError&) {
+        ok = false;  // substitution failure: not satisfied
+    }
+    if (!ok) constraint_failure_ = "the constraints of `" + what + "` are not satisfied";
+    return ok;
+}
+
+bool Sema::eval_constraint(const Expr& e) {
+    if (e.kind == EK::Binary && (e.bop == BinOp::And || e.bop == BinOp::Or)) {
+        bool l = eval_constraint(*e.a);
+        if (e.bop == BinOp::And ? !l : l) return l;  // short-circuit: the rest is not checked
+        return eval_constraint(*e.b);
+    }
+    if (e.kind == EK::ConceptId) return concept_satisfied(e.s1, e.targs, e.span);
+    try {
+        return const_value(e) != 0;
+    } catch (const CompileError&) {
+        return false;
+    }
+}
+
+bool Sema::concept_satisfied(const std::string& name, const std::vector<TemplateArg>& targs, Span span) {
+    std::vector<TemplateValue> vals;
+    try {
+        for (const auto& a : targs) {
+            if (a.is_type)
+                vals.push_back(TemplateValue{true, resolve_type(a.type, span), 0, false, {}});
+            else
+                vals.push_back(TemplateValue{false, Type::of(Prim::Long), const_value(*a.value), false, {}});
+        }
+    } catch (const CompileError&) {
+        return false;  // e.g. `typename T::value_type` of a T without it
+    }
+    return concept_satisfied(name, vals, span);
+}
+
+bool Sema::concept_satisfied(const std::string& name, const std::vector<TemplateValue>& vals, Span span) {
+    auto it = concepts_.find(name);
+    if (it == concepts_.end()) fail("unknown concept `" + name + "`", span);
+    const ConceptInfo& ci = it->second;
+    size_t fixed = ci.params->size() - (!ci.params->empty() && ci.params->back().is_pack ? 1 : 0);
+    if (vals.size() < fixed || (vals.size() > ci.params->size() && fixed == ci.params->size()))
+        fail("wrong number of arguments for the concept `" + name + "`", span);
+    std::string key = name + "<" + template_key(vals) + ">";
+    if (auto c = concept_cache_.find(key); c != concept_cache_.end()) return c->second;
+    if (constraint_depth_ > 64) fail("the concept `" + name + "` refers to itself", span);
+    ++constraint_depth_;
+    struct Depth {
+        int& d;
+        ~Depth() { --d; }
+    } depth{constraint_depth_};
+    SavedCtx saved(cx_);
+    cx_ = Ctx{};
+    enter_ns(ci.ns, ci.span);
+    bool ok;
+    try {
+        ExprP e = bind_params(*ci.params, vals).expr(*ci.body);
+        ok = eval_constraint(*e);
+    } catch (const CompileError&) {
+        ok = false;
+    }
+    concept_cache_[key] = ok;
+    return ok;
+}
+
+bool Sema::requires_satisfied(const ast::RequiresExpr& r) {
+    SavedCtx saved(cx_);
+    std::string ns = cx_.ns;
+    int tu = cx_.tu;
+    cx_ = Ctx{};
+    cx_.ns = ns;
+    cx_.tu = tu;
+    try {
+        for (const auto& p : resolve_params(r.params)) {
+            if (!p.name) continue;
+            if (p.ty.is(TypeKind::Ref))
+                declare_local(*p.name, p.ty.elem(), p.ty.konst, LocalMode::Deref, p.span, true);
+            else
+                declare_local(*p.name, p.ty, p.konst, p.ty.is_class() ? LocalMode::Deref : LocalMode::Direct,
+                              p.span);
+        }
+    } catch (const CompileError&) {
+        return false;
+    }
+    for (const auto& q : r.reqs) {
+        try {
+            switch (q.kind) {
+                case Requirement::Simple: expr(*q.expr); break;
+                case Requirement::Type: resolve_type(q.type, q.span); break;
+                case Requirement::Nested:
+                    if (!eval_constraint(*q.expr)) return false;
+                    break;
+                case Requirement::Compound: {
+                    TExprP v = expr(*q.expr);
+                    if (q.concept_name.empty()) break;
+                    // the type is `decltype((expr))`
+                    Type t = v->xvalue   ? Type::rref(v->ty, v->konst)
+                             : v->lvalue ? Type::ref(v->ty, v->konst)
+                                         : v->ty;
+                    std::vector<TemplateValue> vals{TemplateValue{true, t, 0, false, {}}};
+                    for (const auto& a : q.concept_args) {
+                        if (a.is_type)
+                            vals.push_back(TemplateValue{true, resolve_type(a.type, q.span), 0, false, {}});
+                        else
+                            vals.push_back(
+                                TemplateValue{false, Type::of(Prim::Long), const_value(*a.value), false, {}});
+                    }
+                    if (!concept_satisfied(q.concept_name, vals, q.span)) return false;
+                    break;
+                }
+            }
+        } catch (const CompileError&) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Built-in type traits for `<concepts>` (`__is_same(T, U)`, ...).
+bool Sema::trait_value(const Expr& e) {
+    std::vector<Type> ts;
+    for (const auto& a : e.targs) ts.push_back(resolve_type(a.type, e.span));
+    auto want = [&](size_t n) {
+        if (ts.size() != n) fail("`" + e.s1 + "` takes " + std::to_string(n) + " type(s)", e.span);
+    };
+    const std::string& n = e.s1;
+    auto is_unsigned = [](const Type& t) {
+        switch (t.prim) {
+            case Prim::Bool:
+            case Prim::UChar:
+            case Prim::UShort:
+            case Prim::UInt:
+            case Prim::ULong:
+            case Prim::ULLong: return true;
+            default: return false;
+        }
+    };
+    if (n == "__is_same") {
+        want(2);
+        return ts[0] == ts[1] && ts[0].konst == ts[1].konst;
+    }
+    if (n == "__is_base_of") {
+        want(2);
+        if (!ts[0].is_class() || !ts[1].is_class()) return false;
+        for (std::optional<ClassId> c = ts[1].cls; c; c = classes_[*c].base)
+            if (*c == ts[0].cls) return true;
+        return false;
+    }
+    if (n == "__is_convertible") {
+        want(2);
+        if (ts[0].is_void() || ts[1].is_void()) return ts[0].is_void() && ts[1].is_void();
+        auto v = mk(TKind::Lit, ts[0].unref());
+        v->lvalue = ts[0].is(TypeKind::Ref) && !ts[0].rvalue;
+        v->konst = ts[0].is(TypeKind::Ref) && ts[0].konst;
+        if (rank(v, ts[1])) return true;
+        return ts[1].unref().is_class() && !v->ty.is_class() &&
+               converting_ctor(v, ts[1].unref().cls).has_value();
+    }
+    want(1);
+    const Type& t = ts[0];
+    const Type& u = t.unref();
+    if (n == "__is_integral") return u.is_integer() && !u.is_enum();
+    if (n == "__is_floating_point") return u.is_arith() && !u.is_integer();
+    if (n == "__is_arithmetic") return u.is_arith() && !u.is_enum();
+    if (n == "__is_signed") return u.is_arith() && !u.is_enum() && !is_unsigned(u);
+    if (n == "__is_unsigned") return u.is_integer() && !u.is_enum() && is_unsigned(u);
+    if (n == "__is_class") return t.is_class();
+    if (n == "__is_enum") return t.is_enum();
+    if (n == "__is_pointer") return t.is(TypeKind::Ptr);
+    if (n == "__is_reference") return t.is(TypeKind::Ref);
+    if (n == "__is_default_constructible") {
+        if (!t.is_class()) return !t.is(TypeKind::Ref) && !t.is_void();
+        for (FnId f : classes_[t.cls].ctors)
+            if (std::ranges::all_of(funcs_[f].params, [](const Param& p) { return p.def != nullptr; }) &&
+                !funcs_[f].is_deleted)
+                return !classes_[t.cls].is_abstract;
+        return false;
+    }
+    fail("unknown type trait `" + n + "`", e.span);
+}
+
+/// Normal form of a constraint for the choice between overloads: the conjunction of its
+/// atoms, with concepts expanded. An atom of a concept is identified by its place in the
+/// concept and the arguments; other atoms by their place in the template.
+void Sema::atoms_of(const Expr& e, const void* sub, const std::string& key, std::set<std::string>& out) {
+    const Subst& s = *static_cast<const Subst*>(sub);
+    if (e.kind == EK::Binary && e.bop == BinOp::And) {
+        atoms_of(*e.a, sub, key, out);
+        atoms_of(*e.b, sub, key, out);
+        return;
+    }
+    if (e.kind == EK::ConceptId) {
+        try {
+            std::vector<TemplateValue> vals;
+            for (const auto& a : s.targs(e.targs)) {
+                if (!a.is_type) throw CompileError("", e.span);
+                vals.push_back(TemplateValue{true, resolve_type(a.type, e.span), 0, false, {}});
+            }
+            const ConceptInfo& ci = concepts_.at(e.s1);
+            Subst inner = bind_params(*ci.params, vals);
+            atoms_of(*ci.body, &inner, e.s1 + "<" + template_key(vals) + ">", out);
+            return;
+        } catch (const CompileError&) {
+        } catch (const std::out_of_range&) {
+        }
+    }
+    char addr[32];
+    std::snprintf(addr, sizeof addr, "%p", static_cast<const void*>(&e));
+    out.insert(std::string(addr) + "@" + key);
+}
+
+std::set<std::string> Sema::constraint_atoms(const Expr* c, const std::vector<TemplateParam>& params,
+                                             const std::vector<TemplateValue>& vals) {
+    std::set<std::string> out;
+    if (!c) return out;
+    Subst s = bind_params(params, vals);
+    atoms_of(*c, &s, "", out);
     return out;
 }
 
@@ -1362,7 +1673,7 @@ FnId Sema::instantiate_member_template(ClassId c, size_t k, const std::vector<Te
             f.kind = FnKind::Method;
             f.params = resolve_params(item->func.params);
             f.auto_ret = item->func.ret.kind == AType::Auto;
-            f.ret = f.auto_ret ? Type::void_() : resolve_type(item->func.ret, item->func.span);
+            f.ret = f.auto_ret ? Type::void_() : ret_type(item->func, f.params);
             f.is_static = mt.func->is_static;
             f.is_const = mt.func->is_const;
             f.body = Body{nullptr, item->func.body.get()};
@@ -1403,7 +1714,11 @@ std::optional<std::vector<FnId>> Sema::method_candidates(ClassId cls, const std:
             const auto& fparams = (mt.def_func ? mt.def_func : mt.func)->params;
             const auto& params = mt.def_params ? *mt.def_params : *mt.params;
             if (auto vals = deduce_args(fparams, params, has_targs, targs, args, span)) {
-                out.push_back(instantiate_member_template(c, k, *vals, span));
+                const Expr* cons = mt.func->constraint.get();
+                if (!constraint_ok(cons, *mt.params, *vals, template_display(name, *vals), span)) continue;
+                FnId f = instantiate_member_template(c, k, *vals, span);
+                funcs_[f].constraint_atoms = constraint_atoms(cons, *mt.params, *vals);
+                out.push_back(f);
             }
         }
         if (found) return out;  // name hiding: do not look at base classes anymore
@@ -1420,7 +1735,12 @@ std::vector<FnId> Sema::ctor_template_candidates(ClassId c, const std::vector<TE
         const auto& fparams = (mt.def_ctor ? mt.def_ctor : mt.ctor)->params;
         const auto& params = mt.def_params ? *mt.def_params : *mt.params;
         if (auto vals = deduce_args(fparams, params, false, {}, args, span)) {
-            out.push_back(instantiate_member_template(c, k, *vals, span));
+            const Expr* cons = mt.ctor->constraint.get();
+            if (!constraint_ok(cons, *mt.params, *vals, template_display(classes_[c].name, *vals), span))
+                continue;
+            FnId f = instantiate_member_template(c, k, *vals, span);
+            funcs_[f].constraint_atoms = constraint_atoms(cons, *mt.params, *vals);
+            out.push_back(f);
         }
     }
     return out;
@@ -1725,6 +2045,7 @@ void Sema::declare_template_item(const Item& item) {
         }
         case IK::Globals: fail("variable templates are not supported", item.span);
         case IK::Enum: fail("enum templates do not exist", item.span);
+        case IK::Concept: fail("a concept is not declared like a template", item.span);
     }
 }
 

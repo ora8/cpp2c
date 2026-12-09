@@ -41,19 +41,23 @@ struct AType {
         Nested,      // nested class of a class template: `inner::name`, e.g. `List<T>::Node`
         Func,        // function type `R(Args...)` as a template argument (inner = R, targs = parameters)
         Enum,        // enumeration (name, qualified)
+        Decltype,    // `decltype(expr)`: the expression is in len_expr; paren = `decltype((expr))`
     };
     std::string name;                     // Class, TParam, TemplateId
     std::string len_param;                // array whose length is a template parameter `T a[N]`
     std::vector<TemplateArg> targs;       // TemplateId
     std::optional<uint64_t> len;          // Array (missing for `int a[] = {...}`)
     ref_count_ptr<const AType> inner;     // Ptr, Ref, Array
-    ref_count_ptr<const Expr> len_expr;   // array with a constant expression as length `T a[N + 1]`
+    ref_count_ptr<const Expr> len_expr;   // array with a constant expression as length `T a[N + 1]`;
+                                          // Decltype: the expression
     ref_count_ptr<const Type> resolved;   // Resolved
     Kind kind = Void;
     Prim prim = Prim::Int;                // PrimT
     bool konst = false;                   // Ptr/Ref: target is `const`
     bool rvalue = false;                  // Ref: `T&&`
     bool vol = false;  // the object of this type is `volatile` (pointee volatility is ignored)
+    bool paren = false;  // Decltype: the expression is in parentheses (`decltype((x))`: a reference)
+    // Auto with a type constraint (`Sortable auto x`): the concept in name, further arguments in targs
 
     // Definitions further below – `TemplateArg` must be complete for them.
     AType();
@@ -152,9 +156,28 @@ enum class EK : uint8_t {
     Throw,       // throw a; `throw;` (rethrow) without a
     BraceList,   // `{args}` as a function argument: initializes the parameter (`v.push_back({1, "a"})`)
     Sizeof,      // `sizeof(type)` (flag, type) or `sizeof a`
+    ConceptId,   // `Concept<targs>` (s1 = qualified name): true if satisfied
+    Requires,    // `requires (params) { requirements }` (req): true if all are valid
+    Trait,       // `__is_same(T, U)` (s1 = name, targs = types): built-in type trait
+};
+
+/// One requirement of a requires expression.
+struct Requirement {
+    enum Kind : uint8_t {
+        Simple,    // `expr;`: valid expression
+        Type,      // `typename T::x;`: valid type (type)
+        Compound,  // `{ expr } -> Concept<args>;`: valid, and its type satisfies the concept
+        Nested,    // `requires constraint;`
+    } kind = Simple;
+    ref_count_ptr<const Expr> expr;
+    AType type;                             // Type
+    std::string concept_name;               // Compound with `->` (qualified); empty: none
+    std::vector<TemplateArg> concept_args;  // further arguments after the expression's type
+    Span span;
 };
 
 struct Lambda;
+struct RequiresExpr;
 
 /// Fields ordered by size, small ones last: this avoids most padding bytes.
 struct Expr {
@@ -166,6 +189,7 @@ struct Expr {
     std::vector<TemplateArg> targs;
     ExprP a, b, c;
     ref_count_ptr<const Lambda> lambda;  // Lambda
+    ref_count_ptr<const RequiresExpr> req;  // Requires
     uint64_t ival = 0;
     double fval = 0;
     Span span;
@@ -284,6 +308,7 @@ struct FuncDecl {
          is_static = false;
     bool is_deleted = false;  // `= delete`
     bool is_final = false;    // `final`: cannot be overridden
+    ExprP constraint;         // template: its constraints (`requires`, `template <C T>`, `C auto x`)
     std::string ns;           // free function: the namespace it is declared in (`a::b`; empty: global)
     Span span;
 };
@@ -302,6 +327,7 @@ struct CtorDecl {
     bool is_default = false;
     bool is_explicit = false;  // `explicit`: no implicit conversion through this constructor
     bool is_deleted = false;   // `= delete`
+    ExprP constraint;          // constructor template: its constraints
     Span span;
 };
 
@@ -322,6 +348,11 @@ struct Capture {
 };
 
 /// A lambda expression; sema turns it into a closure class with an `operator()`.
+struct RequiresExpr {
+    std::vector<ParamDecl> params;
+    std::vector<Requirement> reqs;
+};
+
 struct Lambda {
     enum Default : uint8_t { None, Copy, Ref } def = None;  // `[=]`, `[&]`
     std::vector<Capture> captures;
@@ -378,6 +409,7 @@ struct ClassDecl {
     bool forward = false;
     std::optional<BaseSpec> base;
     std::vector<Member> members;
+    ExprP constraint;  // class template: its constraints
     Span span;
 };
 
@@ -388,6 +420,7 @@ enum class IK {
     Globals,         // globals
     StaticFieldDef,  // ty class_name::name init
     Enum,            // enm
+    Concept,         // `template <...> concept name = constraint;` (name, tparams, constraint)
 };
 
 enum class OOK { Method, Ctor, Dtor };
@@ -406,6 +439,7 @@ struct Item {
     DtorDecl dtor;
     std::vector<VarDecl> globals;
     ref_count_ptr<const EnumDecl> enm;  // Enum
+    ref_count_ptr<const Expr> constraint;  // Concept
     std::string name;
     AType ty;
     Init init;
@@ -424,6 +458,9 @@ struct Program {
     /// Their internal names (`static`, anonymous namespace) are in the namespace `_tuN`
     /// inside the enclosing one, visible only from that source file (see `hidden_ns`).
     std::vector<int> file_tu;
+    /// Type aliases declared in classes and class templates (`Class::name` → type), for
+    /// `typename T::name` in templates. Those of class templates mention their parameters.
+    std::map<std::string, AType> member_types;
 };
 
 /// The namespace of the internal names of source file `tu` inside the namespace `ns`.

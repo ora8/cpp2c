@@ -1807,6 +1807,288 @@ TEST(own_test_framework_header) {
 
 TEST_MAIN
 
+// ----- decltype, concepts and requires ---------------------------------------------
+
+TEST(decltype_types) {
+    like_gpp("decltype", R"cpp(#include <iostream>
+#include <string>
+#include <vector>
+
+                               template <class A, class B>
+                               auto add(A a, B b) -> decltype(a + b) {
+                                   return a + b;
+                               }
+
+                               struct P {
+                                   int x;
+                                   double y;
+                               };
+
+                               int main() {
+                                   int i = 3;
+                                   int& r = i;
+                                   decltype(i) j = 4;
+                                   decltype(r) k = i;  // int&
+                                   k = 10;
+                                   decltype((j)) m = j;  // int&
+                                   m = 7;
+                                   std::cout << i << " " << j << "\n";
+                                   auto s = add(1, 2.5);
+                                   std::cout << s << " " << sizeof(decltype(add(1, 2))) << "\n";
+                                   std::vector<decltype(i)> v{1, 2, 3};
+                                   P p{1, 2.5};
+                                   decltype(p.y) d = p.y * 2;
+                                   std::cout << v.size() << " " << d << "\n";
+                                   std::string str = "hi";
+                                   decltype(str) t = str + "!";
+                                   std::cout << t << "\n";
+                                   return 0;
+                               }
+    )cpp");
+}
+
+TEST(concepts) {
+    like_gpp("concepts", R"cpp(#include <concepts>
+#include <iostream>
+#include <string>
+#include <vector>
+
+                               template <class T>
+                               concept Number = std::integral<T> || std::floating_point<T>;
+
+                               template <class T>
+                               concept HasSize = requires(const T& t) {
+                                   { t.size() } -> std::convertible_to<size_t>;
+                               };
+
+                               template <class T>
+                               concept Printable = requires(std::ostream& os, const T& t) { os << t; };
+
+                               template <Number T>
+                               T twice(T x) {
+                                   return x + x;
+                               }
+
+                               template <class T>
+                                   requires HasSize<T>
+                               size_t count(const T& c) {
+                                   return c.size();
+                               }
+
+                               // overloads chosen by their constraints
+                               template <class T>
+                               std::string kind(const T&) {
+                                   return "something";
+                               }
+                               template <std::integral T>
+                               std::string kind(const T&) {
+                                   return "integral";
+                               }
+                               template <std::signed_integral T>
+                               std::string kind(const T&) {
+                                   return "signed integral";
+                               }
+                               template <std::floating_point T>
+                               std::string kind(const T&) {
+                                   return "floating point";
+                               }
+
+                               // abbreviated function templates
+                               void show(const Printable auto& x) {
+                                   std::cout << "[" << x << "]\n";
+                               }
+                               auto sum(Number auto a, Number auto b) {
+                                   return a + b;
+                               }
+
+                               template <class T>
+                               void describe(const T& x) {
+                                   if constexpr (HasSize<T>)
+                                       std::cout << "size " << x.size() << "\n";
+                                   else
+                                       std::cout << "no size\n";
+                               }
+
+                               template <class T>
+                               T clamp_to(T v, T lo, T hi)
+                                   requires std::totally_ordered<T>
+                               {
+                                   return v < lo ? lo : (hi < v ? hi : v);
+                               }
+
+                               template <Number T>
+                               class Acc {
+                               public:
+                                   void add(T v) { total_ += v; }
+                                   T total() const { return total_; }
+
+                               private:
+                                   T total_{};
+                               };
+
+                               struct Point {
+                                   int x, y;
+                               };
+
+                               int main() {
+                                   std::cout << twice(21) << " " << twice(1.25) << "\n";
+                                   std::vector<int> v{1, 2, 3};
+                                   std::string s = "hello";
+                                   std::cout << count(v) << " " << count(s) << "\n";
+                                   std::cout << kind(1u) << ", " << kind(-1) << ", " << kind(2.0) << ", " << kind(s) << "\n";
+                                   show(42);
+                                   show(std::string("text"));
+                                   std::cout << sum(1, 2.5) << "\n";
+                                   describe(v);
+                                   describe(Point{1, 2});
+                                   std::cout << clamp_to(15, 0, 10) << " " << clamp_to(-3, 0, 10) << "\n";
+                                   Acc<double> a;
+                                   a.add(1.5);
+                                   a.add(2);
+                                   std::cout << a.total() << "\n";
+                                   std::cout << Number<int> << " " << Number<std::string> << " "
+                                             << HasSize<Point> << " " << std::same_as<int, int> << " "
+                                             << std::derived_from<int, int> << "\n";
+                                   constexpr bool ok = requires { twice(1); };
+                                   std::cout << ok << "\n";
+                                   return 0;
+                               }
+    )cpp");
+}
+
+TEST(concepts_members_and_packs) {
+    like_gpp("concepts2", R"cpp(#include <concepts>
+#include <iostream>
+#include <string>
+
+                                template <class F>
+                                    requires std::invocable<F, int>
+                                int apply(F f, int x) {
+                                    return f(x);
+                                }
+
+                                template <class F, class... Args>
+                                    requires std::invocable<F, Args...>
+                                void call(F f, Args... args) {
+                                    f(args...);
+                                }
+
+                                class Box {
+                                public:
+                                    template <std::integral T>
+                                    explicit Box(T v) : s_("int " + std::to_string(v)) {}
+                                    template <std::floating_point T>
+                                    explicit Box(T v) : s_("double") {
+                                        (void)v;
+                                    }
+
+                                    template <class T>
+                                        requires std::convertible_to<T, std::string>
+                                    void set(const T& t) {
+                                        s_ = t;
+                                    }
+
+                                    template <std::integral T>
+                                    void set(T v) {
+                                        s_ = "n=" + std::to_string(v);
+                                    }
+
+                                    const std::string& str() const { return s_; }
+
+                                private:
+                                    std::string s_;
+                                };
+
+                                template <class T>
+                                struct Wrapper {
+                                    T v;
+                                    template <class U>
+                                        requires std::same_as<T, U>
+                                    bool same(const U& u) const {
+                                        return v == u;
+                                    }
+                                };
+
+                                template <class T>
+                                concept Shape = requires(const T& s) {
+                                    { s.area() } -> std::floating_point;
+                                    s.name();
+                                };
+
+                                struct Sq {
+                                    double a;
+                                    double area() const { return a * a; }
+                                    std::string name() const { return "square"; }
+                                };
+
+                                void print(const Shape auto& s) {
+                                    std::cout << s.name() << " " << s.area() << "\n";
+                                }
+
+                                int main() {
+                                    std::cout << apply([](int v) { return v * 3; }, 5) << "\n";
+                                    call([](int a, double b) { std::cout << a + b << "\n"; }, 1, 2.5);
+                                    Box b1(7), b2(2.5);
+                                    std::cout << b1.str() << " " << b2.str() << "\n";
+                                    b1.set("text");
+                                    std::cout << b1.str() << "\n";
+                                    b1.set(5);
+                                    std::cout << b1.str() << "\n";
+                                    Wrapper<int> w{3};
+                                    std::cout << w.same(3) << w.same(4) << "\n";
+                                    print(Sq{2});
+                                    std::cout << Shape<Sq> << Shape<int> << "\n";
+                                    return 0;
+                                }
+    )cpp");
+}
+
+TEST(concepts_member_types) {
+    like_gpp("concepts3", R"cpp(#include <concepts>
+#include <iostream>
+
+                                template <class T>
+                                concept Container = requires(T c) {
+                                    typename T::value_type;
+                                    { c.size() } -> std::convertible_to<int>;
+                                };
+
+                                template <class T>
+                                class Bag {
+                                public:
+                                    using value_type = T;
+                                    struct Node {
+                                        T v;
+                                    };
+                                    int size() const { return 2; }
+                                    T first() const { return T{}; }
+                                };
+
+                                struct Plain {
+                                    using value_type = double;
+                                    int size() const { return 1; }
+                                };
+
+                                template <Container C>
+                                typename C::value_type zero(const C&) {
+                                    return typename C::value_type{};
+                                }
+
+                                template <class T>
+                                typename T::Node make(int v) {
+                                    return typename T::Node{v};
+                                }
+
+                                int main() {
+                                    std::cout << Container<Bag<int>> << Container<Plain> << Container<int> << "\n";
+                                    Bag<int> b;
+                                    std::cout << zero(b) << " " << zero(Plain{}) + 0.5 << "\n";
+                                    std::cout << make<Bag<int>>(5).v << "\n";
+                                    return 0;
+                                }
+    )cpp");
+}
+
 // ----- Several source files ------------------------------------------------------
 
 // Headers included by several files are translated once; `static` names, `const` globals

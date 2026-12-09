@@ -683,12 +683,14 @@ std::optional<std::vector<int>> Sema::score(FnId f, const TExprP* obj, const std
 
 FnId Sema::pick(const std::vector<Scored>& cands, const std::string& what, const std::vector<TExprP>& args,
                 Span span) const {
+    std::string why = std::exchange(constraint_failure_, "");
     if (cands.empty()) {
         std::string types;
         for (size_t i = 0; i < args.size(); ++i)
             types += (i ? ", " : "") +
                      (args[i]->kind == TKind::BraceArgs ? std::string("{...}") : type_name(args[i]->ty));
-        fail("no matching overload of `" + what + "` for (" + types + ")", span);
+        fail("no matching overload of `" + what + "` for (" + types + ")" + (why.empty() ? "" : ": " + why),
+             span);
     }
     auto not_worse = [](const std::vector<int>& r, const std::vector<int>& s) {
         if (r.size() != s.size()) return false;
@@ -722,7 +724,12 @@ FnId Sema::pick(const std::vector<Scored>& cands, const std::string& what, const
                     if (level == 0 ? !f.from_template : (f.from_template && !f.from_variadic)) pick_set.push_back(c.f);
                 }
                 if (pick_set.size() == 1) return pick_set[0];
-                if (!pick_set.empty()) break;
+                if (!pick_set.empty()) {
+                    // equally good templates: the more constrained one (C++20)
+                    if (level == 1)
+                        if (auto m = most_constrained(pick_set)) return *m;
+                    break;
+                }
             }
         }
     }
@@ -1093,6 +1100,29 @@ TExprP Sema::expr_str(const ast::Expr& e) {
 
 TExprP Sema::expr_bool(const ast::Expr& e) {
     return mk_text(TKind::Lit, e.flag ? "true" : "false", Type::of(Prim::Bool));
+}
+
+// `Concept<T>`, `requires { ... }` and `__is_same(T, U)` are constants of type bool.
+TExprP Sema::expr_concept_id(const ast::Expr& e) {
+    return mk_text(TKind::Lit, concept_satisfied(e.s1, e.targs, e.span) ? "true" : "false",
+                   Type::of(Prim::Bool));
+}
+TExprP Sema::expr_requires(const ast::Expr& e) {
+    return mk_text(TKind::Lit, requires_satisfied(*e.req) ? "true" : "false", Type::of(Prim::Bool));
+}
+TExprP Sema::expr_trait(const ast::Expr& e) {
+    return mk_text(TKind::Lit, trait_value(e) ? "true" : "false", Type::of(Prim::Bool));
+}
+
+std::optional<FnId> Sema::most_constrained(const std::vector<FnId>& fs) const {
+    auto subsumes = [&](FnId a, FnId b) {  // a's constraints imply b's, and a has more
+        const auto& x = funcs_[a].constraint_atoms;
+        const auto& y = funcs_[b].constraint_atoms;
+        return x != y && std::ranges::includes(x, y);
+    };
+    for (FnId c : fs)
+        if (std::ranges::all_of(fs, [&](FnId o) { return o == c || subsumes(c, o); })) return c;
+    return std::nullopt;
 }
 
 TExprP Sema::expr_null(const ast::Expr&) { return mk_text(TKind::Lit, "NULL", Type::nullptr_()); }

@@ -330,6 +330,50 @@ p.write(42);  p.write<int>('A');  Log::twice<double>(1.25);  z.template advance<
   `virtual`. Every instance is only translated when it is used
   (`Box_d_convert_t0_i` for `Box<double>::convert<int>`).
 
+### Concepts, `requires` and `decltype`
+
+```cpp
+#include <concepts>
+
+template <class T>
+concept Number = std::integral<T> || std::floating_point<T>;
+
+template <class T>
+concept Container = requires(const T& c) {
+    typename T::value_type;
+    { c.size() } -> std::convertible_to<size_t>;
+};
+
+template <Number T> T twice(T x) { return x + x; }          // type constraint
+template <class T> requires Container<T> size_t count(const T& c) { return c.size(); }
+void show(const Number auto& x) { std::cout << x; }        // abbreviated template
+
+template <class T> std::string kind(T) { return "something"; }
+template <std::integral T> std::string kind(T) { return "integral"; }
+template <std::signed_integral T> std::string kind(T) { return "signed"; }  // most constrained wins
+
+template <class A, class B>
+auto add(A a, B b) -> decltype(a + b) { return a + b; }
+```
+
+Constraints are checked when template arguments are deduced: a function template whose
+constraints are not satisfied is no candidate, a class template reports an error. Of equally
+good overloads, the one whose constraints subsume the others' is chosen (concepts are expanded
+into their parts for this, as in C++). A requires expression checks its requirements
+(`expr;`, `typename T::name;`, `{ expr } -> Concept;`, `requires constraint;`) without
+generating code; `Concept<T>` and `requires { ... }` are also `bool` constants, e.g. in
+`if constexpr`. `<concepts>` has `same_as`, `derived_from`, `convertible_to`, `integral`,
+`signed_integral`, `unsigned_integral`, `floating_point`, `default_initializable`,
+`equality_comparable`, `totally_ordered`, `invocable` and `predicate`.
+
+`decltype(x)` gives the declared type of a variable (a reference stays one), `decltype((x))`
+and `decltype(expr)` the type of the expression (`T&` for an lvalue). `typename T::name` names
+a nested class or a member type (`using value_type = T;`) of a template argument.
+
+Not supported: `decltype(auto)`, constrained parameter packs (`template <Concept... Ts>`),
+constraints in lambdas and on non-template members of class templates (`void f() requires C<T>`
+is accepted there, but not checked).
+
 ## Standard library: strings, vectors, string streams, `std::format` and `std::print`
 
 ```cpp
@@ -749,7 +793,7 @@ specializations, several packs in one function template, the general comma opera
 (only in fold expressions), member class templates, specializations of member templates,
 methods of nested classes of a class template outside the class,
 dependent names of template parameters (`typename T::x`), multiple and virtual inheritance, `inline namespace`,
-`decltype`, concepts and `requires`, function pointer typedefs, enums inside functions or
+`decltype(auto)`, function pointer typedefs, enums inside functions or
 class templates, forward-declared enums, the limits of exceptions and move semantics listed above,
 `++`/`--` as overloaded operators, conversion operators other than `operator bool`, nested brace lists.
 

@@ -8,6 +8,7 @@
 #include "preprocessor.hpp"
 
 #include <deque>
+#include <functional>
 #include <map>
 #include <set>
 #include <unordered_set>
@@ -148,6 +149,18 @@ public:
         prog.namespaces.insert(namespaces_.begin(), namespaces_.end());
         prog.using_dirs = using_dirs_;
         prog.file_tu = file_tu_;
+        for (const auto& [q, a] : aliases_)
+            if (std::string owner = q.substr(0, q.rfind("::"));
+                a.tparams.empty() && q.find("::") != std::string::npos &&
+                (classes_.count(owner) || class_templates_.count(owner))) {
+                AType t = a.ty;
+                prog.member_types[q] = t;
+            }
+        for (const auto& [q, c] : class_alias_) {
+            AType t = AType::simple(AType::Class);
+            t.name = c;
+            prog.member_types[q] = t;
+        }
         for (const auto& [ns, m] : using_decls_) prog.using_decls[ns].insert(m.begin(), m.end());
         return prog;
     }
@@ -266,7 +279,9 @@ private:
             prog.items.push_back(std::move(it));
             return;
         }
-        prog.items.push_back(top_decl());
+        Item it = top_decl();
+        abbreviate(it);
+        prog.items.push_back(std::move(it));
     }
 
     // ----- Error recovery ----------------------------------------------------
@@ -474,6 +489,7 @@ private:
 
     // ----- Namespaces: names declared in a namespace are qualified (`test::Case`) -----
     std::vector<std::string> ns_stack_;  // enclosing namespaces, qualified (`a`, `a::b`)
+    NameSet concepts_;                   // qualified
     // Several source files (see `Program::file_tu`): the source file being parsed
     std::vector<int> file_tu_;
     int tu_ = 0;
@@ -576,6 +592,140 @@ private:
     bool is_class_template(const Token& t) const {
         return t.is_ident() && template_class(t.text).has_value();
     }
+    std::optional<std::string> concept_of(std::string_view n) const {
+        return resolve(n, [&](const std::string& q) { return concepts_.count(q) > 0; });
+    }
+    bool is_concept(const Token& t) const { return t.is_ident() && concept_of(t.text).has_value(); }
+    /// `Concept auto` or `Concept<args> auto` at peek(0): position of `auto` (0: none).
+    size_t constrained_auto() const {
+        if (!is_concept(peek())) return 0;
+        size_t k = peek(1).is_p(P::Lt) ? skip_angles(1) : 1;
+        return k && peek(k).is_kw(Kw::Auto) ? k : 0;
+    }
+
+    // ----- Constraints ---------------------------------------------------------
+
+    static ExprP conj(ExprP a, ExprP b) {
+        if (!a) return b;
+        if (!b) return a;
+        ExprP e = mk(EK::Binary, a->span);
+        e->bop = BinOp::And;
+        e->a = std::move(a);
+        e->b = std::move(b);
+        return e;
+    }
+
+    /// `Concept<T, args...>`: the constraint of `template <Concept<args...> T>` or `Concept<args...> auto`.
+    static ExprP concept_id(const std::string& name, const std::string& tparam,
+                            std::vector<TemplateArg> extra, Span sp) {
+        ExprP e = mk(EK::ConceptId, sp);
+        e->s1 = name;
+        TemplateArg first;
+        first.type = AType::simple(AType::TParam);
+        first.type.name = tparam;
+        e->targs.push_back(std::move(first));
+        for (auto& a : extra) e->targs.push_back(std::move(a));
+        e->has_targs = true;
+        return e;
+    }
+
+    /// After `requires`: a constraint, i.e. primary expressions joined by `&&` and `||`
+    /// (`requires Integral<T> && (sizeof(T) > 2)`).
+    ExprP requires_clause() {
+        int saved = no_gt_;
+        no_gt_ = 0;
+        ExprP e = binary(1);
+        no_gt_ = saved;
+        return e;
+    }
+
+    /// The constraints of a template header (`template <Concept T> requires ...`).
+    ExprP head_constraint(std::vector<ExprP>& param_constraints) {
+        ExprP c;
+        for (auto& p : param_constraints) c = conj(std::move(c), std::move(p));
+        param_constraints.clear();
+        if (eat_word("requires")) c = conj(std::move(c), requires_clause());
+        return c;
+    }
+
+    /// `requires (params) { requirements }` after `requires`.
+    ExprP requires_expr(Span sp) {
+        RequiresExpr r;
+        if (at(P::LParen)) r.params = params();
+        expect(P::LBrace);
+        while (!eat(P::RBrace)) {
+            if (peek().kind == TokKind::Eof) fail("`}` missing at the end of the requires expression", sp);
+            Requirement q;
+            q.span = span();
+            if (peek().is_kw(Kw::Typename)) {
+                q.kind = Requirement::Type;
+                if (!is_type_param(peek(1))) bump();  // `typename T::x` is read by base_type itself
+                q.type = cast_type();
+            } else if (eat(P::LBrace)) {
+                q.kind = Requirement::Compound;
+                q.expr = share(expr());
+                expect(P::RBrace);
+                skip_noexcept();
+                if (eat(P::Arrow)) {
+                    Span csp = span();
+                    auto c = peek().is_ident() ? concept_of(peek().text) : std::nullopt;
+                    if (!c) fail("a concept is expected after `->`, e.g. `-> std::convertible_to<int>`", csp);
+                    bump();
+                    q.concept_name = *c;
+                    if (at(P::Lt)) q.concept_args = template_args();
+                }
+            } else if (eat_word("requires")) {
+                q.kind = Requirement::Nested;
+                q.expr = share(requires_clause());
+            } else {
+                q.kind = Requirement::Simple;
+                q.expr = share(expr());
+            }
+            expect(P::Semi);
+            r.reqs.push_back(std::move(q));
+        }
+        ExprP e = mk(EK::Requires, sp);
+        e->req = make_ref_count_ptr<const RequiresExpr>(std::move(r));
+        return e;
+    }
+
+    /// `void f(auto x, Number auto y)` is a function template with invented parameters.
+    void abbreviate(Item& it) {
+        if (it.kind != IK::Function) return;
+        int n = 0;
+        ExprP cons;
+        std::function<AType(const AType&, const ParamDecl&)> fix = [&](const AType& t,
+                                                                       const ParamDecl& p) -> AType {
+            if (t.kind == AType::Auto) {
+                std::string name = "__auto" + std::to_string(++n);
+                TemplateParam tp;
+                tp.name = name;
+                tp.is_type = true;
+                tp.is_pack = p.is_pack;
+                tp.span = p.span;
+                if (!t.name.empty()) {
+                    if (p.is_pack) fail("constrained `auto...` parameters are not supported", p.span);
+                    cons = conj(std::move(cons), concept_id(t.name, name, t.targs, p.span));
+                }
+                it.tparams.push_back(std::move(tp));
+                AType r = AType::simple(AType::TParam);
+                r.name = name;
+                r.vol = t.vol;
+                return r;
+            }
+            if ((t.kind == AType::Ptr || t.kind == AType::Ref) && t.inner) {
+                AType r = t;
+                r.inner = make_ref_count_ptr<const AType>(fix(*t.inner, p));
+                return r;
+            }
+            return t;
+        };
+        for (auto& p : it.func.params) p.ty = fix(p.ty, p);
+        if (n == 0) return;
+        it.is_template = true;
+        it.func.constraint = conj(std::move(cons), std::move(it.func.constraint));
+        fn_templates_.insert(it.func.name.display());
+    }
 
     /// `peek(i)` is `<`: position right after the matching `>` (0 if there are no template arguments).
     size_t skip_angles(size_t i) const {
@@ -627,7 +777,8 @@ private:
         }
         if (is_enum(t) && peek(1).is_p(P::ColonColon)) return false;  // `Color::Red` is a value
         return is_type_keyword(t) || t.is_kw(Kw::Const) || t.is_ident("volatile") || is_class(t) ||
-               is_type_param(t) || is_alias(t) || is_enum(t) || t.is_ident("ostream");
+               is_type_param(t) || is_alias(t) || is_enum(t) || t.is_ident("ostream") ||
+               (t.is_ident("decltype") && peek(1).is_p(P::LParen)) || constrained_auto();
     }
 
     std::vector<TemplateArg> template_args() {
@@ -674,22 +825,36 @@ private:
 
     /// Parameters of a template header after `template <` (scope already created).
     /// Returns `true` for `template <>`.
-    bool template_params(std::vector<TemplateParam>& params) {
+    /// `constraints`: receives `C<T>` for each `template <C T>` (if given; otherwise an error).
+    bool template_params(std::vector<TemplateParam>& params, std::vector<ExprP>* constraints = nullptr) {
         bool explicit_spec = close_angle();  // `template<>`
         while (!explicit_spec) {
             TemplateParam p;
             p.span = span();
-            if (eat_kw(Kw::Typename) || eat_kw(Kw::Class)) {
+            std::optional<std::string> cname;
+            std::vector<TemplateArg> cargs;
+            if (is_concept(peek())) {  // `template <Concept T>`, `template <Concept<U> T>`
+                cname = concept_of(bump().text);
+                if (at(P::Lt)) cargs = template_args();
+                if (!constraints) fail("constrained template parameters are not supported here", p.span);
+            }
+            if (cname || eat_kw(Kw::Typename) || eat_kw(Kw::Class)) {
                 p.is_pack = eat(P::Ellipsis);
                 p.is_type = true;
                 p.name = ident();
                 tparams_.back()[p.name] = true;
+                if (cname) {
+                    if (p.is_pack) fail("constrained parameter packs are not supported", p.span);
+                    constraints->push_back(concept_id(*cname, p.name, std::move(cargs), p.span));
+                }
                 if (eat(P::Assign)) {
                     TemplateArg d;
                     d.type = cast_type();
                     p.def = d;
                 }
             } else {
+                if (peek().is_ident() && peek(1).is_ident() && !looks_like_type())
+                    fail("unknown concept `" + std::string(peek().text) + "`", p.span);
                 AType bt = base_type(false).first;
                 if ((bt.kind != AType::PrimT || is_floating(bt.prim)) && bt.kind != AType::Enum) {
                     fail("non-type template parameters must be integral", p.span);
@@ -725,7 +890,26 @@ private:
         expect(P::Lt);
         std::vector<TemplateParam> params;
         tparams_.emplace_back();
-        bool explicit_spec = template_params(params);
+        std::vector<ExprP> param_constraints;
+        bool explicit_spec = template_params(params, &param_constraints);
+        if (peek().is_ident("concept")) {  // `template <class T> concept Name = constraint;`
+            bump();
+            Item it;
+            it.kind = IK::Concept;
+            it.span = sp;
+            if (explicit_spec || !param_constraints.empty())
+                fail("a concept cannot be specialized or constrained", sp);
+            std::string n = ident();
+            it.name = qualify(n);
+            concepts_.insert(it.name);
+            expect(P::Assign);
+            it.constraint = share(requires_clause());
+            expect(P::Semi);
+            tparams_.pop_back();
+            it.tparams = std::move(params);
+            return it;
+        }
+        ExprP head = head_constraint(param_constraints);
         // second header: member template outside the class
         std::vector<TemplateParam> inner;
         bool nested = false;
@@ -783,6 +967,14 @@ private:
         tparams_.pop_back();
         it.is_template = true;
         it.tparams = std::move(params);
+        if (head) {
+            if (it.kind == IK::Function)
+                it.func.constraint = conj(std::move(head), std::move(it.func.constraint));
+            else if (it.kind == IK::Class)
+                it.cls.constraint = std::move(head);
+            // out-of-line definitions repeat the constraints of the declaration: already known
+        }
+        abbreviate(it);
         return it;
     }
 
@@ -1111,12 +1303,57 @@ private:
         // because nested classes of instances are resolved anyway.
         if (peek().is_kw(Kw::Typename) && is_class_template(peek(1)) && peek(2).is_p(P::Lt)) bump();
         if (peek().is_ident("enum") && is_enum(peek(1))) bump();  // `enum Color c;`
+        // `typename T::name`: a nested class or member type of a template parameter
+        if (peek().is_kw(Kw::Typename) && is_type_param(peek(1)) && peek(2).is_p(P::ColonColon) &&
+            peek(3).is_ident()) {
+            bump();
+            t = AType::simple(AType::TParam);
+            t.name = bump().text;
+            while (at(P::ColonColon) && peek(1).is_ident()) {
+                bump();
+                AType n = AType::simple(AType::Nested);
+                n.name = bump().text;
+                n.inner = make_ref_count_ptr<const AType>(std::move(t));
+                t = std::move(n);
+            }
+            t.konst = konst;
+            t.vol = vol;
+            return {t, konst};
+        }
         const Token& p = peek();
         if (is_type_keyword(p)) {
             t = builtin_type();
         } else if (p.is_kw(Kw::Auto)) {
             bump();
             t = AType::simple(AType::Auto);
+        } else if (constrained_auto()) {  // `Concept auto` (a parameter of an abbreviated template)
+            t = AType::simple(AType::Auto);
+            t.name = *concept_of(bump().text);
+            if (at(P::Lt)) t.targs = template_args();
+            bump();  // auto
+        } else if (p.is_ident("decltype") && peek(1).is_p(P::LParen)) {
+            Span dsp = span();
+            bump();
+            bump();
+            if (peek().is_kw(Kw::Auto)) fail("`decltype(auto)` is not supported", dsp);
+            t = AType::simple(AType::Decltype);
+            if (at(P::LParen)) {  // `decltype((x))`: only if the parentheses enclose the whole operand
+                int depth = 0;
+                size_t k = 0;
+                for (;; ++k) {
+                    if (peek(k).kind == TokKind::Eof) break;
+                    if (peek(k).is_p(P::LParen))
+                        ++depth;
+                    else if (peek(k).is_p(P::RParen) && --depth == 0)
+                        break;
+                }
+                t.paren = peek(k + 1).is_p(P::RParen);
+            }
+            int saved = no_gt_;
+            no_gt_ = 0;
+            t.len_expr = share(expr());
+            no_gt_ = saved;
+            expect(P::RParen);
         } else if (is_type_param(p)) {
             t = AType::simple(AType::TParam);
             t.name = bump().text;
@@ -1360,6 +1597,8 @@ private:
         f.is_const = eat_kw(Kw::Const);
         if (peek().is_ident("volatile")) error("`volatile` methods are not supported");
         skip_noexcept();
+        if (f.ret.kind == AType::Auto && f.ret.name.empty() && eat(P::Arrow))
+            f.ret = cast_type();  // `auto f() -> T`
         for (;;) {
             if (eat_kw(Kw::Override))
                 f.is_override = true;
@@ -1368,6 +1607,7 @@ private:
             else
                 break;
         }
+        if (eat_word("requires")) f.constraint = requires_clause();
         if (eat(P::Assign)) {
             if (eat_kw(Kw::Delete)) {
                 f.is_deleted = true;
@@ -1389,6 +1629,7 @@ private:
         c.span = sp;
         c.params = params();
         skip_noexcept();
+        if (eat_word("requires")) c.constraint = requires_clause();
         if (eat(P::Assign)) {
             if (eat_kw(Kw::Delete))
                 c.is_deleted = true;
@@ -1618,7 +1859,10 @@ private:
             expect(P::Lt);
             tparams_.emplace_back();
             std::vector<TemplateParam> tp;
-            if (template_params(tp)) error("explicit specializations of member templates are not supported");
+            std::vector<ExprP> param_constraints;
+            if (template_params(tp, &param_constraints))
+                error("explicit specializations of member templates are not supported");
+            ExprP head = head_constraint(param_constraints);
             if (peek().is_kw(Kw::Class) || peek().is_kw(Kw::Struct)) {
                 error("member class templates (nested classes) are not supported");
             }
@@ -1636,6 +1880,10 @@ private:
             Member& m = out.back();
             if (m.kind == MK::Method && m.func.is_virtual) fail("member templates cannot be `virtual`", sp);
             if (m.kind == MK::Method) member_templates_.insert(m.func.name.display());
+            if (m.kind == MK::Method)
+                m.func.constraint = conj(std::move(head), std::move(m.func.constraint));
+            else
+                m.ctor.constraint = conj(std::move(head), std::move(m.ctor.constraint));
             m.tparams = std::move(tp);
             return;
         }
@@ -1849,7 +2097,7 @@ private:
                    t.kw == Kw::Typename;
         }
         if (t.is_ident("constexpr") || t.is_ident("constinit") || t.is_ident("volatile") ||
-            t.is_ident("extern"))
+            t.is_ident("extern") || (t.is_ident("decltype") && peek(1).is_p(P::LParen)) || constrained_auto())
             return true;
         auto decl_follows = [](const Token& n) {
             return n.is_ident() || n.is_p(P::Star) || n.is_p(P::Amp) || n.is_p(P::AndAnd) ||
@@ -2575,6 +2823,29 @@ private:
         }
         if (eat_kw(Kw::Nullptr)) return mk(EK::Null, sp);
         if (eat_kw(Kw::This)) return mk(EK::This, sp);
+        if (is_concept(t) && peek(1).is_p(P::Lt)) {  // `Concept<T>`: a bool constant
+            ExprP e = mk(EK::ConceptId, sp);
+            e->s1 = *concept_of(bump().text);
+            e->targs = template_args();
+            e->has_targs = true;
+            return e;
+        }
+        if (t.is_ident("requires") && (peek(1).is_p(P::LParen) || peek(1).is_p(P::LBrace))) {
+            bump();
+            return requires_expr(sp);
+        }
+        if (t.is_ident() && t.text.starts_with("__is_") && peek(1).is_p(P::LParen)) {  // built-in type trait
+            ExprP e = mk(EK::Trait, sp);
+            e->s1 = bump().text;
+            expect(P::LParen);
+            do {
+                TemplateArg a;
+                a.type = cast_type();
+                e->targs.push_back(std::move(a));
+            } while (eat(P::Comma));
+            expect(P::RParen);
+            return e;
+        }
         if (at(P::LBracket)) return lambda(sp);
         if (eat(P::LParen)) {
             int saved = no_gt_;
@@ -2657,10 +2928,13 @@ private:
             }
             return e;
         }
-        if (is_type_param(peek())) {
-            // `T(x)` or `T{}`
+        if (is_type_param(peek()) || (peek().is_kw(Kw::Typename) && is_type_param(peek(1)))) {
+            // `T(x)` or `T{}`, `typename T::value_type{}`
             ExprP e = mk(EK::Construct, sp);
-            e->set_type(AType::simple(AType::TParam)).name = bump().text;
+            if (peek().is_kw(Kw::Typename))
+                e->set_type(base_type(false).first);
+            else
+                e->set_type(AType::simple(AType::TParam)).name = bump().text;
             e->flag = at(P::LBrace);
             if (e->flag) {
                 e->args = brace_list();

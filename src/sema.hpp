@@ -221,6 +221,7 @@ struct Func {
     Type ret;
     bool is_explicit = false;  // constructor: not used for implicit conversions
     bool is_deleted = false;   // `= delete`, also implicit members whose base/field member is deleted
+    std::set<std::string> constraint_atoms;  // template instance: its constraints (see `atoms_of`)
     bool is_static = false, is_const = false, is_virtual = false, is_pure = false, is_override = false,
          is_final = false;
     Access access = Access::Public;
@@ -572,6 +573,48 @@ private:
     TExprP expr_lambda(const ast::Expr& e);
     TExprP expr_brace_list(const ast::Expr& e);
     TExprP expr_sizeof(const ast::Expr& e);
+    TExprP expr_concept_id(const ast::Expr& e);
+    TExprP expr_requires(const ast::Expr& e);
+    TExprP expr_trait(const ast::Expr& e);
+
+    // ----- Concepts and constraints (sema_template.cpp) -----
+    struct ConceptInfo {
+        const std::vector<ast::TemplateParam>* params = nullptr;
+        const ast::Expr* body = nullptr;
+        std::string ns;
+        Span span;
+    };
+    std::map<std::string, ConceptInfo> concepts_;
+    std::map<std::string, bool> concept_cache_;  // `Name<args>` → satisfied
+    int constraint_depth_ = 0;
+    /// The last template rejected by its constraints (for the message if no overload remains).
+    mutable std::string constraint_failure_;
+    /// Are the constraints `c` (of a template with `params`) satisfied for `vals`? `what`: for messages.
+    bool constraint_ok(const ast::Expr* c, const std::vector<ast::TemplateParam>& params,
+                       const std::vector<TemplateValue>& vals, const std::string& what, Span span);
+    bool eval_constraint(const ast::Expr& e);
+    bool concept_satisfied(const std::string& name, const std::vector<ast::TemplateArg>& targs, Span span);
+    bool concept_satisfied(const std::string& name, const std::vector<TemplateValue>& vals, Span span);
+    bool requires_satisfied(const ast::RequiresExpr& r);
+    bool trait_value(const ast::Expr& e);
+    void atoms_of(const ast::Expr& e, const void* subst, const std::string& key, std::set<std::string>& out);
+    std::set<std::string> constraint_atoms(const ast::Expr* c, const std::vector<ast::TemplateParam>& params,
+                                           const std::vector<TemplateValue>& vals);
+    /// Of equally good template instances: the one whose constraints subsume those of all others.
+    std::optional<FnId> most_constrained(const std::vector<FnId>& fs) const;
+    /// `decltype(expr)`.
+    Type decltype_type(const ast::AType& t, Span span);
+    const std::map<std::string, ast::AType>* member_types_ = nullptr;  // see `ast::Program::member_types`
+    /// `typename T::name` for a class `T` without a nested class `name`: its member type alias.
+    Type member_type(ClassId c, const std::string& name, Span span);
+    std::set<std::string>
+        unevaluated_names_;  // C names of locals named in `decltype` (function being checked)
+    TFunction check_function_body(FnId fid);
+    /// Names used in a discarded `if constexpr` branch or in `decltype`: see `unevaluated_names_`.
+    void note_unevaluated(const ast::Expr& e);
+    void note_unevaluated(const ast::Stmt& s);
+    /// The return type of a function; a `decltype` in it may use the parameters.
+    Type ret_type(const ast::FuncDecl& f, const std::vector<Param>& params);
     /// The type measured by `sizeof` (not evaluated).
     Type sizeof_type(const ast::Expr& e);
     /// Size and alignment of `t` in the generated C code (x86-64), for constant expressions.

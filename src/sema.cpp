@@ -134,6 +134,7 @@ TProgram Sema::run(const ast::Program& program) {
     namespaces_ = program.namespaces;
     using_dirs_ = program.using_dirs;
     file_tu_ = program.file_tu;
+    member_types_ = &program.member_types;
     using_decls_ = program.using_decls;
     for (const auto& item : program.items) {
         // top-level classes, also those of namespaces (`test::Case`); not nested ones (`Outer::Inner`)
@@ -185,7 +186,8 @@ void Sema::poison_item(const ast::Item& item) {
             break;
         case ast::IK::StaticFieldDef: poisoned_.insert(item.name); break;
         case ast::IK::Enum: poisoned_.insert(item.enm->name); break;
-        case ast::IK::OutOfLine: break;
+        case ast::IK::OutOfLine:
+        case ast::IK::Concept: break;
     }
 }
 
@@ -268,6 +270,87 @@ void Sema::add_builtins() {
 
 // ----- Types -----------------------------------------------------------------
 
+namespace {
+
+bool has_decltype(const ast::AType& t) {
+    if (t.kind == ast::AType::Decltype) return true;
+    if (t.inner && has_decltype(*t.inner)) return true;
+    for (const auto& a : t.targs)
+        if (a.is_type && has_decltype(a.type)) return true;
+    return false;
+}
+
+}  // namespace
+
+void Sema::note_unevaluated(const ast::Expr& x) {
+    if (x.kind == ast::EK::Name)
+        if (const Local* l = lookup_local(x.s1)) unevaluated_names_.insert(l->c_name);
+    for (const auto* c : {x.a.get(), x.b.get(), x.c.get()})
+        if (c) note_unevaluated(*c);
+    for (const auto& a : x.args) note_unevaluated(*a);
+}
+
+void Sema::note_unevaluated(const ast::Stmt& s) {
+    for (const auto& d : s.decls) {
+        if (d.init.expr) note_unevaluated(*d.init.expr);
+        for (const auto& a : d.init.list) note_unevaluated(*a);
+    }
+    for (const auto* e : {s.e.get(), s.step.get()})
+        if (e) note_unevaluated(*e);
+    for (const auto* c : {s.s1.get(), s.s2.get()})
+        if (c) note_unevaluated(*c);
+    for (const auto& b : s.block.stmts) note_unevaluated(*b);
+    for (const auto& c : s.catches)
+        for (const auto& b : c.body.stmts) note_unevaluated(*b);
+}
+
+Type Sema::decltype_type(const ast::AType& t, Span span) {
+    // tentative: the expression is not evaluated, its code is not used
+    Ctx saved = cx_;
+    struct Restore {
+        Ctx& ref;
+        Ctx& saved;
+        ~Restore() { ref = std::move(saved); }
+    } restore{cx_, saved};
+    const ast::Expr& e = *t.len_expr;
+    if (!t.paren && e.kind == ast::EK::Name && !e.has_targs) {  // `decltype(x)`: the declared type
+        if (const Local* l = lookup_local(e.s1)) {
+            unevaluated_names_.insert(l->c_name);
+            if (l->is_ref) return Type::ref(l->ty, l->konst);
+            return l->ty;
+        }
+    }
+    note_unevaluated(e);  // the names it uses are not evaluated: in C they may become unused
+    TExprP v = expr(e);
+    if (v->ty.is(TypeKind::Ostream)) return v->ty;
+    if (!t.paren && (e.kind == ast::EK::Name || e.kind == ast::EK::Member)) return v->ty;
+    if (v->xvalue) return Type::rref(v->ty, v->konst);
+    if (v->lvalue) return Type::ref(v->ty, v->konst);
+    (void)span;
+    return v->ty;
+}
+
+Type Sema::ret_type(const ast::FuncDecl& f, const std::vector<Param>& params) {
+    if (!has_decltype(f.ret)) return resolve_type(f.ret, f.span);
+    // `auto f(T a) -> decltype(a + 1)`: the parameters are visible
+    Ctx saved = cx_;
+    struct Restore {
+        Ctx& ref;
+        Ctx& saved;
+        ~Restore() { ref = std::move(saved); }
+    } restore{cx_, saved};
+    cx_.scopes.emplace_back();
+    for (const auto& p : params) {
+        if (!p.name) continue;
+        if (p.ty.is(TypeKind::Ref))
+            declare_local(*p.name, p.ty.elem(), p.ty.konst, LocalMode::Deref, p.span, true);
+        else
+            declare_local(*p.name, p.ty, p.konst, p.ty.is_class() ? LocalMode::Deref : LocalMode::Direct,
+                          p.span);
+    }
+    return resolve_type(f.ret, f.span);
+}
+
 Type Sema::resolve_type(const ast::AType& t, Span span) {
     switch (t.kind) {
         case ast::AType::Void: return Type::void_();
@@ -281,6 +364,7 @@ Type Sema::resolve_type(const ast::AType& t, Span span) {
         }
         case ast::AType::Ostream: return Type::ostream();
         case ast::AType::Auto: fail("`auto` is not allowed here", span);
+        case ast::AType::Decltype: return decltype_type(t, span);
         case ast::AType::Class: {
             auto it = class_ids_.find(t.name);
             if (it == class_ids_.end()) fail("unknown class `" + t.name + "`", span);
@@ -292,9 +376,12 @@ Type Sema::resolve_type(const ast::AType& t, Span span) {
             return Type::class_(it->second);
         }
         case ast::AType::Nested: {
-            ClassId o = resolve_type(*t.inner, span).cls;
+            Type outer = resolve_type(*t.inner, span);
+            if (!outer.is_class())
+                fail("`" + type_name(outer) + "` has no member type `" + t.name + "`", span);
+            ClassId o = outer.cls;
             auto it = class_ids_.find(classes_[o].key + "::" + t.name);
-            if (it == class_ids_.end()) fail("`" + classes_[o].name + "` has no nested class `" + t.name + "`", span);
+            if (it == class_ids_.end()) return member_type(o, t.name, span);
             return Type::class_(it->second);
         }
         case ast::AType::TemplateId: return Type::class_(instantiate_class(t.name, t.targs, span));
@@ -501,6 +588,13 @@ void Sema::declare_item(const ast::Item& item) {
     switch (item.kind) {
         case ast::IK::Class: declare_class(item.cls); return;
         case ast::IK::Enum: declare_enum(*item.enm); return;
+        case ast::IK::Concept: {
+            if (concepts_.count(item.name))
+                fail("concept `" + item.name + "` is defined more than once", item.span);
+            concepts_[item.name] =
+                ConceptInfo{&item.tparams, item.constraint.get(), ns_of(item.name), item.span};
+            return;
+        }
         case ast::IK::Function: declare_free(item.func); return;
         case ast::IK::OutOfLine: attach_out_of_line(item); return;
         case ast::IK::StaticFieldDef: {
@@ -551,7 +645,7 @@ FnId Sema::declare_free(const ast::FuncDecl& f) {
     std::string name = f.name.display();
     std::vector<Param> params = resolve_params(f.params);
     bool auto_ret = f.ret.kind == ast::AType::Auto;
-    Type ret = auto_ret ? Type::void_() : object_type(resolve_type(f.ret, f.span), f.span);
+    Type ret = auto_ret ? Type::void_() : object_type(ret_type(f, params), f.span);
     if (ret.is(TypeKind::Array)) fail("functions cannot return arrays", f.span);
     // `static` (internal linkage) changes nothing in a program of one translation unit
     if (f.name.is_operator) {
@@ -812,7 +906,7 @@ FnId Sema::declare_method(ClassId id, const ast::FuncDecl& f, Access access) {
     std::string name = f.name.display();
     std::vector<Param> params = resolve_params(f.params);
     bool auto_ret = f.ret.kind == ast::AType::Auto;
-    Type ret = auto_ret ? Type::void_() : object_type(resolve_type(f.ret, f.span), f.span);
+    Type ret = auto_ret ? Type::void_() : object_type(ret_type(f, params), f.span);
     if (ret.is(TypeKind::Array)) fail("methods cannot return arrays", f.span);
     if (f.is_static && (f.is_virtual || f.is_const)) {
         fail("static methods cannot be `virtual` or `const`", f.span);
@@ -1321,10 +1415,7 @@ void Sema::finish_declarations() {
         if (f.name == "main") return "main";
         return c_safe(f.name);
     });
-    auto it = free_fns_.find("main");
-    bool has_main = it != free_fns_.end() &&
-                    std::ranges::any_of(it->second, [&](FnId f) { return funcs_[f].body.has_value(); });
-    if (!has_main) report(CompileError("no function `main` found", Span{1, 1}));
+    // A missing `main` is left to the C linker: files without one (a library) can be translated, too.
     declarations_done_ = true;
 }
 

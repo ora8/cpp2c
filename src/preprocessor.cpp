@@ -25,14 +25,16 @@ const char* const SYSTEM_HEADERS[] = {
 
 /// Standard headers that exist in C++ but whose library cpp2c does not provide.
 /// Including one is an error with a clear message instead of "not found".
+// clang-format off
 const char* const UNSUPPORTED_HEADERS[] = {
-    "string_view",   "array",       "list",     "deque",     "map",        "set",     "unordered_map",
-    "unordered_set", "queue",       "stack",    "span",      "variant",    "any",     "tuple",
-    "fstream",       "iosfwd",      "ios",      "streambuf", "expected",   "ranges",  "numeric",
-    "iterator",      "type_traits", "concepts", "compare",   "limits",     "new",     "charconv",
-    "chrono",        "thread",      "mutex",    "atomic",    "filesystem", "regex",   "random",
-    "bitset",        "cctype",      "cerrno",   "cfloat",    "ctime",      "cstdarg", "source_location",
+    "string_view", "array", "list", "deque", "map", "set", "unordered_map",
+    "unordered_set", "queue", "stack", "span", "variant", "any", "tuple",
+    "fstream", "iosfwd", "ios", "streambuf", "expected", "ranges", "numeric",
+    "iterator", "type_traits", "compare", "limits", "new", "charconv", "chrono",
+    "thread", "mutex", "atomic", "filesystem", "regex", "random", "bitset",
+    "cctype", "cerrno", "cfloat", "ctime", "cstdarg", "source_location",
 };
+// clang-format on
 
 bool is_unsupported_header(const std::string& name) {
     for (const char* h : UNSUPPORTED_HEADERS)

@@ -86,6 +86,9 @@ public:
             case EK::Throw: return self.expr_throw(e, args...);
             case EK::BraceList: return self.expr_brace_list(e, args...);
             case EK::Sizeof: return self.expr_sizeof(e, args...);
+            case EK::ConceptId: return self.expr_concept_id(e, args...);
+            case EK::Requires: return self.expr_requires(e, args...);
+            case EK::Trait: return self.expr_trait(e, args...);
         }
         detail::bad_kind();
     }
@@ -119,6 +122,9 @@ public:
     R expr_throw(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
     R expr_brace_list(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
     R expr_sizeof(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
+    R expr_concept_id(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
+    R expr_requires(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
+    R expr_trait(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
 };
 
 /// Visitor over statements (`SK`). Handlers: `stmt_<kind>(const Stmt&, Args...)`.

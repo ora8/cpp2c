@@ -98,13 +98,34 @@ TEST(type_errors) {
 }
 
 TEST(unsupported) {
-    expect("int main() { requires x; }", "`requires` is not supported by this C++ subset");
-    expect("int main() { decltype(1) x = 1; }", "`decltype`");
+    expect("int main() { co_return; }", "`co_return` is not supported by this C++ subset");
+    expect("thread_local int x = 1;", "`thread_local`");
     expect("template<> struct Z {}; int main() {}", "explicit specializations");
     expect("struct A { template <class T> class B {}; }; int main() {}", "member class templates");
     expect("#pragma once\n#line 3\n#foo\nint main() {}", "unknown preprocessor directive `#foo`");
     expect("int main() { std::string s; }", "std::string");
     expect("class A {}; class B : private A {}; int main() {}", "public");
+}
+
+TEST(concepts_and_decltype) {
+    expect(
+        "#include <concepts>\n#include <string>\ntemplate <std::integral T> T twice(T x) { return x + x; }\n"
+        "int main() { twice(std::string(\"a\")); }",
+        "the constraints of `twice<string>` are not satisfied");
+    expect(
+        "#include <concepts>\ntemplate <std::integral T> class Acc { T t; };\nint main() { Acc<double> a; }",
+        "`Acc<double>`: the constraints of the class template are not satisfied");
+    expect(
+        "template <class T> concept A = sizeof(T) > 1;\ntemplate <class T> concept B = sizeof(T) < 8;\n"
+        "template <A T> int f(T) { return 1; }\ntemplate <B T> int f(T) { return 2; }\n"
+        "int main() { return f(4); }",
+        "call of `f` is ambiguous");
+    expect("template <Foo T> void f(T) {}\nint main() {}", "unknown concept `Foo`");
+    expect("int main() { int x = 1; decltype(auto) y = x; }", "`decltype(auto)` is not supported");
+    expect("template <class T> concept C = true;\ntemplate <class T> concept C = false;\nint main() {}",
+           "concept `C` is defined more than once");
+    expect("template <class T> concept C = true;\nint main() { return C<int, int>; }",
+           "wrong number of arguments for the concept `C`");
 }
 
 TEST(enums) {
@@ -317,7 +338,7 @@ TEST(multiple_errors_syntax) {
     // error at end of file: only one message
     CHECK_EQ(all_errors("int main() { return 0;").size(), 1u);
     // unsupported keywords: all at once
-    CHECK_EQ(all_errors("int main() { requires; decltype(1) x; }").size(), 2u);
+    CHECK_EQ(all_errors("int main() { co_return; co_yield 1; }").size(), 2u);
 }
 
 TEST(multiple_errors_preprocessor) {
