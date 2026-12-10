@@ -2876,6 +2876,95 @@ TEST(to_string_and_snprintf) {
     )cpp");
 }
 
+TEST(stack_and_queue) {
+    like_gpp("stack_queue",
+             R"cpp(#include <iostream>
+#include <list>
+#include <queue>
+#include <stack>
+#include <string>
+#include <vector>
+
+                   struct Task {
+                       int prio;
+                       std::string name;
+                   };
+                   struct ByPrio {
+                       bool operator()(const Task& a, const Task& b) const { return a.prio < b.prio; }
+                   };
+
+                   int main() {
+                       std::stack<int> s;
+                       for (int i = 1; i <= 5; ++i) s.push(i * i);
+                       s.emplace(36);
+                       std::cout << s.size() << " " << s.top() << "\n";
+                       s.top() = 99;
+                       while (!s.empty()) {
+                           std::cout << s.top() << " ";
+                           s.pop();
+                       }
+                       std::cout << "\n";
+                       std::stack<std::string, std::vector<std::string>> words;
+                       words.push("a");
+                       words.push("b");
+                       std::stack<std::string, std::vector<std::string>> other = words;
+                       other.push("c");
+                       std::cout << (words == other) << (words != other) << (words < other) << other.top() << "\n";
+                       words.swap(other);
+                       std::cout << words.size() << other.size() << "\n";
+                       std::stack<char, std::list<char>> chars;
+                       for (char c : std::string("abc")) chars.push(c);
+                       std::string reversed;
+                       for (; !chars.empty(); chars.pop()) reversed += chars.top();
+                       std::cout << reversed << "\n";
+
+                       std::queue<int> q;
+                       for (int i = 0; i < 5; ++i) q.push(i * 10);
+                       q.emplace(77);
+                       std::cout << q.front() << " " << q.back() << " " << q.size() << "\n";
+                       q.front() = 5;
+                       while (!q.empty()) {
+                           std::cout << q.front() << " ";
+                           q.pop();
+                       }
+                       std::cout << "\n";
+                       std::queue<std::string, std::list<std::string>> lq;
+                       lq.push("x");
+                       lq.push("y");
+                       lq.pop();
+                       std::cout << lq.front() << lq.size() << "\n";
+
+                       std::priority_queue<int> pq;
+                       for (int x : {5, 1, 8, 3, 9, 2, 8, 7}) pq.push(x);
+                       std::cout << pq.size() << " " << pq.top() << "\n";
+                       while (!pq.empty()) {
+                           std::cout << pq.top() << " ";
+                           pq.pop();
+                       }
+                       std::cout << "\n";
+                       std::priority_queue<int, std::vector<int>, std::greater<int>> minq;
+                       for (int x : {5, 1, 8, 3}) minq.push(x);
+                       for (; !minq.empty(); minq.pop()) std::cout << minq.top() << " ";
+                       std::cout << "\n";
+                       // equal priorities come out in the order of libstdc++'s heap
+                       std::priority_queue<Task, std::vector<Task>, ByPrio> tasks;
+                       const char* names[] = {"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"};
+                       for (int i = 0; i < 12; ++i) tasks.push(Task{i % 3, names[i]});
+                       tasks.emplace(Task{1, "m"});
+                       for (; !tasks.empty(); tasks.pop()) std::cout << tasks.top().prio << tasks.top().name << " ";
+                       std::cout << "\n";
+                       std::vector<int> data{4, 1, 7, 7, 2, 9, 0, 4};
+                       std::priority_queue<int> heap(std::less<int>(), data);
+                       for (; !heap.empty(); heap.pop()) std::cout << heap.top() << " ";
+                       std::cout << "\n";
+                       std::priority_queue<Task, std::vector<Task>, ByPrio> made(
+                           ByPrio(), std::vector<Task>{{2, "x"}, {1, "y"}, {2, "z"}, {1, "w"}, {2, "v"}});
+                       for (; !made.empty(); made.pop()) std::cout << made.top().name;
+                       std::cout << "\n";
+                   }
+             )cpp");
+}
+
 TEST(deque) {
     like_gpp("deque", R"cpp(#include <iostream>
 #include <deque>

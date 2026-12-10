@@ -162,9 +162,9 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<cmath>`, …) are skipped, the library is built in. `<string>`, `<vector>`,
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<deque>`,
-  `<list>`, `<map>`, `<set>`, `<unordered_map>` and `<unordered_set>` come from cpp2c's own
-  library (see below). Other standard headers (`<array>`, `<variant>`, …) are reported as not
-  supported.
+  `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>` and `<stack>` come
+  from cpp2c's own library (see below). Other standard headers (`<array>`, `<variant>`, …) are
+  reported as not supported.
 - `#pragma once` and classic include guards
 - `#define` / `#undef` for object-like and function-like macros, with `#` (stringizing), `##`
   (pasting) and `__VA_ARGS__`. Recursion is prevented with "hide sets" as in the standard
@@ -544,7 +544,8 @@ like user code: `vector<int>` becomes `struct vector_i` with functions such as
   strings grow geometrically on the heap, so `capacity()` differs from g++.
 - `vector<T>`: `vector()`, `vector(n)`, `vector(n, value)`, brace lists (`{1, 2, 3}`), copy,
   `push_back`/`pop_back`, `[]`, `front`/`back`, `size`/`empty`/`capacity`,
-  `reserve`/`resize`/`clear`, `begin`/`end` (pointers), `insert`/`erase` at a position, `==`/`!=`
+  `reserve`/`resize`/`clear`, `begin`/`end` (pointers), `insert`/`erase` at a position, `swap`,
+  `==`/`!=`/`<`
 - `initializer_list<T>`: for a brace list the compiler puts the elements into a hidden array
   that lives until the end of the full expression, as in C++
 - `ostringstream`, `istringstream`, `stringstream`: `<<` (everything that works on `std::cout`,
@@ -590,7 +591,7 @@ The library needed a few language features, which user code can use as well:
 - `explicit operator bool()`, used in conditions, with `!`, `&&` and `||`
 - operators `>>`, unnamed parameters
 
-## Containers: `<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>` and `<utility>`
+## Containers: `<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<stack>` and `<utility>`
 
 ```cpp
 std::map<std::string, int> ages{{"Ann", 31}, {"Bob", 27}};
@@ -615,6 +616,12 @@ if (!seen.insert(name).second) std::cout << "again: " << name << "\n";
   `insert`/`erase` (also ranges; the shorter side moves), `clear`, `resize`, `swap`, random
   access iterators (`it + n`, `it - it`, `it[n]`, `<`), `==`/`!=`/`<`. As with `vector`, a block
   holds constructed objects, so `T` needs a default constructor and an assignment operator.
+- container adaptors: `stack<T, Container>` (default `deque`; `push`, `emplace`, `pop`, `top`),
+  `queue<T, Container>` (default `deque`; `push`, `emplace`, `pop`, `front`, `back`) and
+  `priority_queue<T, Container, Compare>` (default `vector` and `less`; also from a comparator
+  and a container). All with `size`, `empty`, `swap` and the protected member `c`; `stack` and
+  `queue` compare with `==`/`!=`/`<`. `priority_queue` uses libstdc++'s heap algorithms, so
+  elements of equal priority come out in the same order as with g++.
 - `list<T>`: a doubly linked list as in libstdc++. `list(n)`, `list(n, value)`, brace lists,
   copy and move, `push_back`/`push_front`, `emplace_back`/`emplace_front`/`emplace`,
   `pop_back`/`pop_front`, `front`/`back`, `insert` and `erase` at an iterator (also ranges),
@@ -993,8 +1000,8 @@ behaving like the first error to the outside); `all()` returns all of them.
 Not supported: the standard library apart from `<string>`, `<vector>`, `<initializer_list>`,
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<deque>`,
-`<list>`, `<map>`, `<set>`, `<unordered_map>` and `<unordered_set>` (no `<array>`, `<queue>`,
-`<stack>`, `<variant>`, `<algorithm>`, …),
+`<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>` and `<stack>` (no
+`<array>`, `<variant>`, `<algorithm>`, …),
 function pointer types,
 methods of partial specializations outside the class, forward declarations of
 specializations, several packs in one function template, the general comma operator

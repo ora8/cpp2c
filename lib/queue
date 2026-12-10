@@ -1,0 +1,152 @@
+// <queue> of cpp2c: the container adaptors `std::queue<T, Container>` and
+// `std::priority_queue<T, Container, Compare>`, written in the C++ subset that cpp2c itself
+// translates.
+//
+// `priority_queue` keeps its elements as a binary heap in `c` (by default a `vector`), with
+// the heap algorithms of libstdc++, so elements of equal priority come out in the same
+// order as with g++.
+#pragma once
+
+#include <deque>
+#include <functional>
+#include <utility>
+#include <vector>
+
+template <typename T, typename Container = deque<T>>
+class queue {
+public:
+    using value_type = T;
+    using container_type = Container;
+
+    queue() : c() {}
+    explicit queue(const Container& cont) : c(cont) {}
+
+    bool empty() const { return c.empty(); }
+    size_t size() const { return c.size(); }
+    T& front() { return c.front(); }
+    const T& front() const { return c.front(); }
+    T& back() { return c.back(); }
+    const T& back() const { return c.back(); }
+    void push(const T& value) { c.push_back(value); }
+    void push(T&& value) { c.push_back(std::move(value)); }
+    template <typename... Args>
+    T& emplace(Args... args) {
+        return c.emplace_back(args...);
+    }
+    void pop() { c.pop_front(); }
+    void swap(queue& other) { c.swap(other.c); }
+
+    /// The underlying container (protected in C++, as `c`; used by the comparisons).
+    const Container& __container() const { return c; }
+
+protected:
+    Container c;
+};
+
+template <typename T, typename C>
+bool operator==(const queue<T, C>& a, const queue<T, C>& b) {
+    return a.__container() == b.__container();
+}
+template <typename T, typename C>
+bool operator!=(const queue<T, C>& a, const queue<T, C>& b) {
+    return !(a.__container() == b.__container());
+}
+template <typename T, typename C>
+bool operator<(const queue<T, C>& a, const queue<T, C>& b) {
+    return a.__container() < b.__container();
+}
+
+// ----- Heap algorithms of libstdc++ (bits/stl_heap.h), on the indices of a container -----
+
+/// Moves `value` up from the hole at `hole` (not above `top`).
+template <typename C, typename T, typename Compare>
+void __heap_push(C& c, long hole, long top, T value, Compare& comp) {
+    long parent = (hole - 1) / 2;
+    while (hole > top && comp(c[parent], value)) {
+        c[hole] = std::move(c[parent]);
+        hole = parent;
+        parent = (hole - 1) / 2;
+    }
+    c[hole] = std::move(value);
+}
+
+/// Moves the hole at `hole` down to a leaf, then `value` up from there.
+template <typename C, typename T, typename Compare>
+void __heap_adjust(C& c, long hole, long len, T value, Compare& comp) {
+    const long top = hole;
+    long second = hole;
+    while (second < (len - 1) / 2) {
+        second = 2 * (second + 1);
+        if (comp(c[second], c[second - 1])) second--;
+        c[hole] = std::move(c[second]);
+        hole = second;
+    }
+    if ((len & 1) == 0 && second == (len - 2) / 2) {
+        second = 2 * (second + 1);
+        c[hole] = std::move(c[second - 1]);
+        hole = second - 1;
+    }
+    __heap_push(c, hole, top, std::move(value), comp);
+}
+
+template <typename T, typename Container = vector<T>, typename Compare = less<T>>
+class priority_queue {
+public:
+    using value_type = T;
+    using container_type = Container;
+    using value_compare = Compare;
+
+    priority_queue() : c(), comp() {}
+    explicit priority_queue(const Compare& compare) : c(), comp(compare) {}
+    priority_queue(const Compare& compare, const Container& cont) : c(cont), comp(compare) { make_heap(); }
+
+    bool empty() const { return c.empty(); }
+    size_t size() const { return c.size(); }
+    const T& top() const { return c.front(); }
+    void push(const T& value) {
+        c.push_back(value);
+        push_heap();
+    }
+    void push(T&& value) {
+        c.push_back(std::move(value));
+        push_heap();
+    }
+    template <typename... Args>
+    void emplace(Args... args) {
+        c.emplace_back(args...);
+        push_heap();
+    }
+    void pop() {
+        const long len = (long)c.size();
+        if (len > 1) {  // libstdc++'s `pop_heap`: the top goes to the back
+            T value = std::move(c[len - 1]);
+            c[len - 1] = std::move(c[0]);
+            __heap_adjust(c, 0, len - 1, std::move(value), comp);
+        }
+        c.pop_back();
+    }
+    void swap(priority_queue& other) {
+        c.swap(other.c);
+        std::swap(comp, other.comp);
+    }
+
+protected:
+    Container c;
+    Compare comp;
+
+private:
+    void push_heap() {
+        const long len = (long)c.size();
+        T value = std::move(c[len - 1]);
+        __heap_push(c, len - 1, 0, std::move(value), comp);
+    }
+    void make_heap() {
+        const long len = (long)c.size();
+        if (len < 2) return;
+        for (long parent = (len - 2) / 2;; --parent) {
+            T value = std::move(c[parent]);
+            __heap_adjust(c, parent, len, std::move(value), comp);
+            if (parent == 0) return;
+        }
+    }
+};

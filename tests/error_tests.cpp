@@ -329,7 +329,7 @@ TEST(preprocessor) {
     expect("#error This is a test\n", "#error This is a test");
     expect("#include \"doesnotexist.h\"\n", "Header \"doesnotexist.h\" not found");
     expect("#include <doesnotexist>\n", "Header <doesnotexist> not found");
-    expect("#include <stack>\n", "standard header <stack> is not supported: cpp2c's library has");
+    expect("#include <tuple>\n", "standard header <tuple> is not supported: cpp2c's library has");
     expect("int main() { const char* s = R\"x(abc)\"; }\n", "unterminated raw string literal");
     expect("#if 1\nint main() {}\n", "`#if` without `#endif`");
     expect("#endif\n", "`#endif` without matching `#if`");
@@ -638,9 +638,9 @@ TEST(containers) {
     expect("#include <unordered_map>\nint main() { std::unordered_map<int, int> m; m.at(1, 2); }",
            "no matching overload of `at` for (int, int)");
     expect("#include <array>\n", "standard header <array> is not supported");
-    expect("#include <queue>\n",
-           "<utility>, <deque>, <list>, <map>, <set>, <unordered_map>, <unordered_set> and "
-           "some C headers");
+    expect("#include <variant>\n",
+           "<utility>, <deque>, <list>, <map>, <set>, <unordered_map>, <unordered_set>, "
+           "<queue>, <stack> and some C headers");
     expect(
         "#include <unordered_set>\nstruct P { int x; };\nint main() { std::unordered_set<P> s; "
         "s.insert(P{1}); }",
@@ -667,6 +667,14 @@ TEST(unordered_multimap_and_multiset) {
     expect(
         "#include <unordered_set>\nint main() { std::unordered_multiset<int> s; return s.insert(1).second; }",
         "`__uset_iterator<int>` has no member `second`");
+}
+
+TEST(stack_and_queue) {
+    expect("#include <stack>\nint main() { std::stack<int> s; s.front(); }", "has no method `front`");
+    expect("#include <queue>\nint main() { std::priority_queue<int> q; q.top() = 1; }",
+           "assignment to a `const` value");
+    expect("#include <queue>\nint main() { std::queue<int> q; q.c.clear(); }",
+           "`queue<int, deque<int>>::c` is protected");
 }
 
 TEST(deque) {

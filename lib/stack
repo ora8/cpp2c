@@ -1,0 +1,48 @@
+// <stack> of cpp2c: the container adaptor `std::stack<T, Container>`, written in the C++
+// subset that cpp2c itself translates. The elements live in `c` (by default a `deque`);
+// the top is its back.
+#pragma once
+
+#include <deque>
+
+template <typename T, typename Container = deque<T>>
+class stack {
+public:
+    using value_type = T;
+    using container_type = Container;
+
+    stack() : c() {}
+    explicit stack(const Container& cont) : c(cont) {}
+
+    bool empty() const { return c.empty(); }
+    size_t size() const { return c.size(); }
+    T& top() { return c.back(); }
+    const T& top() const { return c.back(); }
+    void push(const T& value) { c.push_back(value); }
+    void push(T&& value) { c.push_back(std::move(value)); }
+    template <typename... Args>
+    T& emplace(Args... args) {
+        return c.emplace_back(args...);
+    }
+    void pop() { c.pop_back(); }
+    void swap(stack& other) { c.swap(other.c); }
+
+    /// The underlying container (protected in C++, as `c`; used by the comparisons).
+    const Container& __container() const { return c; }
+
+protected:
+    Container c;
+};
+
+template <typename T, typename C>
+bool operator==(const stack<T, C>& a, const stack<T, C>& b) {
+    return a.__container() == b.__container();
+}
+template <typename T, typename C>
+bool operator!=(const stack<T, C>& a, const stack<T, C>& b) {
+    return !(a.__container() == b.__container());
+}
+template <typename T, typename C>
+bool operator<(const stack<T, C>& a, const stack<T, C>& b) {
+    return a.__container() < b.__container();
+}

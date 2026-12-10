@@ -159,6 +159,18 @@ public:
         return data_ + at;
     }
 
+    void swap(vector& other) {
+        T* d = data_;
+        data_ = other.data_;
+        other.data_ = d;
+        const size_t n = size_;
+        size_ = other.size_;
+        other.size_ = n;
+        const size_t c = cap_;
+        cap_ = other.cap_;
+        other.cap_ = c;
+    }
+
 private:
     T* data_;
     size_t size_;
@@ -173,6 +185,14 @@ bool operator==(const vector<T>& a, const vector<T>& b) {
     return true;
 }
 
+template <typename T>
+bool operator<(const vector<T>& a, const vector<T>& b) {
+    for (size_t i = 0; i < a.size() && i < b.size(); ++i) {
+        if (a[i] < b[i]) return true;
+        if (b[i] < a[i]) return false;
+    }
+    return a.size() < b.size();
+}
 template <typename T>
 bool operator!=(const vector<T>& a, const vector<T>& b) {
     return !(a == b);
