@@ -188,6 +188,7 @@ void Sema::poison_item(const ast::Item& item) {
         case ast::IK::Enum: poisoned_.insert(item.enm->name); break;
         case ast::IK::VarTemplate: poisoned_.insert(item.name); break;
         case ast::IK::OutOfLine:
+        case ast::IK::StaticAssert:
         case ast::IK::Concept: break;
     }
 }
@@ -598,6 +599,10 @@ void Sema::declare_item(const ast::Item& item) {
             return;
         }
         case ast::IK::VarTemplate: declare_template_item(item); return;
+        case ast::IK::StaticAssert:
+            static_asserts_.push_back(
+                {item.constraint.get(), &item.name, item.class_name, std::nullopt, item.span});
+            return;
         case ast::IK::Function: declare_free(item.func); return;
         case ast::IK::OutOfLine: attach_out_of_line(item); return;
         case ast::IK::StaticFieldDef: {
@@ -793,6 +798,9 @@ void Sema::declare_class(const ast::ClassDecl& decl) {
         switch (m.kind) {
             case ast::MK::Nested: break;  // already declared above
             case ast::MK::Enum: break;    // already declared above
+            case ast::MK::StaticAssert:
+                static_asserts_.push_back({m.cond.get(), &m.name, classes_[id].ns, id, m.span});
+                break;
             case ast::MK::Field:
                 declare_field(id, m.decl, m.is_static, m.access);
                 if (m.union_group) union_field(id, m.union_group, m.span);
@@ -1435,6 +1443,23 @@ TProgram Sema::check_all() {
     bool globals_done = false;
     for (bool progress = true; progress;) {
         progress = false;
+        // `static_assert` in namespaces and classes (class instances add more)
+        for (; static_asserts_done_ < static_asserts_.size(); ++static_asserts_done_) {
+            progress = true;
+            const PendingAssert a = static_asserts_[static_asserts_done_];
+            cx_ = Ctx{};
+            enter_ns(a.ns, a.span);
+            cx_.cls = a.cls;
+            guarded([&] {
+                try {
+                    check_static_assert(*a.cond, *a.msg, a.span);
+                } catch (const CompileError& e) {
+                    if (!a.cls || !classes_[*a.cls].tmpl) throw;
+                    throw CompileError(e.msg() + " (in the instantiation of `" + classes_[*a.cls].name + "`)",
+                                       e.span());
+                }
+            });
+        }
         for (FnId fid = 0; fid < funcs_.size(); ++fid) {
             done.resize(funcs_.size(), false);
             if (done[fid]) continue;

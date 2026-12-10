@@ -587,6 +587,7 @@ struct Subst {
             n.name = m.name;
             n.union_group = m.union_group;
             if (m.nested) n.nested = make_ref_count_ptr<ClassDecl>(cls(*m.nested));
+            if (m.cond) n.cond = share(expr(*m.cond));
             n.span = m.span;
             r.members.push_back(std::move(n));
         }
@@ -671,11 +672,17 @@ public:
         if (!s_.find_static(cid, e.s2, owner, st)) {
             fail("`" + s_.classes_[cid].name + "::" + e.s2 + "` is not a static field", e.span);
         }
-        auto key = std::make_pair(owner, e.s2);
+        return static_value(cid, owner, st, e.s2, e.span);
+    }
+
+    /// The value of the static constant `name` of `cid` (declared in `owner`).
+    int64_t static_value(ClassId cid, ClassId owner, const StaticInfo& st, const std::string& name,
+                         Span span) {
+        auto key = std::make_pair(owner, name);
         if (auto c = s_.static_values_.find(key); c != s_.static_values_.end()) return c->second;
         const ast::Init* in = st.init;
         if (!st.konst || !st.ty.is_integer() || !in || in->kind == ast::Init::None) {
-            fail("`" + s_.classes_[cid].name + "::" + e.s2 + "` is not a compile-time constant", e.span);
+            fail("`" + s_.classes_[cid].name + "::" + name + "` is not a compile-time constant", span);
         }
         const Expr& x = in->kind == ast::Init::Assign ? *in->expr : *in->list.at(0);
         int64_t v = visit_expr(x);
@@ -691,6 +698,12 @@ public:
             return visit_expr(in.kind == ast::Init::Assign ? *in.expr : *in.list.at(0));
         }
         if (const EnumConst* c = s_.find_enum_const(e.s1)) return c->value;
+        if (s_.cx_.cls) {  // a static constant of the enclosing class
+            ClassId owner;
+            StaticInfo st;
+            if (s_.find_static(*s_.cx_.cls, e.s1, owner, st))
+                return static_value(*s_.cx_.cls, owner, st, e.s1, e.span);
+        }
         auto g = s_.globals_.find(s_.find_ns(e.s1));
         if (g != s_.globals_.end() && g->second.konst && g->second.ty.is_integer() && g->second.init &&
             g->second.init->kind != ast::Init::None) {
@@ -2244,6 +2257,7 @@ void Sema::declare_template_item(const Item& item) {
         }
         case IK::Globals: fail("variable templates are not supported", item.span);
         case IK::Enum: fail("enum templates do not exist", item.span);
+        case IK::StaticAssert: fail("`static_assert` cannot be a template", item.span);
         case IK::Concept: fail("a concept is not declared like a template", item.span);
         case IK::VarTemplate:
             if (var_templates_.count(item.name))

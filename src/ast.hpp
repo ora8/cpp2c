@@ -257,11 +257,12 @@ enum class SK {
     Continue,
     Return,  // e (may be missing); `return {...}`: decls[0].init
     Empty,
-    Try,     // try block catches
-    Switch,  // switch (e) s1
-    Case,    // label `case e:`; flag: `default:`
-    Goto,    // goto label
-    Label,   // `label:`
+    Try,           // try block catches
+    Switch,        // switch (e) s1
+    Case,          // label `case e:`; flag: `default:`
+    Goto,          // goto label
+    Label,         // `label:`
+    StaticAssert,  // `static_assert(e, "label");` (label: the message, may be empty)
 };
 
 /// `catch (T name) { ... }`; `catch (...)` has `all`.
@@ -364,7 +365,7 @@ struct Lambda {
     Span span;
 };
 
-enum class MK { Field, Method, Ctor, Dtor, FriendFunction, FriendClass, Nested, Enum };
+enum class MK { Field, Method, Ctor, Dtor, FriendFunction, FriendClass, Nested, Enum, StaticAssert };
 
 struct ClassDecl;
 
@@ -390,6 +391,7 @@ struct Member {
     std::string name;   // FriendClass
     ref_count_ptr<ClassDecl> nested;  // Nested: nested class
     ref_count_ptr<const EnumDecl> enm;  // Enum
+    ref_count_ptr<const Expr> cond;     // StaticAssert (message: name)
     int union_group = 0;  // Field: > 0 for the members of an anonymous union (same number = same union)
     Span span;
 };
@@ -424,6 +426,7 @@ enum class IK {
     Enum,            // enm
     Concept,         // `template <...> concept name = constraint;` (name, tparams, constraint)
     VarTemplate,     // `template <...> constexpr bool name = init;` (name, tparams, ty, init)
+    StaticAssert,    // `static_assert(constraint, "name");` in the namespace class_name
 };
 
 enum class OOK { Method, Ctor, Dtor };

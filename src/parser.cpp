@@ -257,6 +257,16 @@ private:
         }
         if (eat_kw(Kw::Using)) return using_rest();
         if (eat_word("typedef")) return typedef_rest();
+        if (at_static_assert()) {
+            Item it;
+            it.kind = IK::StaticAssert;
+            it.span = span();
+            ExprP c = static_assert_rest(it.name);
+            it.constraint = share(std::move(c));
+            it.class_name = cur_ns();
+            prog.items.push_back(std::move(it));
+            return;
+        }
         if (peek().is_kw(Kw::Namespace)) return namespace_def(prog);
         if (peek().is_ident("enum") && !is_enum(peek(1))) {
             Item it;
@@ -1923,9 +1933,35 @@ private:
         }
     }
 
+    bool at_static_assert() const { return peek().is_ident("static_assert") && peek(1).is_p(P::LParen); }
+
+    /// `static_assert(cond, "message");` at peek(0): the condition; the message (with its escapes,
+    /// empty if there is none) goes to `msg`.
+    ExprP static_assert_rest(std::string& msg) {
+        bump();
+        expect(P::LParen);
+        ExprP c = assign();
+        if (eat(P::Comma)) {
+            if (peek().kind != TokKind::Str) error("the message of `static_assert` must be a string literal");
+            while (peek().kind == TokKind::Str) msg += bump().text;
+        }
+        expect(P::RParen);
+        expect(P::Semi);
+        return c;
+    }
+
     void member(const std::string& cls, const std::string& qual, Access access, std::vector<Member>& out) {
         Span sp = span();
         if (eat_word("typedef")) return typedef_rest();
+        if (at_static_assert()) {
+            Member m;
+            m.kind = MK::StaticAssert;
+            m.access = access;
+            m.span = sp;
+            m.cond = share(static_assert_rest(m.name));
+            out.push_back(std::move(m));
+            return;
+        }
         if (peek().is_ident("enum") && !is_enum(peek(1))) {
             if (class_templates_.count(qual)) error("enums inside class templates are not supported");
             Member m;
@@ -2387,6 +2423,11 @@ private:
         if (eat_word("typedef")) {
             typedef_rest();
             s->kind = SK::Empty;
+            return s;
+        }
+        if (at_static_assert()) {
+            s->kind = SK::StaticAssert;
+            s->e = static_assert_rest(s->label);
             return s;
         }
         if (peek().is_ident("enum") && !is_enum(peek(1)))

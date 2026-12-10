@@ -152,6 +152,7 @@ public:
             case SK::Case: return self.stmt_case(s, args...);
             case SK::Goto: return self.stmt_goto(s, args...);
             case SK::Label: return self.stmt_label(s, args...);
+            case SK::StaticAssert: return self.stmt_static_assert(s, args...);
         }
         detail::bad_kind();
     }
@@ -173,6 +174,7 @@ public:
     R stmt_case(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
     R stmt_goto(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
     R stmt_label(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
+    R stmt_static_assert(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
 };
 
 }  // namespace ast

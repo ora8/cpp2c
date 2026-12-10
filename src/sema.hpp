@@ -342,6 +342,20 @@ private:
     }
     void poison_item(const ast::Item& item);
 
+    // ----- static_assert -----
+    /// A `static_assert` in a namespace or a class: checked once all declarations are known.
+    struct PendingAssert {
+        const ast::Expr* cond;
+        const std::string* msg;
+        std::string ns;
+        std::optional<ClassId> cls;
+        Span span;
+    };
+    std::vector<PendingAssert> static_asserts_;
+    size_t static_asserts_done_ = 0;
+    /// Fails unless `cond` is a constant that is not 0.
+    void check_static_assert(const ast::Expr& cond, const std::string& msg, Span sp);
+
     // ----- sema_template.cpp: templates --------------------------------------
     int const_depth_ = 0;
     /// Already computed static constants `K::value`, key (owner, field name).
@@ -683,6 +697,7 @@ private:
     void stmt_case(const ast::Stmt& s, std::vector<TStmt>& out);
     void stmt_goto(const ast::Stmt& s, std::vector<TStmt>& out);
     void stmt_label(const ast::Stmt& s, std::vector<TStmt>& out);
+    void stmt_static_assert(const ast::Stmt& s, std::vector<TStmt>& out);
     void throw_stmt(const ast::Expr& e, std::vector<TStmt>& out);
     /// Run-time descriptor of a thrown or caught type (registered once, with its base classes).
     std::string exc_type(const Type& t);

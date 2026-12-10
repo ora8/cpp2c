@@ -509,4 +509,26 @@ TEST(type_traits_and_boolalpha) {
            "int main() { return std::is_same_v<std::remove_cvref_t<const int&>, int> ? 0 : 1; }"));
 }
 
+TEST(static_assert) {
+    expect("static_assert(sizeof(int) == 8, \"int is too small\");\nint main() {}",
+           "static assertion failed: int is too small");
+    expect("static_assert(1 + 1 == 3);\nint main() {}", "static assertion failed");
+    expect(
+        "template <int N> struct B { static_assert(N > 0, \"needs room\"); };\nint main() { B<0> b; (void)b; "
+        "}",
+        "static assertion failed: needs room (in the instantiation of `B<0>`)");
+    expect(
+        "#include <type_traits>\ntemplate <class T> T half(T x) {\n"
+        "    static_assert(std::is_floating_point_v<T>, \"floats only\");\n    return x / 2;\n}\n"
+        "int main() { return half(4); }",
+        "static assertion failed: floats only (in the instantiation of `half<int>`)");
+    expect("int main() { int n = 3; static_assert(n > 1); }",
+           "a constant integer expression is required here");
+    expect("static_assert(true, 42);\nint main() {}",
+           "the message of `static_assert` must be a string literal");
+    expect("struct S { static constexpr int k = 0; static_assert(k, \"k is zero\"); };\nint main() {}",
+           "static assertion failed: k is zero");
+    CHECK(ok("template <int N> struct B { static_assert(N > 0); };\nint main() { B<1> b; (void)b; }"));
+}
+
 TEST_MAIN

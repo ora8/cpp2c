@@ -163,6 +163,16 @@ void Sema::stmt_label(const ast::Stmt& s, std::vector<TStmt>& out) {
     out.push_back(std::move(t));
 }
 
+void Sema::stmt_static_assert(const ast::Stmt& s, std::vector<TStmt>&) {
+    note_unevaluated(*s.e);  // `static_assert(sizeof(x) == 4)` alone does not use `x`
+    check_static_assert(*s.e, s.label, s.span);
+}
+
+void Sema::check_static_assert(const ast::Expr& cond, const std::string& msg, Span sp) {
+    if (const_value(cond) == 0)
+        fail(msg.empty() ? "static assertion failed" : "static assertion failed: " + msg, sp);
+}
+
 void Sema::stmt_expr(const ast::Stmt& s, std::vector<TStmt>& out) {
     if (s.e->kind == ast::EK::Throw) return throw_stmt(*s.e, out);
     out.push_back(expr_stmt(expr(*s.e)));

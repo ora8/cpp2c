@@ -419,6 +419,25 @@ value parameters and default arguments. `std::boolalpha` and `std::noboolalpha` 
 Not supported: `is_const`, `is_volatile`, `void_t`, `integral_constant` with a dependent value
 type, specializations of variable templates.
 
+### `static_assert`
+
+```cpp
+template <class T, int N>
+struct Buffer {
+    static_assert(N > 0, "a buffer needs room");
+    static_assert(std::is_arithmetic_v<T>);
+    T data[N];
+};
+```
+
+`static_assert(condition, "message")` (the message may be left out) is allowed in namespaces,
+classes and functions. It is checked once all declarations are known. In a class template or
+a function template it is checked for each instance, and the error names it
+(`... (in the instantiation of Buffer<int, 0>)`); in a discarded `if constexpr` branch it is
+not checked. The condition is a constant integer expression: literals, `sizeof`, enumerators,
+constant variables, static constants of classes, template arguments, traits and concepts.
+It generates no C code.
+
 ## Standard library: strings, vectors, string streams, `std::format` and `std::print`
 
 ```cpp
@@ -840,7 +859,9 @@ methods of nested classes of a class template outside the class,
 multiple and virtual inheritance, `inline namespace`,
 `decltype(auto)`, function pointer typedefs, enums inside functions or
 class templates, forward-declared enums, the limits of exceptions and move semantics listed above,
-`++`/`--` as overloaded operators, conversion operators other than `operator bool`, nested brace lists.
+`++`/`--` as overloaded operators, conversion operators other than `operator bool`, nested brace lists,
+`alignof`, function calls in constant expressions (a `constexpr` function cannot be used in a
+template argument or a `static_assert`).
 
 The order in which function arguments are evaluated is unspecified in C++.
 cpp2c works from left to right, g++ often from right to left. With arguments that have

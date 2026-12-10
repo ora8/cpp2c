@@ -2296,6 +2296,75 @@ TEST(traits_in_lambdas) {
     )cpp");
 }
 
+TEST(static_assert) {
+    like_gpp("static_assert", R"cpp(#include <cstdint>
+#include <iostream>
+#include <type_traits>
+
+                                    static_assert(sizeof(int) == 4, "int has 32 bits");
+                                    static_assert(std::is_integral_v<long>);
+
+                                    namespace geo {
+                                    constexpr int dims = 3;
+                                    static_assert(dims > 1 && dims < 4, "two or three dimensions");
+                                    }  // namespace geo
+
+                                    static_assert(sizeof(long long) == 8);
+
+                                    struct Point {
+                                        int x, y;
+                                        static constexpr int size = 2;
+                                        static_assert(size == 2, "a point has two coordinates");
+                                    };
+                                    static_assert(sizeof(Point) == 2 * sizeof(int));
+
+                                    template <class T, int N>
+                                    struct Buffer {
+                                        static_assert(N > 0, "a buffer needs room");
+                                        static_assert(std::is_arithmetic_v<T>, "numbers only");
+                                        T data[N];
+                                        int size() const { return N; }
+                                    };
+
+                                    template <class T>
+                                    T half(T x) {
+                                        static_assert(std::is_floating_point_v<T>, "half needs a floating "
+                                                                                   "point type");
+                                        return x / 2;
+                                    }
+
+                                    int main() {
+                                        static_assert(geo::dims == 3);
+                                        int local = 7;
+                                        static_assert(sizeof(local) == sizeof(int), "locals have a size");
+                                        Buffer<double, 4> b{};
+                                        Buffer<int, 2> c{};
+                                        std::cout << b.size() << " " << c.size() << " " << half(5.0) << " "
+                                                  << half(1.5f) << " " << geo::dims << "\n";
+                                        if constexpr (sizeof(void*) == 8) {
+                                            static_assert(sizeof(void*) == 8);
+                                            std::cout << "64 bit\n";
+                                        }
+                                        return 0;
+                                    }
+    )cpp");
+    like_gpp("static_assert_discarded", R"cpp(#include <iostream>
+#include <type_traits>
+                                              template <class T>
+                                              const char* name(T) {
+                                                  if constexpr (std::is_integral_v<T>)
+                                                      return "integral";
+                                                  else if constexpr (std::is_floating_point_v<T>)
+                                                      return "floating";
+                                                  else
+                                                      static_assert(false, "unsupported type");
+                                              }
+                                              int main() {
+                                                  std::cout << name(1) << " " << name(2.5) << "\n";
+                                              }
+    )cpp");
+}
+
 TEST(multiple_files) {
     like_gpp_files("multi", {{"main.cpp", R"cpp(#include <iostream>
 #include "shape.hpp"
