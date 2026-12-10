@@ -2794,6 +2794,17 @@ private:
             e->a = unary();
             return e;
         }
+        if (peek().is_ident("alignof") || peek().is_ident("_Alignof")) {  // `alignof(type)`
+            bump();
+            ExprP e = mk(EK::Sizeof, sp);
+            e->ival = 1;
+            expect(P::LParen);
+            if (!looks_like_type()) error("`alignof` needs a type");
+            e->flag = true;
+            e->set_type(array_suffix(cast_type()));
+            expect(P::RParen);
+            return e;
+        }
         if (peek().is_ident("sizeof") && !peek(1).is_p(P::Ellipsis)) {
             bump();
             ExprP e = mk(EK::Sizeof, sp);

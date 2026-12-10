@@ -531,4 +531,31 @@ TEST(static_assert) {
     CHECK(ok("template <int N> struct B { static_assert(N > 0); };\nint main() { B<1> b; (void)b; }"));
 }
 
+TEST(constexpr_calls_and_alignof) {
+    expect("constexpr int loop() { while (true) {} return 0; }\nstatic_assert(loop() == 0);\nint main() {}",
+           "the evaluation at compile time takes too long (endless loop?) (in the evaluation of `loop` at "
+           "compile time)");
+    expect("constexpr int r(int n) { return r(n + 1); }\nstatic_assert(r(0) == 0);\nint main() {}",
+           "calls at compile time are nested too deeply (endless recursion?)");
+    expect("constexpr int d(int n) { return 10 / n; }\nstatic_assert(d(0) == 0);\nint main() {}",
+           "division by zero in a constant expression (in the evaluation of `d` at compile time)");
+    expect("constexpr double h(double x) { return x / 2; }\nint a[(int)h(4.0)];\nint main() {}",
+           "`h` cannot be evaluated at compile time: only functions that return integers are supported");
+    expect("constexpr int f(int n) { if (n > 0) return 1; }\nstatic_assert(f(0) == 1);\nint main() {}",
+           "`f` ends without `return`");
+    expect(
+        "constexpr int f(int n) { const int k = 2; k = n; return k; }\nstatic_assert(f(1) == 1);\nint main() "
+        "{}",
+        "`k` is constant");
+    expect(
+        "struct S { constexpr int get() const { return 1; } };\nint main() { S s; static_assert(s.get() == "
+        "1); }",
+        "only calls of functions and static methods can be evaluated at compile time");
+    expect("int main() { int x = 1; return alignof(x); }", "`alignof` needs a type");
+    expect("int main() { return alignof(void); }", "`alignof` cannot be applied to `void`");
+    CHECK(
+        ok("constexpr int sq(int x) { return x * x; }\nint main() { int a[sq(3)]; return sizeof(a) == 36 ? 0 "
+           ": 1; }"));
+}
+
 TEST_MAIN

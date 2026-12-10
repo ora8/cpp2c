@@ -362,6 +362,12 @@ private:
     /// Without the cache `Fib<N - 1>::value + Fib<N - 2>::value` is evaluated exponentially often.
     std::map<std::pair<ClassId, std::string>, int64_t> static_values_;
     class ConstEval;  // visitor that evaluates constant expressions (sema_template.cpp)
+    // Function calls in constant expressions: the body is run at compile time.
+    std::unordered_map<std::string, int64_t>* const_frame_ = nullptr;  // values of the running call's locals
+    std::unordered_map<const ast::Expr*, FnId> const_callees_;         // calls in bodies run so far
+    size_t const_steps_ = 0;    // statements run at compile time (limit against endless loops)
+    int const_call_depth_ = 0;  // nesting of the running calls
+    size_t const_locals_ = 0;   // gives each local of a call its own key in `const_frame_`
     int64_t const_value(const ast::Expr& e);
     /// Type of a value template parameter if it is an enum (its values keep that type), else void.
     Type value_type(const ast::TemplateParam& p) {

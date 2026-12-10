@@ -156,7 +156,7 @@ enum class EK : uint8_t {
     Lambda,         // [captures](params) -> ret { body } (lambda)
     Throw,          // throw a; `throw;` (rethrow) without a
     BraceList,      // `{args}` as a function argument: initializes the parameter (`v.push_back({1, "a"})`)
-    Sizeof,         // `sizeof(type)` (flag, type) or `sizeof a`
+    Sizeof,         // `sizeof(type)` (flag, type) or `sizeof a`; ival = 1: `alignof(type)`
     ConceptId,      // `Concept<targs>` (s1 = qualified name): true if satisfied
     Requires,       // `requires (params) { requirements }` (req): true if all are valid
     Trait,          // `__is_same(T, U)` (s1 = name, targs = types): built-in type trait

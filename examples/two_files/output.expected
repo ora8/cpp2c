@@ -1,0 +1,7 @@
+[main.cpp] table has 30 entries
+[main.cpp] Sample: size 24, alignment 8
+[stats.cpp] report 1: temperatures
+  values: 4, mean: 13.3125, largest: 17.25, spread: 7.75
+[stats.cpp] report 2: prices
+  values: 3, mean: 4.58333, largest: 8, spread: 5.75
+[main.cpp] 9 squares, 15 primes below 50, 2 reports (main's own counter: 100)

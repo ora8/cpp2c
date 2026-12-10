@@ -572,6 +572,7 @@ FnId Sema::add_func(Func f) {
 // ----- Declarations ------------------------------------------------------------
 
 void Sema::declare_item(const ast::Item& item) {
+    cx_.tu = tu_of(item.span);  // names private to the item's source file are visible
     if (item.is_template) return declare_template_item(item);
     // member template of a template instance, defined outside (copy with the class parameters substituted)
     if (!item.member_tparams.empty()) {
@@ -622,6 +623,7 @@ void Sema::declare_item(const ast::Item& item) {
         }
         case ast::IK::Globals:
             for (const auto& d : item.globals) {
+                enter_ns(ns_of(d.name), d.span);  // `int table[size];` sees the names of its namespace
                 Type ty = object_type(resolve_type(d.ty, d.span), d.span);
                 // `extern int x;`: only a declaration; the definition follows (names in function bodies
                 // are resolved after all declarations)
@@ -1510,6 +1512,9 @@ TProgram Sema::check_all() {
             progress = true;
             std::vector<StaticInfo> statics = classes_[classes_done].statics;
             for (const auto& st : statics) {
+                cx_ = Ctx{};  // the initializer sees the names of the class
+                cx_.cls = classes_done;
+                enter_ns(classes_[classes_done].ns, st.span);
                 guarded([&] {
                     TExprP init = st.init ? constant_init(st.ty, st.init, st.konst, st.span) : nullptr;
                     prog.globals.push_back(TGlobal{st.c_name, st.ty, init});
@@ -1578,14 +1583,18 @@ TExprP Sema::constant_init(const Type& ty, const ast::Init* init, bool konst, Sp
     else if (init->list.size() == 1) e = init->list[0].get();
     else fail("global variables need a single constant value", span);
     if (ty.is(TypeKind::Array)) fail("global arrays cannot be initialized", span);
-    if (konst && ty.is_integer()) {
+    if (ty.is_integer()) {
         // compile-time constant, e.g. `static const int value = N * Factorial<N - 1>::value;`
+        // or `int size = fib(7);` (a function call cannot initialize a global in C)
         bool constant = true;
         int64_t v = 0;
         try {
             v = const_value(*e);
         } catch (const CompileError& err) {
-            if (err.msg().find("nested too deeply") != std::string::npos) throw;
+            const std::string& m = err.msg();
+            if (m.find("nested too deeply") != std::string::npos ||
+                m.find("at compile time") != std::string::npos)
+                throw;
             constant = false;
         }
         if (constant) {

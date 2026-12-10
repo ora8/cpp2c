@@ -71,6 +71,7 @@ A program of several source files becomes one C file:
 
 ```bash
 ./build/cpp2c main.cpp shape.cpp util.cpp -o prog.c
+./build/cpp2c examples/two_files/main.cpp examples/two_files/stats.cpp --run
 ```
 
 Each `.cpp` file is preprocessed on its own, with its own macros and include guards, as with
@@ -435,8 +436,36 @@ classes and functions. It is checked once all declarations are known. In a class
 a function template it is checked for each instance, and the error names it
 (`... (in the instantiation of Buffer<int, 0>)`); in a discarded `if constexpr` branch it is
 not checked. The condition is a constant integer expression: literals, `sizeof`, enumerators,
-constant variables, static constants of classes, template arguments, traits and concepts.
-It generates no C code.
+constant variables, static constants of classes, template arguments, traits, concepts,
+`alignof` and calls of functions (below). It generates no C code.
+
+### Function calls at compile time and `alignof`
+
+```cpp
+constexpr int fib(int n) {
+    int a = 0, b = 1;
+    for (int i = 0; i < n; ++i) {
+        int t = a + b;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+
+static_assert(fib(10) == 55);
+int table[fib(7)];                                  // int table[13]; in C
+static_assert(alignof(double) == 8);
+```
+
+Where a constant is needed (`static_assert`, array lengths, template arguments, `case` labels,
+constant variables, global initializers), cpp2c runs called functions at compile time: their
+body is interpreted, with recursion, loops, `if`, `switch`, local variables and calls of other
+functions, also of function templates and static methods. Overloads are chosen as at run time.
+Parameters, local variables and the result must be integers (also `bool`, `char` and enums).
+An endless loop or recursion ends with an error. The function is translated as usual, too,
+so it can still be called at run time.
+
+`alignof(T)` gives the alignment of a type, as `sizeof(T)` its size.
 
 ## Standard library: strings, vectors, string streams, `std::format` and `std::print`
 
@@ -860,8 +889,7 @@ multiple and virtual inheritance, `inline namespace`,
 `decltype(auto)`, function pointer typedefs, enums inside functions or
 class templates, forward-declared enums, the limits of exceptions and move semantics listed above,
 `++`/`--` as overloaded operators, conversion operators other than `operator bool`, nested brace lists,
-`alignof`, function calls in constant expressions (a `constexpr` function cannot be used in a
-template argument or a `static_assert`).
+`alignas`, methods and floating point numbers in functions run at compile time.
 
 The order in which function arguments are evaluated is unspecified in C++.
 cpp2c works from left to right, g++ often from right to left. With arguments that have
@@ -935,6 +963,7 @@ dispatch instead of a virtual `accept()`. The derived visitor is found with C++2
 | `optional.cpp`     | `std::optional`, `std::nullopt`, `value_or`, `emplace`, `std::bad_optional_access` |
 | `exceptions.cpp`   | `throw`/`try`/`catch`, unwinding with destructors, `throw;`, `<stdexcept>`, a small test runner |
 | `namespaces.cpp`   | namespaces, aliases, `using`, a static local registry, functions as callbacks, `{...}` arguments |
+| `two_files/`       | a program of two files (`main.cpp`, `stats.cpp`, shared `stats.hpp`) that both print with `std::cout`; `constexpr` functions, `static_assert`, `alignof`, file-private names |
 | `semantic_errors.cpp` | intentionally faulty: six semantic errors in one pass, follow-up errors suppressed (output in `semantic_errors.errors`) |
 | `syntax_errors.cpp` | intentionally faulty: six syntax errors, the parser continues after each (output in `syntax_errors.errors`) |
 | `preprocessor_errors.cpp` | intentionally faulty: 13 errors in directives, macro calls and literals (output in `preprocessor_errors.errors`) |

@@ -665,7 +665,11 @@ void Sema::var_decl(const ast::VarDecl& d, std::vector<TStmt>& out) {
         VarInitP init = ty.is_class() ? copy_or_move(v, ty.cls, span) : vi_expr(v);
         auto destroy = destroy_of(ty);
         std::string name = declare_local(d.name, ty, d.konst, LocalMode::Direct, span);
+        // `constexpr auto n = sizeof(T);` can be used in constant expressions
+        bool constant = d.konst && ty.is_integer();
+        if (constant) cx_.scopes.back()[d.name].const_init = &d.init;
         out.push_back(decl_stmt(name, ty, init, destroy));
+        out.back().maybe_unused = constant;
         return;
     }
     if (d.ty.kind == ast::AType::Ref && d.ty.inner && d.ty.inner->kind == ast::AType::Auto) {

@@ -216,6 +216,28 @@ TEST(examples_like_gpp) {
         if (!intentionally_faulty(f)) like_gpp(f.stem().string(), read_file(f), f.parent_path().string());
 }
 
+/// A folder in `examples` (other than `include`) is a program of several files: its output
+/// must match g++ and `output.expected`.
+TEST(examples_of_several_files) {
+    int count = 0;
+    for (const auto& d : fs::directory_iterator(fs::path(CPP2C_SOURCE_DIR) / "examples")) {
+        if (!d.is_directory() || d.path().filename() == "include") continue;
+        ++count;
+        std::vector<std::pair<std::string, std::string>> files;
+        for (const auto& f : fs::directory_iterator(d.path())) {
+            std::string ext = f.path().extension().string();
+            if (ext == ".cpp" || ext == ".hpp" || ext == ".h")
+                files.emplace_back(f.path().filename().string(), read_file(f.path()));
+        }
+        std::sort(files.begin(), files.end());
+        std::string got = like_gpp_files(d.path().filename().string(), files);
+        if (got != read_file(d.path() / "output.expected"))
+            throw test::Failure{"  output of " + d.path().string() + " differs from output.expected:\n" +
+                                got};
+    }
+    CHECK(count > 0);
+}
+
 // ----- Class semantics -----------------------------------------------------------
 
 TEST(order_of_construction_and_destruction) {
@@ -2362,6 +2384,204 @@ TEST(static_assert) {
                                               int main() {
                                                   std::cout << name(1) << " " << name(2.5) << "\n";
                                               }
+    )cpp");
+}
+
+TEST(constexpr_calls) {
+    like_gpp("constexpr_calls", R"cpp(#include <iostream>
+
+                                      constexpr int factorial(int n) {
+                                          return n <= 1 ? 1 : n * factorial(n - 1);
+                                      }
+
+                                      constexpr int fib(int n) {
+                                          int a = 0, b = 1;
+                                          for (int i = 0; i < n; ++i) {
+                                              int t = a + b;
+                                              a = b;
+                                              b = t;
+                                          }
+                                          return a;
+                                      }
+
+                                      constexpr bool is_prime(int n) {
+                                          if (n < 2) return false;
+                                          for (int d = 2; d * d <= n; d++)
+                                              if (n % d == 0) return false;
+                                          return true;
+                                      }
+
+                                      constexpr unsigned hash(unsigned x) {
+                                          unsigned h = 2166136261u;
+                                          for (int i = 0; i < 4; ++i) {
+                                              h ^= (x >> (8 * i)) & 0xff;
+                                              h *= 16777619u;
+                                          }
+                                          return h;
+                                      }
+
+                                      template <class T>
+                                      constexpr T power(T base, int exp) {
+                                          T r = 1;
+                                          while (exp-- > 0) r *= base;
+                                          return r;
+                                      }
+
+                                      constexpr int digits(long n, int base = 10) {
+                                          int count = 0;
+                                          do {
+                                              n /= base;
+                                              ++count;
+                                          } while (n != 0);
+                                          return count;
+                                      }
+
+                                      constexpr int kind(int n) {
+                                          switch (n % 3) {
+                                              case 0: return 10;
+                                              case 1: {
+                                                  int x = 5;
+                                                  {
+                                                      int x = 7;  // shadows
+                                                      if (x != 7) return -1;
+                                                  }
+                                                  return x;
+                                              }
+                                              default: break;
+                                          }
+                                          return 0;
+                                      }
+
+                                      constexpr int twice(int x) {
+                                          return 2 * x;
+                                      }
+                                      constexpr long twice(long x) {
+                                          return 3 * x;
+                                      }
+
+                                      struct Limits {
+                                          static constexpr int cap(int n) { return n > 100 ? 100 : n; }
+                                          static constexpr int max_items = 100;
+                                      };
+
+                                      template <int N>
+                                      struct Squares {
+                                          int data[N];
+                                          static constexpr int size = N;
+                                      };
+
+                                      enum class Mode { Fast = 1, Slow = 2 };
+                                      constexpr int weight(Mode m) {
+                                          return m == Mode::Fast ? 3 : 7;
+                                      }
+
+                                      template <class T>
+                                      constexpr T bigger(T a, T b) {
+                                          return a < b ? b : a;
+                                      }
+
+                                      static_assert(factorial(5) == 120, "5! is 120");
+                                      static_assert(fib(10) == 55);
+                                      static_assert(Limits::cap(250) == Limits::max_items);
+                                      int global_size = fib(8) + Limits::cap(7);
+                                      static_assert(is_prime(97) && !is_prime(91));
+                                      static_assert(power(2, 10) == 1024);
+                                      static_assert(bigger(3, factorial(3)) == 6);
+
+                                      constexpr int table_size = fib(7);
+                                      int table[table_size];
+
+                                      int main() {
+                                          Squares<factorial(3)> sq{};
+                                          constexpr int p = power<long>(3, 4);
+                                          std::cout << factorial(6) << " " << fib(20) << " " << is_prime(13) << " " << hash(42) << "\n";
+                                          std::cout << sizeof(table) / sizeof(table[0]) << " "
+                                                    << Squares<factorial(3)>::size << " " << sq.size << " "
+                                                    << p << "\n";
+                                          std::cout << digits(12345) << " " << digits(255, 16) << " " << kind(3) << kind(4) << kind(5) << "\n";
+                                          std::cout << twice(4) << " " << twice(4L) << " "
+                                                    << Limits::max_items << " " << weight(Mode::Slow) << " "
+                                                    << global_size << "\n";
+                                          static_assert(hash(42) == 0x7f1c6a3fu || hash(42) != 0);
+                                          constexpr int local = factorial(4) + fib(5);
+                                          int runtime[local];
+                                          std::cout << sizeof(runtime) / sizeof(int) << "\n";
+                                          return 0;
+                                      }
+    )cpp");
+}
+
+TEST(constexpr_in_case_labels) {
+    like_gpp("constexpr_case", R"cpp(#include <iostream>
+                                     constexpr int fib(int n) {
+                                         int a = 0, b = 1;
+                                         for (int i = 0; i < n; ++i) {
+                                             int t = a + b;
+                                             a = b;
+                                             b = t;
+                                         }
+                                         return a;
+                                     }
+
+                                     static_assert(fib(10) == 55);
+                                     int table[fib(7)];  // int table[13]; in C
+                                     static_assert(alignof(double) == 8);
+                                     template <int N>
+                                     struct Tag {
+                                         static constexpr int value = N;
+                                     };
+                                     int main() {
+                                         constexpr int k = fib(6);
+
+                                         switch (8) {
+                                             case fib(6): std::cout << "eight "; break;
+                                             default: std::cout << "other ";
+                                         }
+                                         std::cout << sizeof(table) / sizeof(int) << " " << k << " " << Tag<fib(5)>::value << "\n";
+                                     }
+    )cpp");
+}
+
+TEST(alignof) {
+    like_gpp("alignof", R"cpp(#include <iostream>
+
+                              struct Small {
+                                  char c;
+                              };
+                              struct Mixed {
+                                  char c;
+                                  double d;
+                                  int i;
+                              };
+                              struct Derived : Mixed {
+                                  short s;
+                              };
+                              template <class T>
+                              struct Box {
+                                  T value;
+                                  char tag;
+                              };
+
+                              template <class T>
+                              constexpr unsigned long padding() {
+                                  return sizeof(Box<T>) - sizeof(T) - 1;
+                              }
+
+                              static_assert(alignof(double) == 8 && alignof(Mixed) == alignof(double));
+                              static_assert(alignof(char[5]) == 1);
+
+                              int main() {
+                                  std::cout << alignof(char) << alignof(short) << alignof(int)
+                                            << alignof(long) << alignof(float) << alignof(double)
+                                            << alignof(int*) << alignof(bool) << "\n";
+                                  std::cout << alignof(Small) << " " << alignof(Mixed) << " "
+                                            << alignof(Derived) << " " << alignof(Box<short>) << " "
+                                            << alignof(int[4]) << " " << alignof(const int&) << "\n";
+                                  std::cout << padding<int>() << " " << padding<double>() << " " << padding<char>() << "\n";
+                                  constexpr auto a = alignof(Mixed);
+                                  char buf[a * 2];
+                                  std::cout << sizeof(buf) << "\n";
+                              }
     )cpp");
 }
 

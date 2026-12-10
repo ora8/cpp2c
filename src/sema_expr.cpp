@@ -315,10 +315,13 @@ Type Sema::sizeof_type(const ast::Expr& e) {
     Type t = e.flag ? resolve_type(e.type(), e.span) : expr(*e.a)->ty;
     t = t.unref();  // `sizeof(T&)` is `sizeof(T)`
     if (t.is_void() || t.is(TypeKind::Func) || t.is(TypeKind::Ostream)) {
-        fail("`sizeof` cannot be applied to `" + type_name(t) + "`", e.span);
+        fail(std::string(e.ival == 1 ? "`alignof`" : "`sizeof`") + " cannot be applied to `" + type_name(t) +
+                 "`",
+             e.span);
     }
     if (t.is_class()) require_complete(t, e.span);
-    if (t.is(TypeKind::Array) && t.len == 0) fail("`sizeof` of an array without a length", e.span);
+    if (t.is(TypeKind::Array) && t.len == 0 && e.ival != 1)
+        fail("`sizeof` of an array without a length", e.span);
     return t;
 }
 
@@ -326,6 +329,9 @@ Type Sema::sizeof_type(const ast::Expr& e) {
 /// the classes exactly as they are declared in C.
 TExprP Sema::expr_sizeof(const ast::Expr& e) {
     Type t = sizeof_type(e);
+    if (e.ival == 1) {  // `alignof(T)`: the alignment cpp2c's layout gives the type (as in C)
+        return mk_text(TKind::Lit, std::to_string(size_align(t).second) + "ul", Type::of(Prim::ULong));
+    }
     auto r = mk(TKind::SizeOf, Type::of(Prim::ULong));
     // `sizeof x` of a variable keeps the variable (it counts as used in C); otherwise only the type
     if (!e.flag && e.a->kind == ast::EK::Name) {
@@ -803,6 +809,7 @@ TExprP Sema::make_call(FnId f, TExprP obj, const std::vector<TExprP>& args, bool
     } else {
         call = mk(TKind::Call, Type::void_());
         call->s = func.c_name;
+        call->fid = f;
         if (this_ptr) {
             ClassId sc = func.self_class.value_or(oc);
             if (sc == oc) {

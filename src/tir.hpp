@@ -94,6 +94,7 @@ struct TExpr {
     VarInitP init;
     PrintK print = PrintK::Fmt;
     DeleteK del = DeleteK::Plain;
+    std::optional<size_t> fid;  // Call: the function (only for semantic analysis)
 };
 
 /// How an object is initialized.

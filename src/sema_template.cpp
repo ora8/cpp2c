@@ -685,6 +685,18 @@ public:
             fail("`" + s_.classes_[cid].name + "::" + name + "` is not a compile-time constant", span);
         }
         const Expr& x = in->kind == ast::Init::Assign ? *in->expr : *in->list.at(0);
+        // the initializer sees the names of its class (`static constexpr int n = cap(250);`)
+        struct Restore {
+            Ctx& cx;
+            std::optional<ClassId> cls;
+            std::string ns;
+            ~Restore() {
+                cx.cls = cls;
+                cx.ns = std::move(ns);
+            }
+        } restore{s_.cx_, s_.cx_.cls, s_.cx_.ns};
+        s_.cx_.cls = owner;
+        s_.cx_.ns = s_.classes_[owner].ns;
         int64_t v = visit_expr(x);
         s_.static_values_.emplace(std::move(key), v);  // only after success: errors are not cached
         return v;
@@ -693,6 +705,9 @@ public:
     // local or global `const int` / `constexpr int`
     int64_t expr_name(const Expr& e) {
         if (const Local* l = s_.lookup_local(e.s1)) {
+            if (s_.const_frame_)
+                if (auto it = s_.const_frame_->find(l->c_name); it != s_.const_frame_->end())
+                    return it->second;
             if (!l->const_init) return expr_default(e);
             const ast::Init& in = *l->const_init;
             return visit_expr(in.kind == ast::Init::Assign ? *in.expr : *in.list.at(0));
@@ -726,7 +741,8 @@ public:
     }
 
     int64_t expr_sizeof(const Expr& e) {
-        return static_cast<int64_t>(s_.size_align(s_.sizeof_type(e)).first);
+        auto [size, align] = s_.size_align(s_.sizeof_type(e));
+        return static_cast<int64_t>(e.ival == 1 ? align : size);
     }
 
     int64_t expr_int(const Expr& e) { return static_cast<int64_t>(e.ival); }
@@ -734,6 +750,9 @@ public:
     int64_t expr_bool(const Expr& e) { return e.flag ? 1 : 0; }
 
     int64_t expr_unary(const Expr& e) {
+        if (e.uop == UnOp::PreInc || e.uop == UnOp::PreDec || e.uop == UnOp::PostInc ||
+            e.uop == UnOp::PostDec)
+            return inc(e);
         int64_t v = visit_expr(*e.a);
         switch (e.uop) {
             case UnOp::Neg: return -v;
@@ -745,15 +764,21 @@ public:
     }
 
     int64_t expr_binary(const Expr& e) {
-        int64_t l = visit_expr(*e.a), r = visit_expr(*e.b);
-        switch (e.bop) {
+        int64_t l = visit_expr(*e.a);
+        if (e.bop == BinOp::And && !l) return 0;  // short-circuit, as at run time
+        if (e.bop == BinOp::Or && l) return 1;
+        return binop(e.bop, l, visit_expr(*e.b), e);
+    }
+
+    int64_t binop(BinOp op, int64_t l, int64_t r, const Expr& e) {
+        switch (op) {
             case BinOp::Add: return l + r;
             case BinOp::Sub: return l - r;
             case BinOp::Mul: return l * r;
             case BinOp::Div:
             case BinOp::Rem:
-                if (r == 0) fail("division by zero in template argument", e.span);
-                return e.bop == BinOp::Div ? l / r : l % r;
+                if (r == 0) fail("division by zero in a constant expression", e.span);
+                return op == BinOp::Div ? l / r : l % r;
             case BinOp::Shl: return l << (r & 63);
             case BinOp::Shr: return l >> (r & 63);
             case BinOp::Lt: return l < r;
@@ -772,7 +797,267 @@ public:
     }
 
     int64_t expr_cond(const Expr& e) { return visit_expr(*e.a) ? visit_expr(*e.b) : visit_expr(*e.c); }
+    int64_t expr_comma(const Expr& e) {
+        visit_expr(*e.a);
+        return visit_expr(*e.b);
+    }
 
+    // ----- Function calls: the body runs at compile time --------------------------
+
+    /// `f(args)`: free functions and static methods on integers.
+    int64_t expr_call(const Expr& e) {
+        FnId fid = callee(e);
+        const Func f = s_.funcs_[fid];
+        const Type ret_ty = f.ret.is(TypeKind::Ref) ? f.ret.elem() : f.ret;
+        if (!ret_ty.is_integer())
+            fail("`" + f.name +
+                     "` cannot be evaluated at compile time: only functions that return integers are "
+                     "supported",
+                 e.span);
+        std::vector<int64_t> vals;
+        for (const auto& a : e.args) vals.push_back(visit_expr(*a));
+        for (size_t i = vals.size(); i < f.params.size() && f.params[i].def; ++i)
+            vals.push_back(visit_expr(*f.params[i].def));
+        try {
+            return run(fid, vals, e.span);
+        } catch (const CompileError& err) {
+            throw with_context(err, "in the evaluation of `" + f.name + "` at compile time");
+        }
+    }
+
+    // `x = v`, `x += v`
+    int64_t expr_assign(const Expr& e) {
+        int64_t r = visit_expr(*e.b);
+        Type ty;
+        int64_t& v = frame_var(*e.a, ty);
+        if (e.has_bop) r = binop(e.bop, v, r, e);
+        return v = wrap(r, ty);
+    }
+
+    // `++x`, `x--`
+    int64_t inc(const Expr& e) {
+        Type ty;
+        int64_t& v = frame_var(*e.a, ty);
+        int64_t old = v;
+        v = wrap(v + (e.uop == UnOp::PreInc || e.uop == UnOp::PostInc ? 1 : -1), ty);
+        return e.uop == UnOp::PostInc || e.uop == UnOp::PostDec ? old : v;
+    }
+
+private:
+    enum class Flow { Next, Break, Continue, Return };
+
+    /// The function a call goes to: found like at run time (overloads, templates).
+    FnId callee(const Expr& e) {
+        if (s_.const_frame_)
+            if (auto it = s_.const_callees_.find(&e); it != s_.const_callees_.end()) return it->second;
+        TExprP t = s_.expr(e);
+        while (t && (t->kind == TKind::Cast || t->kind == TKind::Deref)) t = t->a;
+        std::optional<FnId> fid;
+        if (t && t->kind == TKind::Call) fid = t->fid;
+        if (!fid || (s_.funcs_[*fid].cls && !s_.funcs_[*fid].is_static))
+            fail("only calls of functions and static methods can be evaluated at compile time", e.span);
+        if (s_.const_frame_) s_.const_callees_[&e] = *fid;
+        return *fid;
+    }
+
+    /// Runs the body of `fid` with the parameter values `vals`.
+    int64_t run(FnId fid, const std::vector<int64_t>& vals, Span span) {
+        const Func f = s_.funcs_[fid];
+        const std::string what = "`" + f.name + "` cannot be evaluated at compile time";
+        if (!f.body || !f.body->block || f.implicit || f.builtin) fail(what + " (it has no body)", span);
+        if (vals.size() != f.params.size()) fail(what, span);
+        const Type ret_ty = f.ret.is(TypeKind::Ref) ? f.ret.elem() : f.ret;
+        if (!ret_ty.is_integer()) fail(what + ": only functions that return integers are supported", span);
+        if (s_.const_call_depth_ == 0) s_.const_steps_ = 0;  // each evaluation has the full budget
+        if (s_.const_call_depth_ > 512)
+            fail("calls at compile time are nested too deeply (endless recursion?)", span);
+        s_.fill_body(f.body->block);
+        // The caller's context is swapped out and back: its containers stay the same objects
+        // (`stmt_case` holds a reference into `cx_.switches` while evaluating the label).
+        struct Restore {
+            Sema& s;
+            Ctx cx;
+            std::unordered_map<std::string, int64_t>* frame;
+            ~Restore() {
+                std::swap(s.cx_, cx);
+                s.const_frame_ = frame;
+                --s.const_call_depth_;
+            }
+        } restore{s_, Ctx{}, s_.const_frame_};
+        std::swap(s_.cx_, restore.cx);
+        ++s_.const_call_depth_;
+        std::unordered_map<std::string, int64_t> frame;
+        s_.const_frame_ = &frame;
+        s_.cx_.fid = fid;
+        s_.cx_.cls = f.cls;
+        s_.cx_.ret = f.ret;
+        s_.cx_.fn_name = f.name;
+        s_.enter_ns(f.cls ? s_.classes_[*f.cls].ns : f.ns, f.def_span.value_or(f.span));
+        for (size_t i = 0; i < f.params.size(); ++i) {
+            const Param& p = f.params[i];
+            Type t = p.ty.is(TypeKind::Ref) ? p.ty.elem() : p.ty;
+            if (!t.is_integer()) fail(what + ": only integer parameters are supported", span);
+            if (p.name) declare(*p.name, t, p.konst, wrap(vals[i], t), p.span);
+        }
+        std::optional<int64_t> ret;
+        exec_block(f.body->block->stmts, ret);
+        if (!ret) fail("`" + f.name + "` ends without `return`", span);
+        return wrap(*ret, ret_ty);
+    }
+
+    void declare(const std::string& name, const Type& t, bool konst, int64_t v, Span span) {
+        s_.declare_local(name, t, konst, LocalMode::Direct, span);
+        std::string key = "#" + std::to_string(++s_.const_locals_);  // shadowed names get keys of their own
+        s_.cx_.scopes.back().at(name).c_name = key;
+        (*s_.const_frame_)[key] = v;
+    }
+
+    /// The local `x` of the running call, for `x = ...` and `++x`.
+    int64_t& frame_var(const Expr& target, Type& ty) {
+        if (target.kind == EK::Name && s_.const_frame_)
+            if (const Local* l = s_.lookup_local(target.s1))
+                if (auto it = s_.const_frame_->find(l->c_name); it != s_.const_frame_->end()) {
+                    if (l->konst) fail("`" + target.s1 + "` is constant", target.span);
+                    ty = l->ty;
+                    return it->second;
+                }
+        fail("only local variables can be changed in a constant expression", target.span);
+    }
+
+    /// `v` as a value of type `t` (cut to its width).
+    int64_t wrap(int64_t v, const Type& t) const {
+        if (t.is_prim(Prim::Bool)) return v != 0;
+        uint64_t bits = s_.size_align(t).first * 8;
+        if (bits == 0 || bits >= 64) return v;
+        uint64_t mask = (uint64_t{1} << bits) - 1, u = static_cast<uint64_t>(v) & mask;
+        if (!is_unsigned(t.prim) && ((u >> (bits - 1)) & 1)) u |= ~mask;
+        return static_cast<int64_t>(u);
+    }
+
+    Flow exec_block(const std::vector<ast::StmtP>& stmts, std::optional<int64_t>& ret) {
+        s_.cx_.scopes.emplace_back();
+        struct Pop {
+            Ctx& cx;
+            ~Pop() { cx.scopes.pop_back(); }
+        } pop{s_.cx_};
+        for (const auto& st : stmts)
+            if (Flow fl = exec(*st, ret); fl != Flow::Next) return fl;
+        return Flow::Next;
+    }
+
+    /// A statement in its own scope (body of `if`, `while`, ...).
+    Flow exec_sub(const Stmt& s, std::optional<int64_t>& ret) {
+        if (s.kind == SK::Block) return exec_block(s.block.stmts, ret);
+        s_.cx_.scopes.emplace_back();
+        struct Pop {
+            Ctx& cx;
+            ~Pop() { cx.scopes.pop_back(); }
+        } pop{s_.cx_};
+        return exec(s, ret);
+    }
+
+    /// Counts a step (a statement or a loop iteration): endless loops end with an error.
+    void tick(Span span) {
+        if (++s_.const_steps_ > 20'000'000)
+            fail("the evaluation at compile time takes too long (endless loop?)", span);
+    }
+
+    Flow exec(const Stmt& s, std::optional<int64_t>& ret) {
+        tick(s.span);
+        switch (s.kind) {
+            case SK::Empty: return Flow::Next;
+            case SK::StaticAssert: s_.check_static_assert(*s.e, s.label, s.span); return Flow::Next;
+            case SK::Expr: visit_expr(*s.e); return Flow::Next;
+            case SK::Decl:
+                for (const auto& d : s.decls) {
+                    if (d.is_static) fail("static variables cannot be used at compile time", d.span);
+                    const ast::Expr* init = d.init.kind == ast::Init::Assign ? d.init.expr.get()
+                                            : d.init.list.empty()            ? nullptr
+                                                                             : d.init.list[0].get();
+                    Type t = d.ty.kind == AType::Auto && init ? s_.expr(*init)->ty.unref()
+                                                              : s_.resolve_type(d.ty, d.span);
+                    if (!t.is_integer())
+                        fail("only integer variables are supported in a function evaluated at compile time",
+                             d.span);
+                    if (!init && d.init.kind == ast::Init::None)
+                        fail("`" + d.name + "` needs an initial value at compile time", d.span);
+                    declare(d.name, t, d.konst, init ? wrap(visit_expr(*init), t) : 0, d.span);
+                }
+                return Flow::Next;
+            case SK::Block: return exec_block(s.block.stmts, ret);
+            case SK::If:
+                if (visit_expr(*s.e)) return exec_sub(*s.s1, ret);
+                return s.s2 ? exec_sub(*s.s2, ret) : Flow::Next;
+            case SK::While:
+                while (visit_expr(*s.e)) {
+                    tick(s.span);
+                    Flow fl = exec_sub(*s.s1, ret);
+                    if (fl == Flow::Break) break;
+                    if (fl == Flow::Return) return fl;
+                }
+                return Flow::Next;
+            case SK::DoWhile:
+                do {
+                    tick(s.span);
+                    Flow fl = exec_sub(*s.s1, ret);
+                    if (fl == Flow::Break) break;
+                    if (fl == Flow::Return) return fl;
+                } while (visit_expr(*s.e));
+                return Flow::Next;
+            case SK::For: {
+                s_.cx_.scopes.emplace_back();
+                struct Pop {
+                    Ctx& cx;
+                    ~Pop() { cx.scopes.pop_back(); }
+                } pop{s_.cx_};
+                if (s.s1) exec(*s.s1, ret);
+                for (; !s.e || visit_expr(*s.e); s.step ? visit_expr(*s.step) : 0) {
+                    tick(s.span);
+                    Flow fl = exec_sub(*s.s2, ret);
+                    if (fl == Flow::Break) break;
+                    if (fl == Flow::Return) return fl;
+                }
+                return Flow::Next;
+            }
+            case SK::Switch: {
+                int64_t v = visit_expr(*s.e);
+                if (s.s1->kind != SK::Block) return Flow::Next;
+                const auto& body = s.s1->block.stmts;
+                std::optional<size_t> start;
+                for (size_t i = 0; i < body.size() && !start; ++i)
+                    if (body[i]->kind == SK::Case && !body[i]->flag && visit_expr(*body[i]->e) == v)
+                        start = i;
+                for (size_t i = 0; i < body.size() && !start; ++i)
+                    if (body[i]->kind == SK::Case && body[i]->flag) start = i;
+                if (!start) return Flow::Next;
+                s_.cx_.scopes.emplace_back();
+                struct Pop {
+                    Ctx& cx;
+                    ~Pop() { cx.scopes.pop_back(); }
+                } pop{s_.cx_};
+                for (size_t i = *start; i < body.size(); ++i) {
+                    if (body[i]->kind == SK::Case) continue;
+                    Flow fl = exec(*body[i], ret);
+                    if (fl == Flow::Break) break;
+                    if (fl != Flow::Next) return fl;
+                }
+                return Flow::Next;
+            }
+            case SK::Break: return Flow::Break;
+            case SK::Continue: return Flow::Continue;
+            case SK::Return:
+                if (s.e)
+                    ret = visit_expr(*s.e);
+                else if (!s.decls.empty() && !s.decls[0].init.list.empty())
+                    ret = visit_expr(*s.decls[0].init.list[0]);
+                else
+                    ret = 0;
+                return Flow::Return;
+            default: fail("this statement cannot be run at compile time", s.span);
+        }
+    }
+
+public:
     [[noreturn]] int64_t expr_default(const Expr& e) {
         fail("a constant integer expression is required here", e.span);
     }
