@@ -7,6 +7,7 @@
 #include "codegen.hpp"
 #include "parser.hpp"
 #include "preprocessor.hpp"
+#include "safety.hpp"
 #include "sema.hpp"
 
 namespace cpp2c {
@@ -45,7 +46,27 @@ std::string compile(const std::string& src, const CompileOptions& opts) {
     return compile(std::vector<SourceFile>{{opts.file_name, src}}, opts);
 }
 
+// The work itself; `compile` and `preprocess_only` run it on the big stack.
+std::string compile_here(const std::vector<SourceFile>& srcs, const CompileOptions& opts);
+std::string preprocess_only_here(const std::string& src, const CompileOptions& opts);
+
+/// Runs `f` on the big stack (safety.hpp) and returns its result.
+template <typename F>
+auto on_big_stack(F f) {
+    decltype(f()) result;
+    run_on_big_stack([&] { result = f(); });
+    return result;
+}
+
 std::string compile(const std::vector<SourceFile>& srcs, const CompileOptions& opts) {
+    return on_big_stack([&] { return compile_here(srcs, opts); });
+}
+
+std::string preprocess_only(const std::string& src, const CompileOptions& opts) {
+    return on_big_stack([&] { return preprocess_only_here(src, opts); });
+}
+
+std::string compile_here(const std::vector<SourceFile>& srcs, const CompileOptions& opts) {
     SourceManager sm;
     return with_origin(sm, [&] {
         std::vector<Token> tokens;
@@ -99,7 +120,7 @@ std::string compile(const std::vector<SourceFile>& srcs, const CompileOptions& o
     });
 }
 
-std::string preprocess_only(const std::string& src, const CompileOptions& opts) {
+std::string preprocess_only_here(const std::string& src, const CompileOptions& opts) {
     SourceManager sm;
     return with_origin(sm, [&] {
         PreprocessResult pp = preprocess(src, pp_options(opts), sm);

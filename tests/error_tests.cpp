@@ -742,6 +742,66 @@ TEST(list) {
         "no matching overload of `f` for (A<int>)");
 }
 
+// Hostile input (safety.hpp): an error message, no crash, no endless run.
+TEST(hostile_input) {
+    auto rep = [](const std::string& s, int n) {
+        std::string r;
+        for (int i = 0; i < n; ++i) r += s;
+        return r;
+    };
+    const std::string deep = "the program is nested too deeply (more than 2000 levels)";
+    expect("int main() { return " + rep("(", 100000) + "1" + rep(")", 100000) + "; }", deep);
+    expect("int main() { return " + rep("-", 100000) + "1; }", deep);
+    expect("int main() { return 1" + rep(" + 1", 100000) + "; }", deep);
+    expect("int main() { int x = 0; x = " + rep("x = ", 100000) + "1; }", deep);
+    expect("int main() { " + rep("{", 100000) + rep("}", 100000) + " }", deep);
+    expect("int main() { int x = 0; " + rep("if (x) ", 100000) + "x = 1; }", deep);
+    expect("int main() { int a[1] = " + rep("{", 100000) + "1" + rep("}", 100000) + "; }", deep);
+    expect("template <typename T> struct A {};\nint main() { " + rep("A<", 100000) + "int" +
+               rep(">", 100000) + " a; }",
+           deep);
+    expect("int main() { int" + rep("*", 300) + " p = 0; }",
+           "too many `*` (more than 256 levels of pointers)");
+    // just below the limit: fine
+    CHECK(ok("int main() { return " + rep("(", 1900) + "0" + rep(")", 1900) + "; }"));
+    CHECK(ok("template <typename T> T f(T x) { return x" + rep(" + x", 1900) +
+             "; }\nint main() { return f(0); }"));
+
+    // endless template recursion
+    const std::string tdeep =
+        "template instantiation is nested too deeply (more than 900 levels; endless recursion?)";
+    expect("template <typename T> int f(T t) { return f(&t); }\nint main() { return f(1); }", tdeep);
+    expect("template <typename... T> int f(T... t) { return f(t..., 1); }\nint main() { return f(); }",
+           tdeep);
+    expect("template <typename T> struct W { W<W<T>>* p; };\nint main() { W<int> w; }", tdeep);
+    expect(
+        "struct S { template <typename U> int g(U u) { return g(&u); } };\nint main() { S s; return s.g(1); "
+        "}",
+        tdeep);
+
+    // macro bombs: exponential or empty
+    std::string bomb = "#define A0 x\n";
+    for (int i = 1; i < 40; ++i)
+        bomb += "#define A" + std::to_string(i) + " A" + std::to_string(i - 1) + " A" +
+                std::to_string(i - 1) + "\n";
+    expect(bomb + "int main() { A39; }", "too many macro expansions (more than 4000000");
+    std::string empty = "#define A0\n" + bomb.substr(bomb.find('\n') + 1);
+    expect(empty + "int main() { A39; }", "too many macro expansions");
+    expect("#if " + rep("(", 100000) + "1" + rep(")", 100000) + "\n#endif\nint main() {}",
+           "nested too deeply");
+
+    // constants: wrap-around instead of undefined behavior in the compiler
+    CHECK(
+        ok("static_assert((-9223372036854775807 - 1) / -1 == -9223372036854775807 - 1);\n"
+           "static_assert((-9223372036854775807 - 1) % -1 == 0);\n"
+           "static_assert(9223372036854775807 + 1 < 0);\n"
+           "#if (-9223372036854775807 - 1) / -1 != -9223372036854775807 - 1\n#error wrong\n#endif\n"
+           "int main() {}"));
+    expect("int a[4611686018427387904];\nint main() {}",
+           "the array is too large (4611686018427387904 elements of `int`)");
+    expect("#include \"/dev/zero\"\nint main() {}", "not found");
+}
+
 TEST(multimap_and_multiset) {
     expect("#include <map>\nint main() { std::multimap<int, int> m; m[1] = 2; }", "no matching `operator[]`");
     expect("#include <set>\nint main() { std::multiset<int> s; auto [it, ok] = s.insert(1); }",

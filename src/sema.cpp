@@ -357,6 +357,7 @@ Type Sema::ret_type(const ast::FuncDecl& f, const std::vector<Param>& params) {
 }
 
 Type Sema::resolve_type(const ast::AType& t, Span span) {
+    check_stack(span);
     switch (t.kind) {
         case ast::AType::Void: return Type::void_();
         case ast::AType::PrimT: return Type::of(t.prim);
@@ -423,12 +424,21 @@ Type Sema::resolve_type(const ast::AType& t, Span span) {
         case ast::AType::Array: {
             Type it = resolve_type(*t.inner, span);
             if (!it.is_scalar() && !it.is_class()) fail("arrays are only allowed of numbers, pointers and objects", span);
+            uint64_t len = t.len.value_or(0);
             if (t.len_expr) {
                 int64_t n = const_value(*t.len_expr);
                 if (n <= 0) fail("array length must be positive (is " + std::to_string(n) + ")", span);
-                return Type::array(it, static_cast<uint64_t>(n));
+                len = static_cast<uint64_t>(n);
             }
-            return Type::array(it, t.len.value_or(0));
+            // as in C: no object larger than PTRDIFF_MAX bytes (`sizeof` would overflow)
+            uint64_t bytes = 0;
+            if (__builtin_mul_overflow(len, std::max<uint64_t>(size_align(it).first, 1), &bytes) ||
+                bytes > static_cast<uint64_t>(INT64_MAX)) {
+                fail("the array is too large (" + std::to_string(len) + " elements of `" + type_name(it) +
+                         "`)",
+                     span);
+            }
+            return Type::array(it, len);
         }
     }
     fail("unknown type", span);
@@ -568,6 +578,11 @@ std::vector<Param> Sema::resolve_params(const std::vector<ast::ParamDecl>& param
 }
 
 FnId Sema::add_func(Func f) {
+    if (funcs_.size() >= kMaxFunctions) {
+        fail("too many functions (more than " + std::to_string(kMaxFunctions) +
+                 ", with the template instances; endless instantiation?)",
+             f.span);
+    }
     funcs_.push_back(std::move(f));
     return funcs_.size() - 1;
 }

@@ -394,6 +394,8 @@ std::pair<uint64_t, uint64_t> Sema::size_align(const Type& t) const {
         }
         case TypeKind::Class: {
             const Class& c = classes_[t.cls];
+            if (c.layout) return *c.layout;
+            check_stack(c.span);  // a chain of base classes
             uint64_t off = 0, al = 1;
             auto add = [&](uint64_t n, uint64_t a) {
                 off = (off + a - 1) / a * a + n;
@@ -419,7 +421,9 @@ std::pair<uint64_t, uint64_t> Sema::size_align(const Type& t) const {
             }
             if (off == 0) add(1, 1);  // `char _empty;`
             al = std::max(al, c.align);
-            return {(off + al - 1) / al * al, al};
+            std::pair<uint64_t, uint64_t> r{(off + al - 1) / al * al, al};
+            if (c.defined) c.layout = r;  // final: the members do not change any more
+            return r;
         }
         default: return {1, 1};
     }
@@ -1242,7 +1246,10 @@ VarInitP Sema::init_for(const Type& ty, const ast::Init& init, Span span) {
 
 // ----- Expressions -----------------------------------------------------------
 
-TExprP Sema::expr(const ast::Expr& e) { return visit_expr(e); }
+TExprP Sema::expr(const ast::Expr& e) {
+    check_stack(e.span);
+    return visit_expr(e);
+}
 
 TExprP Sema::expr_int(const ast::Expr& e) { return int_literal(e.ival, e.suf, e.span); }
 

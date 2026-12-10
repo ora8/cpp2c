@@ -1,5 +1,6 @@
 // Command-line program `cpp2c`.
 
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -11,13 +12,13 @@
 #include <fstream>
 #include <optional>
 #include <print>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include "compiler.hpp"
+#include "safety.hpp"
 
 namespace fs = std::filesystem;
 
@@ -33,6 +34,7 @@ Options:
                  Default: <file>.c next to the (first) source file
   -r, --run      compile the result with the C compiler and run it right away
       --cc <cc>  C compiler to use (default: $CC or `cc`)
+      --max-memory <MiB>  memory limit of the translation (default: 4096; 0 = none)
   -I <dir>       search path for `#include` (may be repeated, also `-Idir`)
   -D <name>[=<value>]  define a macro (also `-Dname=value`)
   -E             run only the preprocessor and print the result
@@ -48,6 +50,7 @@ struct Options {
     std::vector<std::pair<std::string, std::string>> defines;
     std::string cc = "cc";
     bool help = false;
+    uint64_t max_memory_mib = 4096;
 };
 
 /// Reads the command line. On a usage error the message is returned instead
@@ -64,6 +67,17 @@ std::expected<Options, std::string> parse_args(int argc, char** argv) {
             opts.output = argv[++i];
         } else if (a == "-r" || a == "--run") {
             opts.run = true;
+        } else if (a == "--max-memory" && i + 1 < argc) {
+            std::string_view v = argv[++i];
+            uint64_t n = 0;
+            for (char c : v) {
+                if (c < '0' || c > '9' || n > (uint64_t{1} << 40)) {
+                    return std::unexpected(std::format("`--max-memory` needs a number of MiB, not `{}`", v));
+                }
+                n = n * 10 + static_cast<uint64_t>(c - '0');
+            }
+            if (v.empty()) return std::unexpected("`--max-memory` needs a number of MiB");
+            opts.max_memory_mib = n;
         } else if (a == "--cc" && i + 1 < argc) {
             opts.cc = argv[++i];
         } else if (a == "-E") {
@@ -105,6 +119,27 @@ int exit_code(int status) {
     return 1;
 }
 
+/// Limits the address space of this process (the soft limit only, so that it can be lifted
+/// again): a hostile program must not let the translation use up the memory of the machine
+/// (safety.hpp). Not with AddressSanitizer, which reserves huge areas of address space.
+std::optional<rlimit> limit_memory(uint64_t mib) {
+#if defined(__SANITIZE_ADDRESS__)
+    (void)mib;
+    return std::nullopt;
+#else
+    rlimit old{};
+    if (mib == 0 || getrlimit(RLIMIT_AS, &old) != 0) return std::nullopt;
+    // the thread stack of the translation (`kStackBytes`) is address space, too
+    rlim_t want = static_cast<rlim_t>(mib << 20) + static_cast<rlim_t>(cpp2c::kStackBytes);
+    if (old.rlim_max != RLIM_INFINITY && want > old.rlim_max) want = old.rlim_max;
+    if (old.rlim_cur != RLIM_INFINITY && want >= old.rlim_cur) return std::nullopt;  // already lower
+    rlimit lim = old;
+    lim.rlim_cur = want;
+    if (setrlimit(RLIMIT_AS, &lim) != 0) return std::nullopt;
+    return old;
+#endif
+}
+
 bool write_file(const fs::path& path, const std::string& text) {
     std::ofstream f(path, std::ios::binary);
     f << text;
@@ -131,14 +166,25 @@ int main(int argc, char** argv) {
 
     std::vector<cpp2c::SourceFile> srcs;
     for (const auto& input : opts.inputs) {
-        std::ifstream in(input, std::ios::binary);
+        std::error_code ec;
+        // only regular files: `/dev/zero` or a pipe would never end
+        std::ifstream in;
+        if (fs::is_regular_file(input, ec)) in.open(input, std::ios::binary);
         if (!in) {
-            std::println(stderr, "error: `{}` cannot be read", input.string());
+            std::println(stderr, "error: `{}` cannot be read (not a regular file?)", input.string());
             return 1;
         }
-        std::stringstream buf;
-        buf << in.rdbuf();
-        srcs.push_back({input.string(), buf.str()});
+        std::string text;
+        char buf[1 << 16];
+        while (in.read(buf, sizeof buf) || in.gcount() > 0) {
+            text.append(buf, static_cast<size_t>(in.gcount()));
+            if (text.size() > cpp2c::kMaxSourceBytes) {
+                std::println(stderr, "error: `{}` is too large (more than {} MiB)", input.string(),
+                             cpp2c::kMaxSourceBytes >> 20);
+                return 1;
+            }
+        }
+        srcs.push_back({input.string(), std::move(text)});
     }
     // errors in the first file are shown with its text; those of the others carry their own
     const std::string& src = srcs[0].text;
@@ -149,6 +195,7 @@ int main(int argc, char** argv) {
     copts.defines = opts.defines;
     std::vector<std::string> warnings;
     copts.warnings = &warnings;
+    std::optional<rlimit> memory_limit = limit_memory(opts.max_memory_mib);
     std::string c_code;
     try {
         if (!opts.preprocess_only) {
@@ -170,7 +217,11 @@ int main(int argc, char** argv) {
     } catch (const cpp2c::CompileError& e) {
         std::print(stderr, "{}", e.render(src, srcs[0].name));
         return 1;
+    } catch (const std::bad_alloc&) {
+        std::println(stderr, "error: out of memory (limit: {} MiB, see `--max-memory`)", opts.max_memory_mib);
+        return 1;
     }
+    if (memory_limit) setrlimit(RLIMIT_AS, &*memory_limit);  // the C compiler and the program: no limit
     for (const auto& w : warnings) std::println(stderr, "{}", w);
     if (opts.preprocess_only) {
         if (opts.output && *opts.output != "-") return write_file(*opts.output, c_code) ? 0 : 1;
@@ -192,14 +243,16 @@ int main(int argc, char** argv) {
     }
     if (!opts.run) return 0;
 
-    // compile and run in a temporary directory
-    fs::path dir = fs::temp_directory_path() / ("cpp2c-" + std::to_string(getpid()));
+    // compile and run in a new temporary directory: `mkdtemp` creates it with a random name,
+    // accessible only to the user, and fails if it exists – no other user can prepare it
+    // (a fixed name such as `/tmp/cpp2c-<pid>` could be a symbolic link planted beforehand)
     std::error_code ec;
-    fs::create_directories(dir, ec);
-    if (ec) {
-        std::println(stderr, "error: temporary directory: {}", ec.message());
+    std::string tmpl = (fs::temp_directory_path(ec) / "cpp2c-XXXXXX").string();
+    if (ec || !mkdtemp(tmpl.data())) {
+        std::println(stderr, "error: no temporary directory can be created");
         return 1;
     }
+    fs::path dir = tmpl;
     fs::path c_file = written ? *written : dir / "program.c";
     if (!written && !write_file(c_file, c_code)) return 1;
     fs::path exe = dir / "program";

@@ -125,6 +125,7 @@ struct Subst {
     // ----- Substitution ------------------------------------------------------
 
     AType type(const AType& t) const {
+        check_stack(Span{});
         AType r = t;
         switch (t.kind) {
             case AType::TParam: {
@@ -282,7 +283,7 @@ struct Subst {
         auto lit = make_arena_unique<Expr>();
         lit->kind = EK::Int;
         lit->span = span;
-        lit->ival = static_cast<uint64_t>(v < 0 ? -v : v);
+        lit->ival = v < 0 ? uint64_t{0} - static_cast<uint64_t>(v) : static_cast<uint64_t>(v);
         if (v >= 0) return lit;
         auto neg = make_arena_unique<Expr>();
         neg->kind = EK::Unary;
@@ -417,7 +418,10 @@ struct Subst {
         }
     };
 
-    ExprP expr(const Expr& e) const { return ExprCopy(*this).visit_expr(e); }
+    ExprP expr(const Expr& e) const {
+        check_stack(e.span);
+        return ExprCopy(*this).visit_expr(e);
+    }
 
     Init init(const Init& i) const {
         Init r;
@@ -454,6 +458,7 @@ struct Subst {
     }
 
     StmtP stmt(const Stmt& s) const {
+        check_stack(s.span);
         auto r = make_arena_unique<Stmt>();
         r->kind = s.kind;
         r->span = s.span;
@@ -775,7 +780,7 @@ public:
             return inc(e);
         ConstNum v = visit_expr(*e.a);
         switch (e.uop) {
-            case UnOp::Neg: return v.is_float ? ConstNum::real(-v.d, v.single) : ConstNum(-v.i);
+            case UnOp::Neg: return v.is_float ? ConstNum::real(-v.d, v.single) : ConstNum(wrap_neg(v.i));
             case UnOp::Plus: return v;
             case UnOp::Not: return !v.truthy();
             case UnOp::BitNot: return ~integer(v, e);
@@ -784,6 +789,7 @@ public:
     }
 
     ConstNum expr_binary(const Expr& e) {
+        check_stack(e.span);
         ConstNum l = visit_expr(*e.a);
         if (e.bop == BinOp::And && !l.truthy()) return 0;  // short-circuit, as at run time
         if (e.bop == BinOp::Or && l.truthy()) return 1;
@@ -819,16 +825,18 @@ public:
                          e.span);
             }
         }
+        // with wrap-around: `INT64_MAX + 1` or `INT64_MIN / -1` must not be undefined behavior
+        // of the compiler (safety.hpp)
         int64_t a = l.i, b = r.i;
         switch (op) {
-            case BinOp::Add: return a + b;
-            case BinOp::Sub: return a - b;
-            case BinOp::Mul: return a * b;
+            case BinOp::Add: return wrap_add(a, b);
+            case BinOp::Sub: return wrap_sub(a, b);
+            case BinOp::Mul: return wrap_mul(a, b);
             case BinOp::Div:
             case BinOp::Rem:
                 if (b == 0) fail("division by zero in a constant expression", e.span);
-                return op == BinOp::Div ? a / b : a % b;
-            case BinOp::Shl: return a << (b & 63);
+                return op == BinOp::Div ? wrap_div(a, b) : wrap_rem(a, b);
+            case BinOp::Shl: return wrap_shl(a, b);
             case BinOp::Shr: return a >> (b & 63);
             case BinOp::Lt: return a < b;
             case BinOp::Le: return a <= b;
@@ -1281,6 +1289,17 @@ ClassId Sema::instantiate_class(const std::string& name, const std::vector<Templ
             span);
     }
 
+    // `W<T>` with a member `W<W<T>>*`: each instance asks for a new one
+    if (class_inst_depth_ >= kMaxInstantiationDepth) {
+        fail("template instantiation is nested too deeply (more than " +
+                 std::to_string(kMaxInstantiationDepth) + " levels; endless recursion?)",
+             span);
+    }
+    ++class_inst_depth_;
+    struct Leave {
+        int& d;
+        ~Leave() { --d; }
+    } leave{class_inst_depth_};
     std::string c_name = c_flat(name) + "_" + key;
     while (class_ids_.count(c_name)) c_name += "_";
     ClassId id = classes_.size();
@@ -1612,14 +1631,24 @@ FnId Sema::instantiate_function(const std::string& name, size_t index, const std
     f.from_template = true;
     f.from_variadic = !tparams.empty() && tparams.back().is_pack;
     f.lazy = true;
+    f.inst_depth = instance_depth(span);
     f.context = ctx;
     f.ns = fd.ns;
     std::string base = fd.name.is_operator ? "op_" + op_word(fd.name.name, f.params.size() == 1) : c_safe(name);
     f.c_name = base + (several ? "_t" + std::to_string(index) : "") + "_" + key;
-    (void)span;
     FnId id = add_func(std::move(f));
     fn_templates_.at(name)[index].instances[key] = id;
     return id;
+}
+
+int Sema::instance_depth(Span span) const {
+    int d = cx_.fid ? funcs_[*cx_.fid].inst_depth + 1 : 1;
+    if (d > kMaxInstantiationDepth) {
+        fail("template instantiation is nested too deeply (more than " +
+                 std::to_string(kMaxInstantiationDepth) + " levels; endless recursion?)",
+             span);
+    }
+    return d;
 }
 
 bool Sema::deduce(const AType& pattern, const Type& arg, const std::set<std::string>& fixed,
@@ -2289,6 +2318,7 @@ FnId Sema::instantiate_member_template(ClassId c, size_t k, const std::vector<Te
     f.from_template = true;
     f.from_variadic = !params.empty() && params.back().is_pack;
     f.lazy = true;
+    f.inst_depth = instance_depth(span);
     f.context = ctx;
     std::string word = mt.is_ctor ? "ctor"
                        : mt.name.rfind("operator", 0) == 0 ? "op_" + op_word(mt.name.substr(8), f.params.empty())

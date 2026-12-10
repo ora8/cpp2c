@@ -5,6 +5,7 @@
 #include "lexer.hpp"
 #include "parser.hpp"
 #include "preprocessor.hpp"
+#include "safety.hpp"
 #include "test.hpp"
 #include "types.hpp"
 
@@ -307,6 +308,48 @@ TEST(codegen_literals) {
     CHECK_EQ(c_string("ä\x01"), "\"ä\\001\"");
     CHECK_EQ(c_char('\''), "'\\''");
     CHECK_EQ(c_char(0), "'\\000'");
+}
+
+TEST(safety_wrap_arithmetic) {
+    const int64_t min = INT64_MIN, max = INT64_MAX;
+    CHECK(wrap_add(max, 1) == min);
+    CHECK(wrap_sub(min, 1) == max);
+    CHECK(wrap_mul(max, 2) == -2);
+    CHECK(wrap_neg(min) == min);
+    CHECK(wrap_div(min, -1) == min);
+    CHECK(wrap_rem(min, -1) == 0);
+    CHECK(wrap_div(-7, 2) == -3);
+    CHECK(wrap_rem(-7, 2) == -1);
+    CHECK(wrap_shl(-1, 63) == min);
+    CHECK(wrap_shl(1, 64) == 1);  // the count is taken modulo 64, as before
+}
+
+TEST(safety_big_stack) {
+    // the result and exceptions come back from the thread
+    int v = 0;
+    run_on_big_stack([&] { v = 42; });
+    CHECK(v == 42);
+    bool caught = false;
+    try {
+        run_on_big_stack([] { fail("inside", Span{3, 4, 0}); });
+    } catch (const CompileError& e) {
+        caught = e.msg() == "inside" && e.span().line == 3;
+    }
+    CHECK(caught);
+    // deep recursion ends with an error, not a crash
+    std::function<int(int)> down = [&](int n) {
+        check_stack(Span{});
+        volatile char pad[256] = {};
+        return n == 0 ? pad[0] : down(n - 1) + pad[1];
+    };
+    std::string msg;
+    try {
+        run_on_big_stack([&] { down(100'000'000); });
+    } catch (const CompileError& e) {
+        msg = e.msg();
+    }
+    CHECK(msg.find("nested too deeply") != std::string::npos);
+    check_stack(Span{});  // outside of run_on_big_stack: no check
 }
 
 TEST_MAIN

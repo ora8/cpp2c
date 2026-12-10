@@ -1,4 +1,5 @@
 #include "preprocessor.hpp"
+#include "safety.hpp"
 #include "std_headers.hpp"
 
 #include <algorithm>
@@ -69,19 +70,44 @@ struct Frame {
     fs::path dir;
 };
 
-HideSet with_name(const HideSet& hs, const std::string& name) {
-    std::set<std::string> s = hs ? *hs : std::set<std::string>{};
-    s.insert(name);
-    return make_ref_count_ptr<const std::set<std::string>>(std::move(s));
-}
+/// Hide sets are shared: every token of an expansion refers to the same set, and the same
+/// expansion history gives the same set (`HideSets`). Without that, `#define A1 A0 A0` …
+/// `A20` would give each of the million tokens its own copy of a set of 21 names.
+class HideSets {
+public:
+    HideSet with_name(const HideSet& hs, const std::string& name) {
+        if (hs && hs->count(name)) return hs;
+        auto key = std::make_pair(static_cast<const void*>(hs.get()), name);
+        if (auto it = added_.find(key); it != added_.end()) return it->second;
+        std::set<std::string> s = hs ? *hs : std::set<std::string>{};
+        s.insert(name);
+        HideSet r = make_ref_count_ptr<const std::set<std::string>>(std::move(s));
+        added_.emplace(std::move(key), r);
+        keep_.push_back(hs);  // the key's address stays unique while the set lives
+        return r;
+    }
 
-HideSet merge(const HideSet& a, const HideSet& b) {
-    if (!a) return b;
-    if (!b) return a;
-    std::set<std::string> s = *a;
-    s.insert(b->begin(), b->end());
-    return make_ref_count_ptr<const std::set<std::string>>(std::move(s));
-}
+    HideSet merge(const HideSet& a, const HideSet& b) {
+        if (!a || a == b) return b;
+        if (!b) return a;
+        if (std::ranges::includes(*b, *a)) return b;
+        if (std::ranges::includes(*a, *b)) return a;
+        auto key = std::make_pair(static_cast<const void*>(a.get()), static_cast<const void*>(b.get()));
+        if (auto it = merged_.find(key); it != merged_.end()) return it->second;
+        std::set<std::string> s = *a;
+        s.insert(b->begin(), b->end());
+        HideSet r = make_ref_count_ptr<const std::set<std::string>>(std::move(s));
+        merged_.emplace(key, r);
+        keep_.push_back(a);
+        keep_.push_back(b);
+        return r;
+    }
+
+private:
+    std::map<std::pair<const void*, std::string>, HideSet> added_;
+    std::map<std::pair<const void*, const void*>, HideSet> merged_;
+    std::vector<HideSet> keep_;
+};
 
 /// Placeholder for empty arguments next to `##`.
 Token placemarker() {
@@ -102,12 +128,30 @@ std::string spelling(const std::vector<Token>& toks, size_t from = 0) {
     return s;
 }
 
-std::string read_file(const fs::path& p, bool& ok) {
+/// Contents of the regular file `p`; `ok` is false if it cannot be read. Larger than
+/// kMaxSourceBytes: an error (safety.hpp).
+std::string read_file(const fs::path& p, bool& ok, Span span) {
+    std::error_code ec;
+    ok = fs::is_regular_file(p, ec);
+    if (!ok) return {};
+    if (uintmax_t size = fs::file_size(p, ec); !ec && size > kMaxSourceBytes) {
+        fail(
+            "`" + p.string() + "` is too large (more than " + std::to_string(kMaxSourceBytes >> 20) + " MiB)",
+            span);
+    }
     std::ifstream f(p, std::ios::binary);
     ok = static_cast<bool>(f);
-    std::stringstream s;
-    s << f.rdbuf();
-    return s.str();
+    std::string text;
+    char buf[1 << 16];
+    while (f.read(buf, sizeof buf) || f.gcount() > 0) {  // also bounded if the file grows meanwhile
+        text.append(buf, static_cast<size_t>(f.gcount()));
+        if (text.size() > kMaxSourceBytes) {
+            fail("`" + p.string() + "` is too large (more than " + std::to_string(kMaxSourceBytes >> 20) +
+                     " MiB)",
+                 span);
+        }
+    }
+    return text;
 }
 
 /// Input of the preprocessor as a stack of segments. A segment is a
@@ -173,6 +217,11 @@ public:
         canon_.resize(static_cast<size_t>(main_file));
         canon_.push_back(canonical(opts_.file_name));
         try {
+            if (src.size() > kMaxSourceBytes) {
+                fail("the source file is too large (more than " + std::to_string(kMaxSourceBytes >> 20) +
+                         " MiB)",
+                     Span{1, 1, main_file});
+            }
             push_file(main_file, dir);
             // Most tokens pass through unchanged. Reserving only occupies address space,
             // but saves the repeated copying when growing.
@@ -192,6 +241,8 @@ private:
     std::vector<Cond> conds_;
     std::vector<Frame> frames_;
     std::vector<std::string> canon_;  // per file index: canonical path
+    size_t expansions_ = 0;           // macro expansions so far (limit: safety.hpp)
+    HideSets hide_sets_;
     std::set<std::string> once_;
     TokenStack in_;
     std::vector<Token> out_;
@@ -278,10 +329,26 @@ private:
             }
             if (!active()) continue;
             try {
-                if (expand(t)) continue;
+                if (expand(t)) {
+                    // macros that expand to ever more macros (`#define A1 A0 A0` …)
+                    if (++expansions_ > kMaxTokens) {
+                        report(CompileError("too many macro expansions (more than " +
+                                                std::to_string(kMaxTokens) +
+                                                "; endless or exponential expansion?)",
+                                            t.span));
+                        throw Diagnostics::Fatal{};
+                    }
+                    continue;
+                }
             } catch (const CompileError& e) {
                 report(e);  // faulty macro call: dropped together with its arguments
                 continue;
+            }
+            if (out_.size() >= kMaxTokens) {
+                report(CompileError("the preprocessed program is too large (more than " +
+                                        std::to_string(kMaxTokens) + " tokens)",
+                                    t.span));
+                throw Diagnostics::Fatal{};
             }
             out_.push_back(std::move(t));
         }
@@ -419,7 +486,7 @@ private:
             throw Diagnostics::Fatal{};
         }
         bool ok = false;
-        std::string text = read_file(found, ok);
+        std::string text = read_file(found, ok, span);
         if (!ok) fail("`" + found.string() + "` cannot be read", span);
         int file = sm_.add(found.string(), std::move(text));
         canon_.push_back(canon);
@@ -541,9 +608,9 @@ private:
             std::vector<std::vector<Token>> args = collect_args(m, std::string(name), t.span);
             result = substitute(m, args);
         }
-        HideSet hs = with_name(t.hide, std::string(name));
+        HideSet hs = hide_sets_.with_name(t.hide, std::string(name));
         for (auto& r : result) {
-            r.hide = merge(r.hide, hs);
+            r.hide = hide_sets_.merge(r.hide, hs);
             r.span = t.span;
             r.bol = false;
         }
@@ -668,7 +735,7 @@ private:
         t.span = a.span;
         t.space = a.space;
         t.bol = false;
-        t.hide = merge(a.hide, b.hide);
+        t.hide = hide_sets_.merge(a.hide, b.hide);
         return t;
     }
 
@@ -735,6 +802,7 @@ private:
 
     const std::vector<Token>* cond_toks_ = nullptr;
     size_t cond_pos_ = 0;
+    int cond_depth_ = 0;  // nesting of cond_unary
     Span cond_span_;
 
     const Token* cpeek() const { return cond_pos_ < cond_toks_->size() ? &(*cond_toks_)[cond_pos_] : nullptr; }
@@ -799,18 +867,18 @@ private:
                 case P::Le: l = l <= r; break;
                 case P::Gt: l = l > r; break;
                 case P::Ge: l = l >= r; break;
-                case P::Shl: l = static_cast<int64_t>(static_cast<uint64_t>(l) << (r & 63)); break;
+                case P::Shl: l = wrap_shl(l, r); break;
                 case P::Shr: l >>= (r & 63); break;
-                case P::Plus: l += r; break;
-                case P::Minus: l -= r; break;
-                case P::Star: l *= r; break;
+                case P::Plus: l = wrap_add(l, r); break;  // wrap-around: no undefined behavior
+                case P::Minus: l = wrap_sub(l, r); break;
+                case P::Star: l = wrap_mul(l, r); break;
                 case P::Slash:
                 case P::Percent:
                     if (r == 0) {
                         if (rev) fail("division by zero in `#if`", sp);
                         l = 0;
                     } else {
-                        l = op == P::Slash ? l / r : l % r;
+                        l = op == P::Slash ? wrap_div(l, r) : wrap_rem(l, r);
                     }
                     break;
                 default: break;
@@ -819,13 +887,23 @@ private:
     }
 
     int64_t cond_unary(bool ev) {
+        // `#if ((((…` or `#if - - - …` (safety.hpp)
+        if (cond_depth_ >= kMaxNesting) {
+            fail("`#if` is nested too deeply (more than " + std::to_string(kMaxNesting) + " levels)",
+                 cond_span_);
+        }
+        ++cond_depth_;
+        struct Leave {
+            int& d;
+            ~Leave() { --d; }
+        } leave{cond_depth_};
         const Token* t = cpeek();
         if (!t) fail("incomplete expression in `#if`", cond_span_);
         if (t->is_p(P::Bang) || t->is_p(P::Tilde) || t->is_p(P::Minus) || t->is_p(P::Plus)) {
             P op = t->p;
             ++cond_pos_;
             int64_t v = cond_unary(ev);
-            return op == P::Bang ? !v : op == P::Tilde ? ~v : op == P::Minus ? -v : v;
+            return op == P::Bang ? !v : op == P::Tilde ? ~v : op == P::Minus ? wrap_neg(v) : v;
         }
         if (t->is_p(P::LParen)) {
             ++cond_pos_;

@@ -11,6 +11,7 @@
 //    at the end of the full expression.
 
 #include "codegen.hpp"
+#include "safety.hpp"
 #include "visitor.hpp"
 
 #include <algorithm>
@@ -1284,7 +1285,10 @@ private:
         return e->kind == TKind::Assign ? c : strip_parens(c);
     }
 
-    void stmt(const TStmt& s) { visit_tstmt(s); }
+    void stmt(const TStmt& s) {
+        check_stack(Span{});
+        visit_tstmt(s);
+    }
 
     // ----- Statement visitor (TStmtVisitor) -------------------------------
 
@@ -1869,7 +1873,10 @@ private:
 
     // ----- Expressions -----------------------------------------------------
 
-    std::string expr(const TExprP& e) { return visit_texpr(e); }
+    std::string expr(const TExprP& e) {
+        check_stack(Span{});
+        return visit_texpr(e);
+    }
 
     // ----- Expression visitor (TExprVisitor): returns the C text ---------
 

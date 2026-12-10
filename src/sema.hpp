@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "ast.hpp"
+#include "safety.hpp"
 #include "tir.hpp"
 #include "visitor.hpp"
 
@@ -172,6 +173,8 @@ struct Class {
     bool from_primary = true;          // from the primary template (not from a specialization)
     bool explicit_spec = false;        // from an explicit specialization
     bool defined = false;
+    // size and alignment, computed once the class is defined (deep hierarchies: not quadratic)
+    mutable std::optional<std::pair<uint64_t, uint64_t>> layout;
     Span span;
     std::optional<ClassId> base;
     std::vector<FieldInfo> fields;
@@ -243,6 +246,7 @@ struct Func {
     bool auto_ret = false;       // return type `auto`: deduced from the first `return`
     bool ret_deducing = false;
     bool lazy = false;           // translate only if used (template instances)
+    int inst_depth = 0;          // template instance: how many instances led to it (safety.hpp)
     bool used = false;
     std::string context;         // suffix for error messages, e.g. "in the instantiation of ..."
     std::string ns;              // free function: the namespace it is declared in
@@ -392,6 +396,10 @@ private:
 
     // ----- sema_template.cpp: templates --------------------------------------
     int const_depth_ = 0;
+    int class_inst_depth_ = 0;  // nesting of instantiate_class (safety.hpp)
+    /// Depth of a new function template instance: one more than that of the function whose body
+    /// asks for it. Too deep (`f<T>` calling `f<T*>`): an error.
+    int instance_depth(Span span) const;
     /// Already computed static constants `K::value`, key (owner, field name).
     /// Without the cache `Fib<N - 1>::value + Fib<N - 2>::value` is evaluated exponentially often.
     std::map<std::pair<ClassId, std::string>, ConstNum> static_values_;

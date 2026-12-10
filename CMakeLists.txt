@@ -35,6 +35,7 @@ configure_file("${CMAKE_CURRENT_BINARY_DIR}/std_headers.cpp.new" "${CMAKE_CURREN
 add_library(cpp2c_lib STATIC
     ${CMAKE_CURRENT_BINARY_DIR}/std_headers.cpp
     src/error.cpp
+    src/safety.cpp
     src/lexer.cpp
     src/types.cpp
     src/preprocessor.cpp
@@ -47,6 +48,8 @@ add_library(cpp2c_lib STATIC
     src/codegen.cpp
     src/compiler.cpp)
 target_include_directories(cpp2c_lib PUBLIC src)
+find_package(Threads REQUIRED)
+target_link_libraries(cpp2c_lib PUBLIC Threads::Threads)  # run_on_big_stack (safety.cpp)
 
 add_executable(cpp2c src/main.cpp)
 target_link_libraries(cpp2c PRIVATE cpp2c_lib)

@@ -6,6 +6,7 @@
 #include "parser.hpp"
 
 #include "preprocessor.hpp"
+#include "safety.hpp"
 
 #include <deque>
 #include <functional>
@@ -172,6 +173,7 @@ public:
     /// the enclosing namespace: one translation unit needs no internal linkage),
     /// `namespace x = a::b;` (replaced before parsing).
     void namespace_def(Program& prog) {
+        Nest nest(*this);
         Span sp = span();
         bump();  // namespace
         std::string q = cur_ns();
@@ -313,6 +315,8 @@ private:
             f();
         } catch (const CompileError& e) {
             diag_.add(e);
+            // too deep: the enclosing constructs would only fail again
+            if (e.msg().find("nested too deeply") != std::string::npos) throw Stop{};
             tparams_.resize(tparams);
             no_gt_ = no_gt;
             if (peek().kind == TokKind::Eof) throw Stop{};
@@ -578,6 +582,27 @@ private:
     }
     std::vector<std::map<std::string, bool, std::less<>>> tparams_;  // name → is a type parameter
     int no_gt_ = 0;  // > 0: `>` ends template arguments instead of comparing
+    // Depth of the syntax tree being built (safety.hpp): `nesting_` counts the open recursive
+    // constructs (expressions, statements, brace lists …), `chain_` the operators of the open
+    // chains `a + b + c` (built in a loop, but just as deep).
+    int nesting_ = 0;
+    int chain_ = 0;
+
+    [[noreturn]] void too_deep() const {
+        error("the program is nested too deeply (more than " + std::to_string(kMaxNesting) + " levels)");
+    }
+
+    /// One more level of nesting while it exists.
+    struct Nest {
+        Parser& p;
+        explicit Nest(Parser& parser) : p(parser) {
+            if (p.nesting_ + p.chain_ >= kMaxNesting) p.too_deep();
+            ++p.nesting_;
+        }
+        ~Nest() { --p.nesting_; }
+        Nest(const Nest&) = delete;
+        Nest& operator=(const Nest&) = delete;
+    };
     int union_groups_ = 0;  // number of anonymous unions so far
 
     /// Makes a name a class name for the duration of a block
@@ -865,6 +890,7 @@ private:
     }
 
     std::vector<TemplateArg> template_args() {
+        Nest nest(*this);
         expect(P::Lt);
         std::vector<TemplateArg> out;
         if (close_angle()) return out;
@@ -1663,7 +1689,11 @@ private:
     std::pair<AType, bool> declarator_type(AType base, bool konst) {
         AType t = std::move(base);
         bool cur = konst;
+        int levels = 0;
         while (eat(P::Star)) {
+            if (++levels > kMaxPointerLevels)
+                error("too many `*` (more than " + std::to_string(kMaxPointerLevels) +
+                      " levels of pointers)");
             t = AType::wrap(AType::Ptr, t, cur);
             cur = false;
             cv(cur, t.vol);
@@ -1856,6 +1886,7 @@ private:
 
     /// `outer`: qualified name of the enclosing class (empty at top level).
     ClassDecl class_decl(bool is_template = false, const std::string& outer = "") {
+        Nest nest(*this);
         ClassDecl c;
         c.span = span();
         const Token& head = bump();
@@ -2242,6 +2273,7 @@ private:
     }
 
     std::vector<ExprP> brace_list() {
+        Nest nest(*this);
         expect(P::LBrace);
         std::vector<ExprP> items;
         while (!at(P::RBrace)) {
@@ -2494,6 +2526,7 @@ private:
     }
 
     StmtP stmt() {
+        Nest nest(*this);
         auto s = make_arena_unique<Stmt>();
         s->span = span();
         if (at(P::LBrace)) {
@@ -2689,6 +2722,7 @@ private:
     }
 
     ExprP assign() {
+        Nest nest(*this);
         ExprP lhs = cond();
         bool has_op = false;
         BinOp op = BinOp::Add;
@@ -2787,8 +2821,14 @@ private:
     ExprP binary_rest(ExprP lhs, int min_prec) {
         BinOp op;
         int prec;
+        struct Restore {
+            int& v;
+            int saved;
+            ~Restore() { v = saved; }
+        } restore{chain_, chain_};
         while (binop_of(peek(), op, prec) && prec >= min_prec &&
                !(no_gt_ > 0 && (op == BinOp::Gt || op == BinOp::Shr))) {
+            if (nesting_ + ++chain_ >= kMaxNesting) too_deep();  // each operator: one level deeper
             ExprP e = mk(EK::Binary, bump().span);
             e->bop = op;
             e->a = std::move(lhs);
@@ -2822,6 +2862,7 @@ private:
     }
 
     ExprP unary() {
+        Nest nest(*this);
         Span sp = span();
         std::optional<UnOp> op;
         if (at(P::Minus)) op = UnOp::Neg;

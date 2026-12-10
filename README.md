@@ -63,6 +63,7 @@ C code to standard output:
 | `-o <file>`   | C output to `<file>` (`-` = standard output), default: `<source>.c`      |
 | `-r`, `--run` | compile with the C compiler (`-lm`) and run right away                   |
 | `--cc <cc>`   | choose the C compiler (default: `$CC`, otherwise `cc`)                   |
+| `--max-memory <MiB>` | memory limit of the translation (default: 4096; `0` = none)       |
 | `-I <dir>`    | search path for `#include` (repeatable, also `-Idir`)                    |
 | `-D NAME[=V]` | define a macro (also `-DNAME=V`)                                         |
 | `-E`          | run only the preprocessor and print the result                           |
@@ -1013,6 +1014,33 @@ Examples: `examples/preprocessor_errors.cpp`, `examples/syntax_errors.cpp` and
 In the programming interface this is a `CompileErrors` (derived from `CompileError`,
 behaving like the first error to the outside); `all()` returns all of them.
 
+## Untrusted input
+
+cpp2c may be given source files it cannot trust. Whatever they contain, the translation ends
+with a C file or an error message: it does not crash, run forever or take the machine's memory.
+The limits are in `src/safety.hpp`:
+
+| Attack                                                   | Defense                                                    |
+|----------------------------------------------------------|------------------------------------------------------------|
+| deep nesting: `((((…))))`, `{{{{…}}}}`, `- - - x`, `a + a + … + a`, `#if ((…` | at most 2000 levels (error "nested too deeply"); the compiler runs on a thread with a 1 GiB stack, and the recursive functions stop with an error before it is used up |
+| `int*****…`                                              | at most 256 levels of pointers                             |
+| endless templates: `f<T>` calling `f<T*>`, `W<T>` using `W<W<T>>`, growing packs | at most 900 nested instantiations (as g++'s `-ftemplate-depth`), at most one million functions |
+| macro bombs: `#define A1 A0 A0` … `A40`                   | at most 4 million macro expansions and 4 million tokens; expansions share their hide sets |
+| huge files, `/dev/zero`, pipes as input or `#include`     | regular files of at most 64 MiB only                       |
+| `INT64_MIN / -1`, `INT64_MAX + 1` in `static_assert` or `#if` | computed with wrap-around, without undefined behavior in the compiler |
+| `int a[1ull << 62];`                                     | error "the array is too large"                             |
+| anything else that needs much memory                     | `cpp2c` limits its address space (`--max-memory`, default 4 GiB) and reports "out of memory" |
+
+`--run` compiles in a new directory made by `mkdtemp` (random name, only accessible to the user),
+so no one else can prepare it beforehand; the C compiler and the program run without the memory
+limit. The generated C code escapes every string and character literal and renames identifiers
+that are C keywords, so a source file cannot smuggle C code past the translation.
+
+Not limited: the C compiler and the translated program itself, and the time of constant
+evaluation (already: an endless loop at compile time is an error after a fixed number of
+steps). The compiler is checked with mutated example programs under AddressSanitizer and
+UndefinedBehaviorSanitizer.
+
 ## Limitations
 
 Not supported: the standard library apart from `<string>`, `<vector>`, `<initializer_list>`,
@@ -1046,6 +1074,7 @@ side effects the output may therefore differ.
 
 | File                      | Purpose                                                              |
 |---------------------------|----------------------------------------------------------------------|
+| `src/safety.*`            | limits against hostile input, big-stack thread, wrap-around arithmetic |
 | `src/lexer.*`             | tokens with start-of-line/whitespace flags, literals, line continuation |
 | `src/preprocessor.*`      | `#include`, macros, conditional compilation, `SourceManager`         |
 | `src/parser.*`            | recursive descent; knows class/template names to recognize declarations |

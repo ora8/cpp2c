@@ -100,7 +100,10 @@ std::vector<TStmt> Sema::loop_body(const ast::Stmt& s) {
     return sub(s);
 }
 
-void Sema::stmt(const ast::Stmt& s, std::vector<TStmt>& out) { visit_stmt(s, out); }
+void Sema::stmt(const ast::Stmt& s, std::vector<TStmt>& out) {
+    check_stack(s.span);
+    visit_stmt(s, out);
+}
 
 void Sema::stmt_decl(const ast::Stmt& s, std::vector<TStmt>& out) {
     for (const auto& d : s.decls) {
