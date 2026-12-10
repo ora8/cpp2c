@@ -207,6 +207,7 @@ void Sema::add_builtins() {
     };
     std::vector<B> list = {
         {"printf", {cstr}, i, true},
+        {"snprintf", {Type::ptr(Type::of(Prim::Char), false), Type::of(Prim::ULong), cstr}, i, true},
         {"puts", {cstr}, i, false},
         {"putchar", {i}, i, false},
         {"abs", {i}, i, false},

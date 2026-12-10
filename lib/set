@@ -47,6 +47,8 @@ public:
 template <typename T, typename Compare = less<T>>
 class set {
 public:
+    using key_type = T;
+    using value_type = T;
     using iterator = __set_iterator<T>;
     using const_iterator = __set_iterator<T>;
 
@@ -243,6 +245,8 @@ bool operator!=(const set<T, C>& a, const set<T, C>& b) {
 template <typename T, typename Compare = less<T>>
 class multiset {
 public:
+    using key_type = T;
+    using value_type = T;
     using iterator = __set_iterator<T>;
     using const_iterator = __set_iterator<T>;
 

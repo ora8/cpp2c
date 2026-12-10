@@ -161,9 +161,9 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `#include <file>` searches in the `-I` paths. Known standard headers (`<iostream>`,
   `<cmath>`, …) are skipped, the library is built in. `<string>`, `<vector>`,
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
-  `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<map>`,
-  `<set>`, `<unordered_map>` and `<unordered_set>` come from cpp2c's own library (see below).
-  Other standard headers (`<list>`, `<variant>`, …) are reported as not supported.
+  `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<list>`,
+  `<map>`, `<set>`, `<unordered_map>` and `<unordered_set>` come from cpp2c's own library (see
+  below). Other standard headers (`<array>`, `<variant>`, …) are reported as not supported.
 - `#pragma once` and classic include guards
 - `#define` / `#undef` for object-like and function-like macros, with `#` (stringizing), `##`
   (pasting) and `__VA_ARGS__`. Recursion is prevented with "hide sets" as in the standard
@@ -534,7 +534,8 @@ like user code: `vector<int>` becomes `struct vector_i` with functions such as
 - `string`: construction from `const char*`, copy, `+`, `+=`, `==`/`!=`/`<`/…, also with
   `const char*`, `size`/`length`/`empty`, `[]`, `c_str`, `push_back`/`pop_back`, `substr`,
   `find` (character or string, `string::npos`), `compare`, `reserve`/`resize`/`clear`,
-  `begin`/`end`, `<<` on `std::cout`, `to_string(long)`. A `string` is 24 bytes: an anonymous
+  `begin`/`end`, `<<` on `std::cout`, `to_string` for all integer and floating point types
+  (`"%f"` as in C++). A `string` is 24 bytes: an anonymous
   union of `char small_[24]` and `{heap_, size_, cap_}`. Strings of up to 23 characters live in
   the object itself, without `malloc` ("small string optimization"; libstdc++ keeps only 15,
   in 32 bytes). The last byte holds `23 - length`, which is the terminating `'\0'` of a full
@@ -573,8 +574,9 @@ The library needed a few language features, which user code can use as well:
   have one type and are constant copies that live until the end of the loop
 - `auto&` and `const auto&`
 - `size_t` (as `unsigned long`)
-- implicit conversion through a constructor (`f("text")` for `f(const string&)`), unless
-  the constructor is `explicit`
+- implicit conversion through a constructor (`f("text")` for `f(const string&)`), also from
+  another class (`const_iterator(const iterator&)`, as in `cit = list.begin();`), unless the
+  constructor is `explicit`
 - overloading on `const`: `T& operator[](size_t)` next to `const T& operator[](size_t) const`
 - `= delete` for constructors and methods; implicit copy constructors and assignment operators
   are deleted when those of a base class or field are
@@ -587,7 +589,7 @@ The library needed a few language features, which user code can use as well:
 - `explicit operator bool()`, used in conditions, with `!`, `&&` and `||`
 - operators `>>`, unnamed parameters
 
-## Containers: `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>` and `<utility>`
+## Containers: `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>` and `<utility>`
 
 ```cpp
 std::map<std::string, int> ages{{"Ann", 31}, {"Bob", 27}};
@@ -605,6 +607,13 @@ if (!seen.insert(name).second) std::cout << "again: " << name << "\n";
 ```
 
 - `pair<T1, T2>` (`first`, `second`, comparisons), `make_pair` and `swap` in `<utility>`
+- `list<T>`: a doubly linked list as in libstdc++. `list(n)`, `list(n, value)`, brace lists,
+  copy and move, `push_back`/`push_front`, `emplace_back`/`emplace_front`/`emplace`,
+  `pop_back`/`pop_front`, `front`/`back`, `insert` and `erase` at an iterator (also ranges),
+  `clear`, `resize`, `swap`, `splice` (a whole list, one element, a range), `remove`/`remove_if`,
+  `unique`, `reverse`, `merge` and a stable `sort` (with or without comparator; these only relink
+  nodes, so iterators stay valid), bidirectional iterators, `==`/`!=`/`<`. `emplace` builds the
+  element and moves it into its node (g++ builds it in the node).
 - `map<K, V, Compare>` and `set<T, Compare>`: sorted by `Compare` (default `less`).
   Brace lists, copy and move, `[]` and `at` (map), `insert` (returns `pair<iterator, bool>`),
   `emplace`, `try_emplace`/`insert_or_assign` (map), `erase` of a key or at an iterator
@@ -893,7 +902,7 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
 - `int`, `long`, `unsigned`, `char`, `bool`, `double`, …, pointers, arrays of numbers and pointers
 - `if`, `while`, `do … while`, `for`, range-based `for`, `break`, `continue`, `?:` (also with
   objects), `auto`, `auto&`, `static_cast`, C casts
-- `std::cout`/`std::cerr`/`std::clog` with `<<` and `std::endl`, `std::cin` (see above), `printf`, some functions from
+- `std::cout`/`std::cerr`/`std::clog` with `<<` and `std::endl`, `std::cin` (see above), `printf`, `snprintf`, some functions from
   `<cmath>`/`<cstdlib>`
 - `using namespace std;` and `std::` are accepted
 
@@ -975,8 +984,9 @@ behaving like the first error to the outside); `all()` returns all of them.
 
 Not supported: the standard library apart from `<string>`, `<vector>`, `<initializer_list>`,
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
-`<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<map>`,
-`<set>`, `<unordered_map>` and `<unordered_set>` (no `<list>`, `<variant>`, `<algorithm>`, …),
+`<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<list>`,
+`<map>`, `<set>`, `<unordered_map>` and `<unordered_set>` (no `<array>`, `<deque>`, `<variant>`,
+`<algorithm>`, …),
 function pointer types,
 methods of partial specializations outside the class, forward declarations of
 specializations, several packs in one function template, the general comma operator
@@ -1053,6 +1063,7 @@ dispatch instead of a virtual `accept()`. The derived visitor is found with C++2
 | `member_templates.cpp` | method and constructor templates, definition with two headers, `obj.template f<N>()` |
 | `containers.cpp`   | `std::string` and `std::vector` from cpp2c's own library, brace lists, range-based `for` |
 | `word_count.cpp`   | `std::unordered_map`, `std::unordered_multimap`, `std::unordered_set`, `std::map`, `std::multimap`, `std::set`, structured bindings |
+| `concepts.cpp`     | own concepts, `requires` expressions, overloads by subsumption, constrained classes, lambdas and packs |
 | `text.cpp`         | `std::ostringstream`/`std::istringstream`, `std::format`, `std::print`/`std::println` |
 | `lambdas.cpp`      | captures, `[=]`/`[&]`/`[this]`, `mutable`, generic lambdas, lambdas in templates |
 | `functional.cpp`   | `std::function` (callbacks, recursion, copies), `std::plus<>`, `std::invoke` |

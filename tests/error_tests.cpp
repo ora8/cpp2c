@@ -637,9 +637,9 @@ TEST(containers) {
            "no matching `operator<` for `S` and `S` (in the instantiation of `less<S>`)");
     expect("#include <unordered_map>\nint main() { std::unordered_map<int, int> m; m.at(1, 2); }",
            "no matching overload of `at` for (int, int)");
-    expect("#include <list>\n", "standard header <list> is not supported");
+    expect("#include <array>\n", "standard header <array> is not supported");
     expect("#include <deque>\n",
-           "<utility>, <map>, <set>, <unordered_map>, <unordered_set> and some C headers");
+           "<utility>, <list>, <map>, <set>, <unordered_map>, <unordered_set> and some C headers");
     expect(
         "#include <unordered_set>\nstruct P { int x; };\nint main() { std::unordered_set<P> s; "
         "s.insert(P{1}); }",
@@ -666,6 +666,18 @@ TEST(unordered_multimap_and_multiset) {
     expect(
         "#include <unordered_set>\nint main() { std::unordered_multiset<int> s; return s.insert(1).second; }",
         "`__uset_iterator<int>` has no member `second`");
+}
+
+TEST(list) {
+    expect("#include <list>\nint main() { std::list<int> l; l[0] = 1; }", "no matching `operator[]`");
+    expect(
+        "#include <list>\nint main() { std::list<int> l{1}; std::list<int>::const_iterator c = l.begin(); *c "
+        "= 2; }",
+        "assignment to a `const` value");
+    expect(
+        "template <typename T> struct A {};\ntemplate <typename T> struct B { explicit B(const A<T>&) {} };\n"
+        "void f(B<int>) {}\nint main() { f(A<int>{}); }",
+        "no matching overload of `f` for (A<int>)");
 }
 
 TEST(multimap_and_multiset) {

@@ -275,11 +275,27 @@ std::optional<FnId> Sema::converting_ctor(const TExprP& e, ClassId cls) const {
     return best;
 }
 
-/// Can `e` (of another class) become a `cls` through a constructor template such as
-/// `template <typename F> function(F f)`? The template is instantiated only when the
+/// Can `e` (of another class) become a `cls` through a constructor: one that takes `e`'s
+/// class or a base of it (`const_iterator(const iterator& it)`), or a constructor template
+/// such as `template <typename F> function(F f)`? A template is instantiated only when the
 /// conversion is actually made (`convert_to_class`).
 bool Sema::template_converts(const TExprP& e, ClassId cls) const {
     if (!e->ty.is_class()) return false;
+    for (FnId f : classes_[cls].ctors) {
+        const Func& fn = funcs_[f];
+        if (fn.is_explicit || fn.params.empty()) continue;
+        if (!std::all_of(fn.params.begin() + 1, fn.params.end(),
+                         [](const Param& p) { return p.def != nullptr; }))
+            continue;
+        const Type& pt = fn.params[0].ty;
+        const Type& p = pt.is(TypeKind::Ref) ? pt.elem() : pt;
+        if (!p.is_class() || p.cls == cls) continue;  // copy and move constructors do not convert
+        if (p.cls != e->ty.cls && !is_derived(e->ty.cls, p.cls)) continue;
+        bool movable = !e->lvalue || e->xvalue;
+        if (pt.is(TypeKind::Ref) && pt.rvalue && !movable) continue;
+        if (pt.is(TypeKind::Ref) && !pt.rvalue && !pt.konst && (e->konst || movable)) continue;
+        return true;
+    }
     for (const MemberTemplate& mt : classes_[cls].member_templates) {
         if (!mt.is_ctor) continue;
         const ast::CtorDecl* c = mt.def_ctor ? mt.def_ctor : mt.ctor;
@@ -895,7 +911,9 @@ TExprP Sema::assign_class(const TExprP& dst, const TExprP& src, Span span) {
     if (funcs_[*f].implicit == Implicit::Assign) {
         auto e = mk_lv(TKind::ClassAssign, Type::class_(c), false);
         e->a = dst;
-        e->b = class_value(src, c, span);
+        // `cit = it;`: another class becomes a temporary `c` through a converting constructor
+        bool same = src->ty.is_class() && (src->ty.cls == c || is_derived(src->ty.cls, c));
+        e->b = same ? class_value(src, c, span) : convert_to_class(src, c, span);
         e->cls = c;
         return e;
     }

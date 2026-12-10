@@ -14,6 +14,10 @@
 template <typename T>
 class vector {
 public:
+    using value_type = T;
+    using iterator = T*;
+    using const_iterator = const T*;
+
     vector() : data_(nullptr), size_(0), cap_(0) {}
     explicit vector(size_t n) : data_(nullptr), size_(0), cap_(0) { resize(n); }
     vector(size_t n, const T& value) : data_(nullptr), size_(0), cap_(0) { resize(n, value); }

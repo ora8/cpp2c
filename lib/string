@@ -254,23 +254,39 @@ inline bool operator>=(const string& a, const string& b) { return a.compare(b) >
 
 inline ostream& operator<<(ostream& os, const string& s) { return os << s.c_str(); }
 
-inline string to_string(long v) {
+/// The digits of `u`, with a `-` in front for `negative`.
+inline string __to_string(unsigned long long u, bool negative) {
     char digits[24];
     size_t n = 0;
-    unsigned long u = v < 0 ? 0ul - (unsigned long)v : (unsigned long)v;
     do {
         digits[n] = (char)('0' + u % 10);
         ++n;
         u = u / 10;
     } while (u != 0);
     string r;
-    if (v < 0) r.push_back('-');
+    if (negative) r.push_back('-');
     while (n > 0) {
         --n;
         r.push_back(digits[n]);
     }
     return r;
 }
+
+inline string to_string(int v) { return __to_string(v < 0 ? 0ull - (unsigned long long)v : (unsigned long long)v, v < 0); }
+inline string to_string(long v) { return __to_string(v < 0 ? 0ull - (unsigned long long)v : (unsigned long long)v, v < 0); }
+inline string to_string(long long v) {
+    return __to_string(v < 0 ? 0ull - (unsigned long long)v : (unsigned long long)v, v < 0);
+}
+inline string to_string(unsigned v) { return __to_string(v, false); }
+inline string to_string(unsigned long v) { return __to_string(v, false); }
+inline string to_string(unsigned long long v) { return __to_string(v, false); }
+/// As in C++: `"%f"`, six decimals (`to_string(3.75)` is `"3.750000"`).
+inline string to_string(double v) {
+    char buf[512];
+    snprintf(buf, sizeof(buf), "%f", v);
+    return string(buf);
+}
+inline string to_string(float v) { return to_string((double)v); }
 
 template <>
 struct hash<string> {

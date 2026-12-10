@@ -1,0 +1,433 @@
+// <list> of cpp2c: `std::list<T>`, written in the C++ subset that cpp2c itself translates.
+//
+// As in libstdc++, a doubly linked circular list: a sentinel node marks `end()`, its `next`
+// is the first and its `prev` the last element. Every element lives in its own node, so
+// iterators stay valid until their element is erased, also when `splice`, `sort`, `reverse`
+// or `merge` relink the nodes.
+#pragma once
+
+#include <functional>
+#include <initializer_list>
+#include <utility>
+
+struct __list_node_base {
+    __list_node_base* prev;
+    __list_node_base* next;
+};
+
+template <typename T>
+struct __list_node : public __list_node_base {
+    T value;
+    __list_node(const T& v) : value(v) {}
+    __list_node(T&& v) : value(std::move(v)) {}
+};
+
+/// Links `n` before `pos`.
+inline void __list_hook(__list_node_base* n, __list_node_base* pos) {
+    n->next = pos;
+    n->prev = pos->prev;
+    pos->prev->next = n;
+    pos->prev = n;
+}
+
+/// Takes `n` out of its list (it keeps its own links).
+inline void __list_unhook(__list_node_base* n) {
+    n->prev->next = n->next;
+    n->next->prev = n->prev;
+}
+
+/// Moves the nodes [first, last) before `pos` (`pos` is not among them).
+inline void __list_transfer(__list_node_base* pos, __list_node_base* first, __list_node_base* last) {
+    if (pos == last || first == last) return;
+    __list_node_base* before_last = last->prev;
+    // take [first, last) out
+    first->prev->next = last;
+    last->prev = first->prev;
+    // and put it in before `pos`
+    first->prev = pos->prev;
+    before_last->next = pos;
+    pos->prev->next = first;
+    pos->prev = before_last;
+}
+
+template <typename T>
+class __list_iterator {
+public:
+    __list_iterator() : node_(nullptr) {}
+    explicit __list_iterator(__list_node_base* n) : node_(n) {}
+
+    T& operator*() const { return static_cast<__list_node<T>*>(node_)->value; }
+    T* operator->() const { return &static_cast<__list_node<T>*>(node_)->value; }
+    __list_iterator& operator++() {
+        node_ = node_->next;
+        return *this;
+    }
+    __list_iterator operator++(int) {
+        __list_iterator old = *this;
+        node_ = node_->next;
+        return old;
+    }
+    __list_iterator& operator--() {
+        node_ = node_->prev;
+        return *this;
+    }
+    __list_iterator operator--(int) {
+        __list_iterator old = *this;
+        node_ = node_->prev;
+        return old;
+    }
+    bool operator==(const __list_iterator& o) const { return node_ == o.node_; }
+    bool operator!=(const __list_iterator& o) const { return node_ != o.node_; }
+
+    __list_node_base* node_;
+};
+
+template <typename T>
+class __list_const_iterator {
+public:
+    __list_const_iterator() : node_(nullptr) {}
+    explicit __list_const_iterator(__list_node_base* n) : node_(n) {}
+    __list_const_iterator(const __list_iterator<T>& it) : node_(it.node_) {}
+
+    const T& operator*() const { return static_cast<__list_node<T>*>(node_)->value; }
+    const T* operator->() const { return &static_cast<__list_node<T>*>(node_)->value; }
+    __list_const_iterator& operator++() {
+        node_ = node_->next;
+        return *this;
+    }
+    __list_const_iterator operator++(int) {
+        __list_const_iterator old = *this;
+        node_ = node_->next;
+        return old;
+    }
+    __list_const_iterator& operator--() {
+        node_ = node_->prev;
+        return *this;
+    }
+    __list_const_iterator operator--(int) {
+        __list_const_iterator old = *this;
+        node_ = node_->prev;
+        return old;
+    }
+    bool operator==(const __list_const_iterator& o) const { return node_ == o.node_; }
+    bool operator!=(const __list_const_iterator& o) const { return node_ != o.node_; }
+
+    __list_node_base* node_;
+};
+
+template <typename T>
+class list {
+public:
+    using value_type = T;
+    using iterator = __list_iterator<T>;
+    using const_iterator = __list_const_iterator<T>;
+
+    list() : head_(new_head()), size_(0) {}
+    explicit list(size_t n) : head_(new_head()), size_(0) {
+        for (size_t i = 0; i < n; ++i) emplace_back();
+    }
+    list(size_t n, const T& value) : head_(new_head()), size_(0) {
+        for (size_t i = 0; i < n; ++i) push_back(value);
+    }
+    list(initializer_list<T> items) : head_(new_head()), size_(0) {
+        for (const T& x : items) push_back(x);
+    }
+    list(const list& other) : head_(new_head()), size_(0) {
+        for (const T& x : other) push_back(x);
+    }
+    list(list&& other) : head_(other.head_), size_(other.size_) {
+        other.head_ = new_head();
+        other.size_ = 0;
+    }
+    ~list() {
+        clear();
+        delete head_;
+    }
+
+    list& operator=(const list& other) {
+        if (this != &other) {
+            // as in libstdc++: assign to the existing elements, then add or erase the rest
+            iterator i = begin();
+            const_iterator j = other.begin();
+            while (i != end() && j != other.end()) {
+                *i = *j;
+                ++i;
+                ++j;
+            }
+            if (j == other.end())
+                erase(i, end());
+            else
+                for (; j != other.end(); ++j) push_back(*j);
+        }
+        return *this;
+    }
+    list& operator=(list&& other) {
+        if (this != &other) {
+            clear();
+            __list_node_base* h = head_;
+            head_ = other.head_;
+            size_ = other.size_;
+            other.head_ = h;
+            other.size_ = 0;
+        }
+        return *this;
+    }
+
+    size_t size() const { return size_; }
+    bool empty() const { return size_ == 0; }
+
+    T& front() { return node(head_->next)->value; }
+    const T& front() const { return node(head_->next)->value; }
+    T& back() { return node(head_->prev)->value; }
+    const T& back() const { return node(head_->prev)->value; }
+
+    iterator begin() { return iterator(head_->next); }
+    iterator end() { return iterator(head_); }
+    const_iterator begin() const { return const_iterator(head_->next); }
+    const_iterator end() const { return const_iterator(head_); }
+    const_iterator cbegin() const { return const_iterator(head_->next); }
+    const_iterator cend() const { return const_iterator(head_); }
+
+    void push_back(const T& value) { link(new __list_node<T>(value), head_); }
+    void push_back(T&& value) { link(new __list_node<T>(std::move(value)), head_); }
+    void push_front(const T& value) { link(new __list_node<T>(value), head_->next); }
+    void push_front(T&& value) { link(new __list_node<T>(std::move(value)), head_->next); }
+    template <typename... Args>
+    T& emplace_back(Args... args) {
+        return node(link(new __list_node<T>(T(args...)), head_))->value;
+    }
+    template <typename... Args>
+    T& emplace_front(Args... args) {
+        return node(link(new __list_node<T>(T(args...)), head_->next))->value;
+    }
+    void pop_back() { erase(iterator(head_->prev)); }
+    void pop_front() { erase(iterator(head_->next)); }
+
+    /// Inserts `value` before `pos`; returns the iterator to the new element.
+    iterator insert(const_iterator pos, const T& value) { return iterator(link(new __list_node<T>(value), pos.node_)); }
+    iterator insert(const_iterator pos, T&& value) {
+        return iterator(link(new __list_node<T>(std::move(value)), pos.node_));
+    }
+    iterator insert(const_iterator pos, size_t n, const T& value) {
+        iterator first(pos.node_);
+        for (size_t i = 0; i < n; ++i) {
+            iterator it = insert(pos, value);
+            if (i == 0) first = it;
+        }
+        return first;
+    }
+    template <typename... Args>
+    iterator emplace(const_iterator pos, Args... args) {
+        return iterator(link(new __list_node<T>(T(args...)), pos.node_));
+    }
+
+    /// Removes the element at `pos`; returns the iterator to the element after it.
+    iterator erase(const_iterator pos) {
+        __list_node_base* next = pos.node_->next;
+        __list_unhook(pos.node_);
+        delete node(pos.node_);
+        --size_;
+        return iterator(next);
+    }
+    iterator erase(const_iterator first, const_iterator last) {
+        while (first != last) first = erase(first);
+        return iterator(last.node_);
+    }
+    void clear() {
+        __list_node_base* p = head_->next;
+        while (p != head_) {
+            __list_node_base* next = p->next;
+            delete node(p);
+            p = next;
+        }
+        head_->next = head_;
+        head_->prev = head_;
+        size_ = 0;
+    }
+
+    void resize(size_t n) {
+        while (size_ > n) pop_back();
+        while (size_ < n) emplace_back();
+    }
+    void resize(size_t n, const T& value) {
+        while (size_ > n) pop_back();
+        while (size_ < n) push_back(value);
+    }
+
+    void swap(list& other) {
+        __list_node_base* h = head_;
+        head_ = other.head_;
+        other.head_ = h;
+        const size_t n = size_;
+        size_ = other.size_;
+        other.size_ = n;
+    }
+
+    /// Moves all elements of `other` before `pos`.
+    void splice(const_iterator pos, list& other) {
+        if (&other == this || other.empty()) return;
+        __list_transfer(pos.node_, other.head_->next, other.head_);
+        size_ += other.size_;
+        other.size_ = 0;
+    }
+    void splice(const_iterator pos, list&& other) { splice(pos, other); }
+    /// Moves the element `it` of `other` before `pos`.
+    void splice(const_iterator pos, list& other, const_iterator it) {
+        __list_node_base* next = it.node_->next;
+        if (pos.node_ == it.node_ || pos.node_ == next) return;
+        __list_transfer(pos.node_, it.node_, next);
+        ++size_;
+        --other.size_;
+    }
+    /// Moves the elements [first, last) of `other` before `pos`.
+    void splice(const_iterator pos, list& other, const_iterator first, const_iterator last) {
+        size_t n = 0;
+        for (const_iterator i = first; i != last; ++i) ++n;
+        __list_transfer(pos.node_, first.node_, last.node_);
+        size_ += n;
+        other.size_ -= n;
+    }
+
+    /// Erases all elements equal to `value`; returns how many.
+    size_t remove(const T& value) {
+        // `value` may be an element of this list: compare with a copy
+        const T copy = value;
+        size_t n = 0;
+        for (iterator i = begin(); i != end();) {
+            if (*i == copy) {
+                i = erase(i);
+                ++n;
+            } else {
+                ++i;
+            }
+        }
+        return n;
+    }
+    template <typename Pred>
+    size_t remove_if(Pred pred) {
+        size_t n = 0;
+        for (iterator i = begin(); i != end();) {
+            if (pred(*i)) {
+                i = erase(i);
+                ++n;
+            } else {
+                ++i;
+            }
+        }
+        return n;
+    }
+
+    /// Erases each element equal to the one before it; returns how many.
+    size_t unique() { return unique(equal_to<T>()); }
+    template <typename Pred>
+    size_t unique(Pred same) {
+        size_t n = 0;
+        if (size_ < 2) return 0;
+        iterator first = begin();
+        iterator next = first;
+        ++next;
+        while (next != end()) {
+            if (same(*first, *next)) {
+                next = erase(next);
+                ++n;
+            } else {
+                first = next;
+                ++next;
+            }
+        }
+        return n;
+    }
+
+    void reverse() {
+        __list_node_base* p = head_;
+        do {
+            __list_node_base* next = p->next;
+            p->next = p->prev;
+            p->prev = next;
+            p = next;
+        } while (p != head_);
+    }
+
+    /// Merges the sorted list `other` into this sorted list (stable: on equal elements those
+    /// of this list come first).
+    void merge(list& other) { merge(other, less<T>()); }
+    void merge(list&& other) { merge(other, less<T>()); }
+    template <typename Compare>
+    void merge(list& other, Compare comp) {
+        if (&other == this) return;
+        __list_node_base* a = head_->next;
+        __list_node_base* b = other.head_->next;
+        while (a != head_ && b != other.head_) {
+            if (comp(node(b)->value, node(a)->value)) {
+                __list_node_base* next = b->next;
+                __list_transfer(a, b, next);
+                b = next;
+            } else {
+                a = a->next;
+            }
+        }
+        if (b != other.head_) __list_transfer(head_, b, other.head_);
+        size_ += other.size_;
+        other.size_ = 0;
+    }
+
+    /// Stable merge sort that only relinks the nodes.
+    void sort() { sort(less<T>()); }
+    template <typename Compare>
+    void sort(Compare comp) {
+        if (size_ < 2) return;
+        // split off the second half, sort both halves, merge them
+        list right;
+        iterator mid = begin();
+        for (size_t i = 0; i < size_ / 2; ++i) ++mid;
+        right.splice(right.begin(), *this, mid, end());
+        sort(comp);
+        right.sort(comp);
+        merge(right, comp);
+    }
+
+private:
+    static __list_node<T>* node(__list_node_base* n) { return static_cast<__list_node<T>*>(n); }
+
+    static __list_node_base* new_head() {
+        __list_node_base* h = new __list_node_base;
+        h->prev = h;
+        h->next = h;
+        return h;
+    }
+
+    __list_node_base* link(__list_node_base* n, __list_node_base* pos) {
+        __list_hook(n, pos);
+        ++size_;
+        return n;
+    }
+
+    __list_node_base* head_;
+    size_t size_;
+};
+
+template <typename T>
+bool operator==(const list<T>& a, const list<T>& b) {
+    if (a.size() != b.size()) return false;
+    __list_const_iterator<T> j = b.begin();
+    for (__list_const_iterator<T> i = a.begin(); i != a.end(); ++i) {
+        if (!(*i == *j)) return false;
+        ++j;
+    }
+    return true;
+}
+template <typename T>
+bool operator!=(const list<T>& a, const list<T>& b) {
+    return !(a == b);
+}
+template <typename T>
+bool operator<(const list<T>& a, const list<T>& b) {
+    __list_const_iterator<T> i = a.begin();
+    __list_const_iterator<T> j = b.begin();
+    for (; i != a.end() && j != b.end(); ++i) {
+        if (*i < *j) return true;
+        if (*j < *i) return false;
+        ++j;
+    }
+    return i == a.end() && j != b.end();
+}

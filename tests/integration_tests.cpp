@@ -2857,6 +2857,177 @@ TEST(set) {
     )cpp");
 }
 
+TEST(to_string_and_snprintf) {
+    like_gpp("to_string", R"cpp(#include <iostream>
+#include <string>
+                                int main() {
+                                    std::cout << std::to_string(42) << " " << std::to_string(-7L) << " "
+                                              << std::to_string(3000000000u) << " "
+                                              << std::to_string(-9223372036854775807LL - 1) << " "
+                                              << std::to_string(18446744073709551615ull) << " "
+                                              << std::to_string(3.75) << " " << std::to_string(-0.5f) << " "
+                                              << std::to_string(1e20) << " " << std::to_string('A') << " "
+                                              << std::to_string(true) << " " << std::to_string(sizeof(int))
+                                              << "\n";
+                                    char buf[32];
+                                    int n = snprintf(buf, sizeof buf, "%d-%s", 5, "x");
+                                    std::cout << buf << n << "\n";
+                                }
+    )cpp");
+}
+
+TEST(list) {
+    like_gpp("list", R"cpp(#include <iostream>
+#include <list>
+#include <memory>
+#include <string>
+
+                           template <typename T>
+                           void show(const std::list<T>& l) {
+                               for (const auto& x : l) std::cout << x << " ";
+                               std::cout << "| " << l.size() << "\n";
+                           }
+
+                           struct Item {
+                               std::string name;
+                               int prio;
+                           };
+
+                           int main() {
+                               std::list<int> l{5, 3, 8, 1};
+                               l.push_back(9);
+                               l.push_front(0);
+                               l.emplace_back(4);
+                               l.emplace_front(7);
+                               show(l);
+                               std::cout << l.front() << l.back() << "\n";
+                               auto it = l.begin();
+                               ++it;
+                               ++it;
+                               it = l.insert(it, 42);
+                               l.insert(l.end(), 2, 6);
+                               show(l);
+                               it = l.erase(it);
+                               std::cout << *it << "\n";
+                               l.pop_front();
+                               l.pop_back();
+                               show(l);
+                               l.sort();
+                               show(l);
+                               l.reverse();
+                               show(l);
+                               l.sort(std::greater<int>());
+                               show(l);
+                               l.push_back(3);
+                               l.push_back(3);
+                               l.sort();
+                               std::cout << l.unique() << " ";
+                               show(l);
+                               std::cout << l.remove(8) << l.remove_if([](int x) { return x % 2 == 1; }) << " ";
+                               show(l);
+
+                               std::list<int> a{1, 4, 7, 10}, b{2, 4, 6, 12};
+                               a.merge(b);
+                               show(a);
+                               show(b);
+                               std::list<int> c{100, 200};
+                               auto keep = c.begin();
+                               a.splice(a.begin(), c);
+                               show(a);
+                               std::cout << *keep << c.empty() << "\n";
+                               std::list<int> d{7, 8, 9};
+                               auto nine = --d.end();
+                               a.splice(a.end(), d, nine);
+                               show(a);
+                               show(d);
+                               a.splice(a.begin(), d, d.begin(), d.end());
+                               show(a);
+                               for (auto r = a.end(); r != a.begin();) std::cout << *--r << " ";
+                               std::cout << "\n";
+
+                               // stable sort keeps the order of equal elements
+                               std::list<Item> items{{"a", 2}, {"b", 1}, {"c", 2},
+                                                     {"d", 1}, {"e", 3}, {"f", 1}};
+                               items.sort([](const Item& x, const Item& y) { return x.prio < y.prio; });
+                               for (const auto& [name, prio] : items) std::cout << name << prio << " ";
+                               std::cout << "\n";
+
+                               std::list<std::string> words(3, "hi");
+                               words.resize(5, "yo");
+                               show(words);
+                               words.resize(2);
+                               show(words);
+                               std::list<std::string> copy = words;
+                               copy.front() += "!";
+                               std::cout << (copy == words) << (copy != words) << (words < copy) << "\n";
+                               copy = std::list<std::string>{"x", "y", "z"};
+                               words = copy;
+                               show(words);
+                               std::list<std::string> moved = std::move(copy);
+                               std::cout << moved.size() << copy.size() << "\n";
+                               moved.swap(copy);
+                               std::cout << moved.size() << copy.size() << "\n";
+                               words.clear();
+                               std::cout << words.empty() << "\n";
+
+                               std::list<std::unique_ptr<int>> owners;
+                               owners.push_back(std::make_unique<int>(5));
+                               owners.emplace_back(new int(6));
+                               owners.push_front(std::make_unique<int>(4));
+                               int sum = 0;
+                               for (const auto& p : owners) sum += *p;
+                               std::cout << sum << "\n";
+                               std::list<int> e(3);
+                               show(e);
+                               for (int& x : e) x = 2;
+                               show(e);
+                               std::list<int>::iterator f = e.begin();
+                               *f = 1;
+                               std::list<int>::const_iterator g = e.cbegin();
+                               std::cout << *g << "\n";
+                           }
+    )cpp");
+}
+
+TEST(conversion_between_classes) {
+    like_gpp("class_conversion", R"cpp(#include <iostream>
+#include <list>
+#include <map>
+#include <unordered_map>
+
+                                       template <typename T>
+                                       struct Box {
+                                           T v;
+                                       };
+                                       template <typename T>
+                                       struct View {
+                                           View(const Box<T>& b) : v(b.v) {}
+                                           T v;
+                                       };
+                                       int peek(const View<int>& w) {
+                                           return w.v;
+                                       }
+
+                                       int main() {
+                                           Box<int> b{7};
+                                           View<int> w = b;
+                                           w = Box<int>{8};
+                                           std::cout << w.v << peek(b) << "\n";
+                                           std::list<int> l{1, 2, 3};
+                                           std::list<int>::const_iterator ci = l.begin();
+                                           ++ci;
+                                           ci = l.begin();
+                                           std::cout << *ci << "\n";
+                                           std::map<int, int> m{{1, 10}};
+                                           std::map<int, int>::const_iterator mc = m.find(1);
+                                           std::unordered_map<int, int> u{{2, 20}};
+                                           std::unordered_map<int, int>::const_iterator uc = u.begin();
+                                           uc = u.find(2);
+                                           std::cout << mc->second << uc->second << "\n";
+                                       }
+    )cpp");
+}
+
 TEST(map) {
     like_gpp("map", R"cpp(#include <iostream>
 #include <map>
