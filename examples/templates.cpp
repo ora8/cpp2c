@@ -7,7 +7,7 @@ T largest(T a, T b) {
     return a > b ? a : b;
 }
 
-template <class T>
+template <typename T>
 void swap_values(T& a, T& b) {
     T tmp = a;
     a = b;

@@ -1607,8 +1607,13 @@ private:
             cv = cond_text(v, s.e);
         }
         if (s.step) {
+            // `++it` of an iterator object: `*It_op_inc(&it)` – only the call matters
+            TExprP step = s.step;
+            if (step->kind == TKind::Deref && step->a &&
+                (step->a->kind == TKind::Call || step->a->kind == TKind::VCall))
+                step = step->a;
             auto [pre, v] = capture(1, [&] {
-                std::string x = expr(s.step);
+                std::string x = expr(step);
                 if (temps_.empty()) return x;
                 line(x + ";");
                 end_full_expr();

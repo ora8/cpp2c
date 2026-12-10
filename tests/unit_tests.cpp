@@ -199,7 +199,7 @@ TEST(parser_std_prefix_is_removed) { CHECK_EQ(expr_of("std::cout << std::endl"),
 TEST(parser_templates) {
     Program p = parse(R"(
         template <typename T, int N = 3> class Array { T d[N]; public: T& at(int i) { return d[i]; } };
-        template <class T> T largest(T a, T b) { return a > b ? a : b; }
+        template <typename T> T largest(T a, T b) { return a > b ? a : b; }
         template <typename T, int N> T& Array<T, N>::at2(int i) { return d[i]; }
         int main() { Array<Array<int, 2>> f; int x = largest<int>(1, 2); bool b = 1 > 2; return x; })");
     CHECK(p.items[0].is_template && p.items[0].kind == IK::Class);
@@ -220,7 +220,7 @@ TEST(parser_variadic) {
     Program p = parse(R"(
         template <typename T, typename... Rest> void f(const T& a, const Rest&... r) { g(r...); h(k(r)...); }
         template <int... Ns> struct S { static const int n = sizeof...(Ns); };
-        template <class... Ts> int s(Ts... x) { return (x + ... + 0) + (... * x) + (x, ...); })");
+        template <typename... Ts> int s(Ts... x) { return (x + ... + 0) + (... * x) + (x, ...); })");
     const Item& f = p.items[0];
     CHECK(f.tparams[1].is_pack && !f.tparams[0].is_pack);
     CHECK(f.func.params[1].is_pack);
@@ -238,13 +238,13 @@ TEST(parser_variadic) {
 TEST(parser_member_templates) {
     Program p = parse(R"(
         struct A {
-            template <class T> void f(T x) { g<T>(x); }
-            template <class T> void g(T x) {}
-            template <class U> A(U u);
+            template <typename T> void f(T x) { g<T>(x); }
+            template <typename T> void g(T x) {}
+            template <typename U> A(U u);
         };
-        template <class U> A::A(U u) {}
-        template <class T> struct B { template <class U> B<U> conv() const; };
-        template <class T> template <class U> B<U> B<T>::conv() const { return B<U>(); }
+        template <typename U> A::A(U u) {}
+        template <typename T> struct B { template <typename U> B<U> conv() const; };
+        template <typename T> template <typename U> B<U> B<T>::conv() const { return B<U>(); }
         int main() { A a(1); a.f<int>(2); a.template g<char>('c'); bool k = a.x < 3; })");
     const ClassDecl& a = p.items[0].cls;
     CHECK_EQ(a.members[0].tparams.size(), 1u);
@@ -264,7 +264,7 @@ TEST(parser_nested_classes) {
         class A { public: class B; struct C { struct D { int x; }; D d; }; private: int y; };
         class A::B { public: void f(); };
         void A::B::f() {}
-        template <class T> struct L { struct K { T w; }; K* head; };
+        template <typename T> struct L { struct K { T w; }; K* head; };
         int main() { A::C::D d; L<int>::K k; A::B* b = new A::B(); })");
     const ClassDecl& a = p.items[0].cls;
     CHECK(a.members[0].kind == MK::Nested && a.members[0].nested->forward);

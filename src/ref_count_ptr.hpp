@@ -20,12 +20,12 @@
 
 namespace cpp2c {
 
-template <class T>
+template <typename T>
 class ref_count_ptr {
     struct Block {
         long count;
         T value;
-        template <class... A>
+        template <typename... A>
         explicit Block(A&&... a) : count(1), value(std::forward<A>(a)...) {}
     };
 
@@ -44,7 +44,7 @@ class ref_count_ptr {
     // also destroy the source of the assignment (`p = p->next`).
     void replace(Block* n) noexcept { release(std::exchange(b_, n)); }
 
-    template <class U, class... A>
+    template <typename U, typename... A>
     friend ref_count_ptr<U> make_ref_count_ptr(A&&... a);
 
 public:
@@ -81,7 +81,7 @@ public:
 };
 
 /// Creates the object together with the counter in a single allocation.
-template <class T, class... A>
+template <typename T, typename... A>
 ref_count_ptr<T> make_ref_count_ptr(A&&... a) {
     return ref_count_ptr<T>(new typename ref_count_ptr<T>::Block(std::forward<A>(a)...));
 }

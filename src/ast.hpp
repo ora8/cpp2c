@@ -234,6 +234,9 @@ struct VarDecl {
     bool is_mutable = false;  // `mutable` field: can be modified through a `const` object
     std::vector<ref_count_ptr<const Expr>> aligns;  // `alignas(16)`, `alignas(T)` (as `alignof(T)`)
     Init init;
+    // structured binding `auto& [a, b] = x;`: the names, each bound to one member of the
+    // hidden variable `name`
+    std::vector<std::pair<std::string, Span>> bindings;
     Span span;
 };
 
@@ -438,7 +441,8 @@ struct Item {
     bool is_template = false;
     std::vector<TemplateParam> tparams;   // `template <...>`
     std::vector<TemplateArg> class_targs; // OutOfLine/StaticFieldDef of a class template: `K<T>::`
-    std::vector<TemplateParam> member_tparams;  // second header: `template <class T> template <class U> ...`
+    std::vector<TemplateParam>
+        member_tparams;  // second header: `template <typename T> template <typename U> ...`
     ClassDecl cls;
     FuncDecl func;
     std::string class_name;

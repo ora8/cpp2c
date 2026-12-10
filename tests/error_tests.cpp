@@ -101,7 +101,7 @@ TEST(unsupported) {
     expect("int main() { co_return; }", "`co_return` is not supported by this C++ subset");
     expect("thread_local int x = 1;", "`thread_local`");
     expect("template<> struct Z {}; int main() {}", "explicit specializations");
-    expect("struct A { template <class T> class B {}; }; int main() {}", "member class templates");
+    expect("struct A { template <typename T> class B {}; }; int main() {}", "member class templates");
     expect("#pragma once\n#line 3\n#foo\nint main() {}", "unknown preprocessor directive `#foo`");
     expect("int main() { std::string s; }", "std::string");
     expect("class A {}; class B : private A {}; int main() {}", "public");
@@ -116,7 +116,7 @@ TEST(concepts_and_decltype) {
         "#include <concepts>\ntemplate <std::integral T> class Acc { T t; };\nint main() { Acc<double> a; }",
         "`Acc<double>`: the constraints of the class template are not satisfied");
     expect(
-        "template <class T> concept A = sizeof(T) > 1;\ntemplate <class T> concept B = sizeof(T) < 8;\n"
+        "template <typename T> concept A = sizeof(T) > 1;\ntemplate <typename T> concept B = sizeof(T) < 8;\n"
         "template <A T> int f(T) { return 1; }\ntemplate <B T> int f(T) { return 2; }\n"
         "int main() { return f(4); }",
         "call of `f` is ambiguous");
@@ -129,12 +129,13 @@ TEST(concepts_and_decltype) {
         "#include <concepts>\ntemplate <std::integral... Ts> int sum(Ts... xs) { return (0 + ... + xs); }\n"
         "int main() { return sum(1, 2.5); }",
         "the constraints of `sum<int, double>` are not satisfied");
-    expect("#include <concepts>\ntemplate <class T> requires !std::integral<T> void f(T) {}\nint main() {}",
-           "a negation in a requires clause needs parentheses");
+    expect(
+        "#include <concepts>\ntemplate <typename T> requires !std::integral<T> void f(T) {}\nint main() {}",
+        "a negation in a requires clause needs parentheses");
     expect("int main() { int x = 1; decltype(auto) y = x; }", "`decltype(auto)` is not supported");
-    expect("template <class T> concept C = true;\ntemplate <class T> concept C = false;\nint main() {}",
+    expect("template <typename T> concept C = true;\ntemplate <typename T> concept C = false;\nint main() {}",
            "concept `C` is defined more than once");
-    expect("template <class T> concept C = true;\nint main() { return C<int, int>; }",
+    expect("template <typename T> concept C = true;\nint main() { return C<int, int>; }",
            "wrong number of arguments for the concept `C`");
 }
 
@@ -182,67 +183,84 @@ TEST(templates) {
 }
 
 TEST(specializations) {
-    expect("template <class T> struct A {}; void f(A<int>* p) {} template <> struct A<int> {}; int main() {}",
-            "specialization of `A<int>` after its first use");
-    expect("template <class T> struct A {}; template <> struct A<int> {}; template <> struct A<int> {}; int main() {}",
-            "`A<int>` is specialized more than once");
-    expect("template <class A, class B> struct P {}; template <class T> struct P<T, int> {};"
-            " template <class T> struct P<int, T> {}; int main() { P<int, int> p; }",
-            "several partial specializations match `P<int, int>` equally well");
-    expect("template <class T> T f(T x) { return x; } template <class T> T* f<T*>(T* x) { return x; } int main() {}",
-            "partial specializations of function templates do not exist in C++");
+    expect(
+        "template <typename T> struct A {}; void f(A<int>* p) {} template <> struct A<int> {}; int main() {}",
+        "specialization of `A<int>` after its first use");
+    expect(
+        "template <typename T> struct A {}; template <> struct A<int> {}; template <> struct A<int> {}; int "
+        "main() {}",
+        "`A<int>` is specialized more than once");
+    expect(
+        "template <typename A, typename B> struct P {}; template <typename T> struct P<T, int> {};"
+        " template <typename T> struct P<int, T> {}; int main() { P<int, int> p; }",
+        "several partial specializations match `P<int, int>` equally well");
+    expect(
+        "template <typename T> T f(T x) { return x; } template <typename T> T* f<T*>(T* x) { return x; } int "
+        "main() {}",
+        "partial specializations of function templates do not exist in C++");
     expect("template <> struct Nothing<int> {}; int main() {}", "`Nothing` is not a known class template");
     expect("template <int N> struct E { static const int w = E<N + 1>::w; }; int main() { return E<0>::w; }",
             "nested too deeply");
-    expect("template <class T, class U> struct Q {}; template <class T, class U> struct Q<T, int> {}; int main() {}",
-            "template parameter `U` does not occur in the partial specialization");
-    expect("template <class T> T g(T x) { return x; } template <> double g(int x) { return x; } int main() {}",
-            "no matching function template declaration");
-    expect("template <class T> struct K { void f(); }; void K<int>::f() {} int main() {}",
-            "`K<int>` is not an explicit specialization");
+    expect(
+        "template <typename T, typename U> struct Q {}; template <typename T, typename U> struct Q<T, int> "
+        "{}; int main() {}",
+        "template parameter `U` does not occur in the partial specialization");
+    expect(
+        "template <typename T> T g(T x) { return x; } template <> double g(int x) { return x; } int main() "
+        "{}",
+        "no matching function template declaration");
+    expect("template <typename T> struct K { void f(); }; void K<int>::f() {} int main() {}",
+           "`K<int>` is not an explicit specialization");
     expect("template <int N> struct F { int d[N - 3]; }; int main() { F<2> f; }", "array length must be positive");
     // an error in the primary template does no harm if a specialization applies
-    CHECK(ok("template <class T> struct S { void f() { T x; x.broken(); } }; template <> struct S<int> { void f() {} };"
-             " int main() { S<int> s; s.f(); }"));
+    CHECK(
+        ok("template <typename T> struct S { void f() { T x; x.broken(); } }; template <> struct S<int> { "
+           "void f() {} };"
+           " int main() { S<int> s; s.f(); }"));
 }
 
 TEST(member_templates) {
-    expect("struct A { template <class T> virtual void f(T x) {} }; int main() {}", "cannot be `virtual`");
-    expect("struct A { template <class T> void f(T x); }; int main() { A a; a.f(1); }",
-            "member template `f` is declared but not defined");
-    expect("struct A { template <class T> void f(T x) {} }; template <class T> void A::g(T x) {} int main() {}",
-            "no matching declaration of the member template `A::g`");
-    expect("struct A { template <class T> void f(T x) { x.broken(); } }; int main() { A a; a.f(1); }",
-            "(in the instantiation of `A::f<int>`)");
-    expect("struct A { template <class T> T f() { return T(); } }; int main() { A a; return a.f(); }",
-            "no matching overload of `f`");
-    expect("struct A { template <class T> A(T x) {} }; int main() { A a; }", "no default constructor");
-    expect("struct A { template <class T> void f(T x) {} }; template <class T> void A::f(T x) {} int main() {}",
-            "is already defined");
+    expect("struct A { template <typename T> virtual void f(T x) {} }; int main() {}", "cannot be `virtual`");
+    expect("struct A { template <typename T> void f(T x); }; int main() { A a; a.f(1); }",
+           "member template `f` is declared but not defined");
+    expect(
+        "struct A { template <typename T> void f(T x) {} }; template <typename T> void A::g(T x) {} int "
+        "main() {}",
+        "no matching declaration of the member template `A::g`");
+    expect("struct A { template <typename T> void f(T x) { x.broken(); } }; int main() { A a; a.f(1); }",
+           "(in the instantiation of `A::f<int>`)");
+    expect("struct A { template <typename T> T f() { return T(); } }; int main() { A a; return a.f(); }",
+           "no matching overload of `f`");
+    expect("struct A { template <typename T> A(T x) {} }; int main() { A a; }", "no default constructor");
+    expect(
+        "struct A { template <typename T> void f(T x) {} }; template <typename T> void A::f(T x) {} int "
+        "main() {}",
+        "is already defined");
     // only instantiated when used
-    CHECK(ok("struct A { template <class T> void f(T x) { x.broken(); } }; int main() { A a; }"));
+    CHECK(ok("struct A { template <typename T> void f(T x) { x.broken(); } }; int main() { A a; }"));
 }
 
 TEST(variadic) {
-    expect("void g(int x) {} template <class... Ts> void f(Ts... a) { g(a); } int main() { f(1); }",
-            "parameter pack `a` must be expanded with `...` (in the instantiation of `f<int>`)");
-    expect("template <class T> void f(T x) { f(x...); } int main() { f(1); }", "without a parameter pack");
-    expect("template <class... Ts> int f(Ts... a) { return (a + ...); } int main() { return f(); }",
-            "empty fold expression with `+`");
-    expect("template <class... Ts, class T> void f(T x) {} int main() {}", "must be the last template parameter");
-    expect("template <class T> int f(T x) { return sizeof...(x); } int main() { return f(1); }",
-            "`sizeof...(x)` needs a parameter pack");
+    expect("void g(int x) {} template <typename... Ts> void f(Ts... a) { g(a); } int main() { f(1); }",
+           "parameter pack `a` must be expanded with `...` (in the instantiation of `f<int>`)");
+    expect("template <typename T> void f(T x) { f(x...); } int main() { f(1); }", "without a parameter pack");
+    expect("template <typename... Ts> int f(Ts... a) { return (a + ...); } int main() { return f(); }",
+           "empty fold expression with `+`");
+    expect("template <typename... Ts, typename T> void f(T x) {} int main() {}",
+           "must be the last template parameter");
+    expect("template <typename T> int f(T x) { return sizeof...(x); } int main() { return f(1); }",
+           "`sizeof...(x)` needs a parameter pack");
     expect("int main() { int x = 1; return (x + ...); }", "fold expressions are only allowed in templates");
     expect("auto f() { return f(); } int main() { return f(); }", "return type of `f` is not known yet");
-    expect("template <class... Ts> struct T; int main() { T<int> t; }", "only declared but not defined");
+    expect("template <typename... Ts> struct T; int main() { T<int> t; }", "only declared but not defined");
     CHECK(ok("auto f(int x) { return x * 2.5; } int main() { double d = f(2); return d > 4 ? 0 : 1; }"));
 }
 
 TEST(nested_classes) {
     expect("class A { struct P { int x; }; public: A() {} }; int main() { A::P p; p.x = 1; }", "`A::P` is private");
     expect("class A { public: A() {} }; int main() { A::Q q; }", "`A` has no nested class `Q`");
-    expect("template <class T> struct L { struct K { T w; }; }; int main() { L<int>::Z z; }",
-            "`L<int>` has no nested class `Z`");
+    expect("template <typename T> struct L { struct K { T w; }; }; int main() { L<int>::Z z; }",
+           "`L<int>` has no nested class `Z`");
     expect("class A { int x; public: struct B { int f(A& a) { return a.x; } }; }; struct C { int f(A& a) { return a.x; } };"
             " int main() {}",
             "`A::x` is private");
@@ -302,7 +320,7 @@ TEST(lambdas_and_function_types) {
     expect("int main() { int a[3]; auto f = [=] { return a[0]; }; }",
            "capturing the array `a` is not supported");
     expect("int main() { auto f = [](int a) { return a; }; f(); }", "no matching overload of `operator()`");
-    expect("template <class T> struct W { T t; }; int main() { W<int(int)> w; }",
+    expect("template <typename T> struct W { T t; }; int main() { W<int(int)> w; }",
            "`int(int)` is a function type; it can only be used as a template argument");
 }
 
@@ -311,7 +329,7 @@ TEST(preprocessor) {
     expect("#error This is a test\n", "#error This is a test");
     expect("#include \"doesnotexist.h\"\n", "Header \"doesnotexist.h\" not found");
     expect("#include <doesnotexist>\n", "Header <doesnotexist> not found");
-    expect("#include <map>\n", "standard header <map> is not supported: cpp2c's library has");
+    expect("#include <deque>\n", "standard header <deque> is not supported: cpp2c's library has");
     expect("int main() { const char* s = R\"x(abc)\"; }\n", "unterminated raw string literal");
     expect("#if 1\nint main() {}\n", "`#if` without `#endif`");
     expect("#endif\n", "`#endif` without matching `#if`");
@@ -410,9 +428,10 @@ TEST(multiple_errors_semantics) {
     CHECK_EQ(w.size(), 2u);
     CHECK(w[1].find("unknown name `x`") != std::string::npos);
     // errors in several functions and template instances
-    auto t = all_errors("template <class T> T one(T x) { return x.value; }\n"
-                  "int a() { return \"a\"; }\n"
-                  "int main() { return one(1) + a(); }");
+    auto t = all_errors(
+        "template <typename T> T one(T x) { return x.value; }\n"
+        "int a() { return \"a\"; }\n"
+        "int main() { return one(1) + a(); }");
     CHECK_EQ(t.size(), 2u);
     CHECK(t[0].find("in the instantiation of `one<int>`") != std::string::npos);
 }
@@ -488,10 +507,11 @@ TEST(namespaces_and_static_locals) {
 TEST(type_traits_and_boolalpha) {
     expect("#include <iostream>\nint main() { auto b = std::boolalpha; }",
            "`boolalpha` can only be output with `<<`");
-    expect("template <class T> int v = 1;\nint main() { return v<int>; }",
+    expect("template <typename T> int v = 1;\nint main() { return v<int>; }",
            "only constant variable templates with an initializer are supported");
     expect(
-        "template <class T> constexpr bool v = true;\ntemplate <> constexpr bool v<int> = false;\nint main() "
+        "template <typename T> constexpr bool v = true;\ntemplate <> constexpr bool v<int> = false;\nint "
+        "main() "
         "{}",
         "specializations of variable templates are not supported");
     expect("#include <type_traits>\nint main() { std::conditional_t<int, int, double> y = 0; return y; }",
@@ -501,7 +521,7 @@ TEST(type_traits_and_boolalpha) {
     expect("#include <type_traits>\nint main() { std::enable_if_t<false, int> y = 0; return y; }",
            "`enable_if`: the condition is false");
     expect(
-        "#include <type_traits>\ntemplate <class T> std::enable_if_t<std::is_integral_v<T>, T> f(T x) { "
+        "#include <type_traits>\ntemplate <typename T> std::enable_if_t<std::is_integral_v<T>, T> f(T x) { "
         "return x; }\n"
         "int main() { f(1.5); }",
         "`f<double>` is not possible: `enable_if`: the condition is false");
@@ -519,7 +539,7 @@ TEST(static_assert) {
         "}",
         "static assertion failed: needs room (in the instantiation of `B<0>`)");
     expect(
-        "#include <type_traits>\ntemplate <class T> T half(T x) {\n"
+        "#include <type_traits>\ntemplate <typename T> T half(T x) {\n"
         "    static_assert(std::is_floating_point_v<T>, \"floats only\");\n    return x / 2;\n}\n"
         "int main() { return half(4); }",
         "static assertion failed: floats only (in the instantiation of `half<int>`)");
@@ -568,7 +588,7 @@ TEST(alignas) {
            "`alignas` cannot be applied to a reference");
     expect("int main() { int n = 8; alignas(n) int x = 1; return x; }",
            "a constant expression is required here");
-    expect("template <class... Ts> struct P { alignas(Ts...) char c; };\nint main() {}",
+    expect("template <typename... Ts> struct P { alignas(Ts...) char c; };\nint main() {}",
            "`alignas` with a pack is not supported");
     CHECK(
         ok("struct alignas(16) V { float x; };\nint main() { alignas(V) char buf[4] = {}; return buf[0]; }"));
@@ -593,6 +613,34 @@ TEST(constexpr_floating_point) {
     CHECK(
         ok("constexpr double half(double x) { return x / 2; }\nstatic_assert(half(3.0) == 1.5);\nint main() "
            "{}"));
+}
+
+TEST(structured_bindings) {
+    expect("struct P { int a, b; };\nint main() { P p{1, 2}; auto [x] = p; }",
+           "the structured binding has 1 names, but `P` has 2 members");
+    expect("int main() { int a[2] = {1, 2}; auto& [x, y] = a; }",
+           "structured bindings of arrays are not supported");
+    expect("int main() { int [x, y] = 1; }", "a structured binding must be declared with `auto`");
+    expect("int main() { auto [x, y]; }", "a structured binding needs an initializer");
+    expect("struct P { int a, b; };\nint main() { auto [x, x] = P{1, 2}; }",
+           "`x` appears twice in the structured binding");
+    expect("int main() { auto [x, y] = 1; }", "a structured binding needs a class, not `int`");
+    expect("struct B { int a; };\nstruct D : B { int b; };\nint main() { auto [x, y] = D{}; }",
+           "structured bindings of `D` are not supported");
+    expect("struct P { int a, b; };\nint main() { static auto [x, y] = P{1, 2}; }",
+           "a structured binding cannot be `static` or `constexpr`");
+    CHECK(ok("#include <utility>\nint main() { auto [a, b] = std::make_pair(1, 2.0); return a; }"));
+}
+
+TEST(containers) {
+    expect("#include <set>\nstruct S {};\nint main() { std::set<S> s; s.insert(S{}); }",
+           "no matching `operator<` for `S` and `S` (in the instantiation of `less<S>`)");
+    expect("#include <unordered_map>\nint main() { std::unordered_map<int, int> m; m.at(1, 2); }",
+           "no matching overload of `at` for (int, int)");
+    expect("#include <unordered_set>\n", "standard header <unordered_set> is not supported");
+    expect("#include <deque>\n", "<utility>, <map>, <set>, <unordered_map> and some C headers");
+    expect("#include <map>\nint main() { std::map<int, int> m; m[\"a\"] = 1; }",
+           "no matching `operator[]` for `map<int, int, less<int>>` and `const char*`");
 }
 
 TEST_MAIN

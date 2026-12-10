@@ -161,9 +161,9 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `#include <file>` searches in the `-I` paths. Known standard headers (`<iostream>`,
   `<cmath>`, …) are skipped, the library is built in. `<string>`, `<vector>`,
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
-  `<istream>`, `<optional>`, `<memory>`, `<exception>` and `<stdexcept>` come from cpp2c's
-  own library (see below). Other standard headers
-  (`<map>`, `<variant>`, …) are reported as not supported.
+  `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<map>`,
+  `<set>` and `<unordered_map>` come from cpp2c's own library (see below). Other standard
+  headers (`<unordered_set>`, `<variant>`, …) are reported as not supported.
 - `#pragma once` and classic include guards
 - `#define` / `#undef` for object-like and function-like macros, with `#` (stringizing), `##`
   (pasting) and `__VA_ARGS__`. Recursion is prevented with "hide sets" as in the standard
@@ -209,14 +209,14 @@ largest<double>(1, 2.5);    // explicit: → largest_d
 - class and function templates with type parameters (`typename`/`class`) and integral
   non-type parameters (`int N`), each also with default values
 - deduction of template arguments from the call arguments, also through `T*`, `const T&`
-  and template IDs (`template <class T, int N> int length(const Array<T, N>&)`)
+  and template IDs (`template <typename T, int N> int length(const Array<T, N>&)`)
 - explicit arguments (`largest<double>(…)`), nested (`List<Pair<int, int>>`;
   `>>` is split correctly)
 - methods, constructors and static fields outside the class:
-  `template <class T> void Stack<T>::push(const T& x) { … }`
+  `template <typename T> void Stack<T>::push(const T& x) { … }`
 - templates as base classes (`class B : public Base<T>`, `: Base<T>(x)`), virtual
   methods in templates, `friend` operators in class templates, operator templates
-  (`template <class A, class B> ostream& operator<<(ostream&, const Pair<A, B>&)`)
+  (`template <typename A, typename B> ostream& operator<<(ostream&, const Pair<A, B>&)`)
 - When two candidates match equally well, an ordinary function wins over a template.
 - As in C++, methods of a template class are **only translated when they are
   used**. So `Stack<Text>` works even if an unused method would not compile for `Text`.
@@ -228,10 +228,10 @@ largest<double>(1, 2.5);    // explicit: → largest_d
 template <int N> struct Factorial { static const long value = N * Factorial<N - 1>::value; };
 template <>      struct Factorial<0> { static const long value = 1; };          // explicit
 
-template <class T> struct IsPointer     { static const bool value = false; };
-template <class T> struct IsPointer<T*> { static const bool value = true; };   // partial
+template <typename T> struct IsPointer     { static const bool value = false; };
+template <typename T> struct IsPointer<T*> { static const bool value = true; };   // partial
 
-template <class T> const char* type_name() { return "unknown"; }
+template <typename T> const char* type_name() { return "unknown"; }
 template <> const char* type_name<int>() { return "int"; }                  // function
 
 template <> void Crate<double>::describe() const { ... }                    // one method only
@@ -321,12 +321,12 @@ p.write(42);  p.write<int>('A');  Log::twice<double>(1.25);  z.template advance<
 ```
 
 - method templates in ordinary classes and in class templates, also `static`, `const`,
-  variadic, with return type `auto` and as operators (`template <class U> bool operator==(const Box<U>&)`)
+  variadic, with return type `auto` and as operators (`template <typename U> bool operator==(const Box<U>&)`)
 - constructor templates; as in C++ they suppress the implicit default constructor
 - calls with deduction, with explicit arguments (`obj.f<int>(…)`, `K::f<int>(…)`, `f<T>(…)`
   in the class body, even before the declaration of `f`) and with `obj.template f<T>()`
-- definition outside the class: `template <class U> void K::f(U)`, or with two headers
-  for class templates, also for constructors (`template <class T> template <class U> K<T>::K(const K<U>&)`)
+- definition outside the class: `template <typename U> void K::f(U)`, or with two headers
+  for class templates, also for constructors (`template <typename T> template <typename U> K<T>::K(const K<U>&)`)
 - inheritance and name hiding as for ordinary methods; member templates must not be
   `virtual`. Every instance is only translated when it is used
   (`Box_d_convert_t0_i` for `Box<double>::convert<int>`).
@@ -336,20 +336,20 @@ p.write(42);  p.write<int>('A');  Log::twice<double>(1.25);  z.template advance<
 ```cpp
 #include <concepts>
 
-template <class T>
+template <typename T>
 concept Number = std::integral<T> || std::floating_point<T>;
 
-template <class T>
+template <typename T>
 concept Container = requires(const T& c) {
     typename T::value_type;
     { c.size() } -> std::convertible_to<size_t>;
 };
 
 template <Number T> T twice(T x) { return x + x; }          // type constraint
-template <class T> requires Container<T> size_t count(const T& c) { return c.size(); }
+template <typename T> requires Container<T> size_t count(const T& c) { return c.size(); }
 void show(const Number auto& x) { std::cout << x; }        // abbreviated template
 
-template <class T> std::string kind(T) { return "something"; }
+template <typename T> std::string kind(T) { return "something"; }
 template <std::integral T> std::string kind(T) { return "integral"; }
 template <std::signed_integral T> std::string kind(T) { return "signed"; }  // most constrained wins
 
@@ -358,7 +358,7 @@ template <std::integral... Ts> int sum(Ts... xs) { return (0 + ... + xs); }  // 
 auto twice = [](std::integral auto x) { return x * 2; };                    // lambdas, too
 auto len = []<class T>(const T& c) requires requires { c.size(); } { return c.size(); };
 
-template <class A, class B>
+template <typename A, typename B>
 auto add(A a, B b) -> decltype(a + b) { return a + b; }
 ```
 
@@ -389,9 +389,9 @@ Not supported: `decltype(auto)`, constraints on non-template members of class te
 #include <iostream>
 #include <type_traits>
 
-template <class T, std::enable_if_t<std::is_integral_v<T>, int> = 0>
+template <typename T, std::enable_if_t<std::is_integral_v<T>, int> = 0>
 const char* kind(T) { return "int-like"; }
-template <class T, std::enable_if_t<!std::is_integral_v<T>, int> = 0>
+template <typename T, std::enable_if_t<!std::is_integral_v<T>, int> = 0>
 const char* kind(T) { return "not int"; }
 
 int main() {
@@ -413,7 +413,7 @@ int main() {
 arguments (`enable_if` with a false condition) is dropped from the overloads (SFINAE).
 
 Variable templates must be constants with an initializer
-(`template <class T> constexpr bool is_small = sizeof(T) <= 4;`). Alias templates may take
+(`template <typename T> constexpr bool is_small = sizeof(T) <= 4;`). Alias templates may take
 value parameters and default arguments. `std::boolalpha` and `std::noboolalpha` switch how
 `bool` values are written to a stream (`std::cout`, `std::cerr`, string streams).
 
@@ -423,7 +423,7 @@ type, specializations of variable templates.
 ### `static_assert`
 
 ```cpp
-template <class T, int N>
+template <typename T, int N>
 struct Buffer {
     static_assert(N > 0, "a buffer needs room");
     static_assert(std::is_arithmetic_v<T>);
@@ -561,8 +561,7 @@ like user code: `vector<int>` becomes `struct vector_i` with functions such as
 Differences to the real library: the elements of a vector live in an array from `new T[n]`,
 so all `capacity()` slots hold constructed objects. `T` therefore needs a default constructor
 and an assignment operator, and constructors of the elements run at other moments than with
-g++ (the output of "noisy" constructors differs). Iterators are plain pointers. Nested brace
-lists (`{{1, 2}, {3}}`) are not supported; write `vector<int>{1, 2}` instead.
+g++ (the output of "noisy" constructors differs). Iterators are plain pointers.
 
 The library needed a few language features, which user code can use as well:
 
@@ -586,12 +585,51 @@ The library needed a few language features, which user code can use as well:
 - `explicit operator bool()`, used in conditions, with `!`, `&&` and `||`
 - operators `>>`, unnamed parameters
 
+## Containers: `<map>`, `<set>`, `<unordered_map>` and `<utility>`
+
+```cpp
+std::map<std::string, int> ages{{"Ann", 31}, {"Bob", 27}};
+ages["Cid"] = 45;
+for (const auto& [name, age] : ages) std::cout << name << " " << age << "\n";
+
+std::unordered_map<std::string, int> count;
+for (const auto& w : words) ++count[w];         // same order of the elements as with g++
+
+std::set<int, std::greater<int>> s{3, 1, 4, 1, 5};
+auto [it, inserted] = s.insert(9);
+```
+
+- `pair<T1, T2>` (`first`, `second`, comparisons) and `make_pair` in `<utility>`
+- `map<K, V, Compare>` and `set<T, Compare>`: sorted by `Compare` (default `less`).
+  Brace lists, copy and move, `[]` and `at` (map), `insert` (returns `pair<iterator, bool>`),
+  `emplace`, `try_emplace`/`insert_or_assign` (map), `erase` of a key or at an iterator
+  (returns the next one), `find`, `count`, `contains`, `lower_bound`/`upper_bound`,
+  `begin`/`end`, `cbegin`/`cend`, iterators with `++`/`--` (also `--end()`), `size`, `empty`,
+  `clear`, `==`/`!=`. The elements of a map are `pair<const K, V>`.
+- `unordered_map<K, V, Hash, Eq>`: the same functions as `map` without `lower_bound`,
+  `upper_bound` and `--`, plus `bucket_count`, `bucket`, `load_factor`, `reserve` and `rehash`.
+  `Hash` defaults to `std::hash<K>`, which exists for integers, characters, `bool`, enums,
+  pointers, `float`, `double` and `std::string`; an own key type needs its own hash class.
+- structured bindings `auto [a, b] = x;`, `auto& [k, v] = *it;`, `for (const auto& [k, v] : m)`
+  for classes without a base class (each name refers to one member, in declaration order)
+- nested brace lists: `{{"a", 1}, {"b", 2}}` initializes elements, also in `vector`
+
+Differences to the real library: `map` and `set` are treaps instead of red-black trees (a
+randomly balanced search tree with a fixed sequence of priorities, so every run is the same);
+as in C++, iterators stay valid when other elements are inserted or erased. `unordered_map`
+mirrors libstdc++: the same hash values, the same prime bucket counts and growth (more
+elements than buckets), one linked list with new keys at the front of their bucket. So a
+program prints the elements in the same order as when compiled with g++ (up to about four
+billion buckets). The maximum load factor is always 1. `emplace` takes a key and a value.
+Not provided: `multimap`, `multiset`, `unordered_set`, reverse iterators, `extract`/`merge`,
+`equal_range` and heterogeneous lookup.
+
 ## Lambdas and `<functional>`
 
 ```cpp
 int total = 0;
 std::vector<int> v = {1, 2, 3};
-each(v, [&](int x) { total += x; });          // template <class F> void each(..., F f)
+each(v, [&](int x) { total += x; });          // template <typename F> void each(..., F f)
 auto adder = [n = 10](auto x) { return x + n; };
 std::function<int(int)> fib = [&fib](int n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); };
 std::function<int(int, int)> op = std::plus<int>();
@@ -622,7 +660,7 @@ static void lambda__1_op_call(struct lambda__1 *this, int x) { (*this->total) +=
 
 The language features underneath can be used directly as well: `operator()` for any class,
 function types such as `int(int, double)` as template arguments (also in partial
-specializations: `template <class R, class... A> class K<R(A...)>`), reference fields, and
+specializations: `template <typename R, typename... A> class K<R(A...)>`), reference fields, and
 conversion through a constructor template (a lambda is passed where a `std::function` is expected).
 
 A function name used as a value (`std::function<int(int)> f = twice;`, `apply(twice, 5)`)
@@ -701,7 +739,7 @@ changed before a `longjmp`. Programs without `throw` and `try` get none of this.
 
 Not supported: exception specifications other than `noexcept`, function-`try` blocks,
 `throw` inside an expression (only as a statement), `std::exception_ptr`, `std::terminate`
-handlers; deduction of forwarding references (`template <class T> f(T&& x)` deduces `T`
+handlers; deduction of forwarding references (`template <typename T> f(T&& x)` deduces `T`
 as for `const T&`), so `make_unique`/`make_shared` take their arguments by value;
 `unique_ptr<T[]>`, custom deleters and `enable_shared_from_this`.
 
@@ -830,7 +868,9 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
   exact, promotion, conversion, conversion through a constructor; ambiguities are detected),
   and of methods on `const`
 - operator overloading as a method or free function: `+ - * / % == != < <= > >= ! = += -=
-  *= /= [] () << >>`, also `ostream& operator<<(ostream&, const T&)`, and `operator bool`
+  *= /= [] () << >> ++ -- ->`, also `ostream& operator<<(ostream&, const T&)`, and
+  `operator bool`; prefix `++x` calls `operator++()`, postfix `x++` calls `operator++(int)`,
+  so classes can be iterators (also in range-based `for`)
 
 **Other**
 - references `T&`/`const T&` as parameters, local variables and return values
@@ -919,7 +959,8 @@ behaving like the first error to the outside); `all()` returns all of them.
 
 Not supported: the standard library apart from `<string>`, `<vector>`, `<initializer_list>`,
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
-`<memory>`, `<exception>`, `<stdexcept>`, `<concepts>` and `<type_traits>` (no `<map>`, `<variant>`, `<algorithm>`, …),
+`<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<map>`,
+`<set>` and `<unordered_map>` (no `<unordered_set>`, `<variant>`, `<algorithm>`, …),
 function pointer types,
 methods of partial specializations outside the class, forward declarations of
 specializations, several packs in one function template, the general comma operator
@@ -928,7 +969,8 @@ methods of nested classes of a class template outside the class,
 multiple and virtual inheritance, `inline namespace`,
 `decltype(auto)`, function pointer typedefs, enums inside functions or
 class templates, forward-declared enums, the limits of exceptions and move semantics listed above,
-`++`/`--` as overloaded operators, conversion operators other than `operator bool`, nested brace lists,
+conversion operators other than `operator bool`, structured bindings of arrays, tuples
+and derived classes,
 `alignas` with a pack, methods run at compile time, floating point template parameters.
 
 The order in which function arguments are evaluated is unspecified in C++.
@@ -994,6 +1036,7 @@ dispatch instead of a virtual `accept()`. The derived visitor is found with C++2
 | `variadic.cpp`     | parameter packs, recursive `print`, fold expressions, `Tuple<Ts...>`, value packs |
 | `member_templates.cpp` | method and constructor templates, definition with two headers, `obj.template f<N>()` |
 | `containers.cpp`   | `std::string` and `std::vector` from cpp2c's own library, brace lists, range-based `for` |
+| `word_count.cpp`   | `std::unordered_map`, `std::map`, `std::set`, `std::pair`, structured bindings |
 | `text.cpp`         | `std::ostringstream`/`std::istringstream`, `std::format`, `std::print`/`std::println` |
 | `lambdas.cpp`      | captures, `[=]`/`[&]`/`[this]`, `mutable`, generic lambdas, lambdas in templates |
 | `functional.cpp`   | `std::function` (callbacks, recursion, copies), `std::plus<>`, `std::invoke` |

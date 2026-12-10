@@ -51,7 +51,7 @@ TExprP int_literal(uint64_t v, IntSuffix s, Span span) {
 }
 
 /// The shortest text that reads back as `v` (`float` values with the precision of `float`).
-template <class F>
+template <typename F>
 std::string float_text(F v) {
     char buf[64];
     auto res = std::to_chars(buf, buf + sizeof buf, v);
@@ -276,7 +276,7 @@ std::optional<FnId> Sema::converting_ctor(const TExprP& e, ClassId cls) const {
 }
 
 /// Can `e` (of another class) become a `cls` through a constructor template such as
-/// `template <class F> function(F f)`? The template is instantiated only when the
+/// `template <typename F> function(F f)`? The template is instantiated only when the
 /// conversion is actually made (`convert_to_class`).
 bool Sema::template_converts(const TExprP& e, ClassId cls) const {
     if (!e->ty.is_class()) return false;
@@ -296,7 +296,7 @@ bool Sema::template_converts(const TExprP& e, ClassId cls) const {
                 return true;
             continue;
         }
-        // `template <class U> unique_ptr(unique_ptr<U>&& other)`: can `U` be deduced from `e`?
+        // `template <typename U> unique_ptr(unique_ptr<U>&& other)`: can `U` be deduced from `e`?
         std::map<std::string, TemplateValue> b;
         if (deduce(*t, e->ty, {}, b, true) && std::ranges::all_of(tps, [&](const ast::TemplateParam& p) {
                 return p.is_pack || b.count(p.name);
@@ -1753,6 +1753,11 @@ TExprP Sema::unary(UnOp op, const ast::Expr& x, Span span) {
         } else if (op == UnOp::Addr) {
             if (!v->lvalue) fail("address of a temporary object", span);
             return unary_node(TKind::AddrOf, "", v, Type::ptr(v->ty, v->konst));
+        } else if (op == UnOp::PreInc || op == UnOp::PreDec) {  // `++it`: `it.operator++()`
+            return overloaded(op == UnOp::PreInc ? "++" : "--", v, nullptr, span);
+        } else if (op == UnOp::PostInc || op == UnOp::PostDec) {  // `it++`: `it.operator++(0)`
+            TExprP zero = mk_text(TKind::Lit, "0", Type::of(Prim::Int));
+            return overloaded(op == UnOp::PostInc ? "++" : "--", v, &zero, span);
         } else {
             fail("this operator cannot be overloaded for objects", span);
         }

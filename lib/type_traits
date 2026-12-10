@@ -13,243 +13,243 @@ struct bool_constant {
 using true_type = bool_constant<true>;
 using false_type = bool_constant<false>;
 
-template <class T, class U>
+template <typename T, typename U>
 struct is_same : bool_constant<__is_same(T, U)> {};
-template <class T, class U>
+template <typename T, typename U>
 constexpr bool is_same_v = __is_same(T, U);
 
-template <class Base, class Derived>
+template <typename Base, typename Derived>
 struct is_base_of : bool_constant<__is_base_of(Base, Derived)> {};
-template <class Base, class Derived>
+template <typename Base, typename Derived>
 constexpr bool is_base_of_v = __is_base_of(Base, Derived);
 
-template <class From, class To>
+template <typename From, typename To>
 struct is_convertible : bool_constant<__is_convertible(From, To)> {};
-template <class From, class To>
+template <typename From, typename To>
 constexpr bool is_convertible_v = __is_convertible(From, To);
 
-template <class T>
+template <typename T>
 struct is_void : bool_constant<__is_void(T)> {};
-template <class T>
+template <typename T>
 constexpr bool is_void_v = __is_void(T);
 
-template <class T>
+template <typename T>
 struct is_null_pointer : bool_constant<__is_null_pointer(T)> {};
-template <class T>
+template <typename T>
 constexpr bool is_null_pointer_v = __is_null_pointer(T);
 
-template <class T>
+template <typename T>
 struct is_integral : bool_constant<__is_integral(T)> {};
-template <class T>
+template <typename T>
 constexpr bool is_integral_v = __is_integral(T);
 
-template <class T>
+template <typename T>
 struct is_floating_point : bool_constant<__is_floating_point(T)> {};
-template <class T>
+template <typename T>
 constexpr bool is_floating_point_v = __is_floating_point(T);
 
-template <class T>
+template <typename T>
 struct is_arithmetic : bool_constant<__is_arithmetic(T)> {};
-template <class T>
+template <typename T>
 constexpr bool is_arithmetic_v = __is_arithmetic(T);
 
-template <class T>
+template <typename T>
 struct is_fundamental : bool_constant<__is_fundamental(T)> {};
-template <class T>
+template <typename T>
 constexpr bool is_fundamental_v = __is_fundamental(T);
 
-template <class T>
+template <typename T>
 struct is_scalar : bool_constant<__is_scalar(T)> {};
-template <class T>
+template <typename T>
 constexpr bool is_scalar_v = __is_scalar(T);
 
-template <class T>
+template <typename T>
 struct is_object : bool_constant<__is_object(T)> {};
-template <class T>
+template <typename T>
 constexpr bool is_object_v = __is_object(T);
 
-template <class T>
+template <typename T>
 struct is_signed : bool_constant<__is_signed(T)> {};
-template <class T>
+template <typename T>
 constexpr bool is_signed_v = __is_signed(T);
 
-template <class T>
+template <typename T>
 struct is_unsigned : bool_constant<__is_unsigned(T)> {};
-template <class T>
+template <typename T>
 constexpr bool is_unsigned_v = __is_unsigned(T);
 
-template <class T>
+template <typename T>
 struct is_array : bool_constant<__is_array(T)> {};
-template <class T>
+template <typename T>
 constexpr bool is_array_v = __is_array(T);
 
-template <class T>
+template <typename T>
 struct is_pointer : bool_constant<__is_pointer(T)> {};
-template <class T>
+template <typename T>
 constexpr bool is_pointer_v = __is_pointer(T);
 
-template <class T>
+template <typename T>
 struct is_reference : bool_constant<__is_reference(T)> {};
-template <class T>
+template <typename T>
 constexpr bool is_reference_v = __is_reference(T);
 
-template <class T>
+template <typename T>
 struct is_lvalue_reference : bool_constant<__is_lvalue_reference(T)> {};
-template <class T>
+template <typename T>
 constexpr bool is_lvalue_reference_v = __is_lvalue_reference(T);
 
-template <class T>
+template <typename T>
 struct is_rvalue_reference : bool_constant<__is_rvalue_reference(T)> {};
-template <class T>
+template <typename T>
 constexpr bool is_rvalue_reference_v = __is_rvalue_reference(T);
 
-template <class T>
+template <typename T>
 struct is_class : bool_constant<__is_class(T)> {};
-template <class T>
+template <typename T>
 constexpr bool is_class_v = __is_class(T);
 
-template <class T>
+template <typename T>
 struct is_enum : bool_constant<__is_enum(T)> {};
-template <class T>
+template <typename T>
 constexpr bool is_enum_v = __is_enum(T);
 
-template <class T>
+template <typename T>
 struct is_polymorphic : bool_constant<__is_polymorphic(T)> {};
-template <class T>
+template <typename T>
 constexpr bool is_polymorphic_v = __is_polymorphic(T);
 
-template <class T>
+template <typename T>
 struct is_abstract : bool_constant<__is_abstract(T)> {};
-template <class T>
+template <typename T>
 constexpr bool is_abstract_v = __is_abstract(T);
 
-template <class T>
+template <typename T>
 struct is_default_constructible : bool_constant<__is_default_constructible(T)> {};
-template <class T>
+template <typename T>
 constexpr bool is_default_constructible_v = __is_default_constructible(T);
 
-template <class T>
+template <typename T>
 struct remove_reference {
     using type = __remove_reference(T);
 };
-template <class T>
+template <typename T>
 using remove_reference_t = __remove_reference(T);
 
-template <class T>
+template <typename T>
 struct remove_cv {
     using type = __remove_cv(T);
 };
-template <class T>
+template <typename T>
 using remove_cv_t = __remove_cv(T);
 
-template <class T>
+template <typename T>
 struct remove_const {
     using type = __remove_const(T);
 };
-template <class T>
+template <typename T>
 using remove_const_t = __remove_const(T);
 
-template <class T>
+template <typename T>
 struct remove_volatile {
     using type = __remove_volatile(T);
 };
-template <class T>
+template <typename T>
 using remove_volatile_t = __remove_volatile(T);
 
-template <class T>
+template <typename T>
 struct remove_cvref {
     using type = __remove_cvref(T);
 };
-template <class T>
+template <typename T>
 using remove_cvref_t = __remove_cvref(T);
 
-template <class T>
+template <typename T>
 struct remove_pointer {
     using type = __remove_pointer(T);
 };
-template <class T>
+template <typename T>
 using remove_pointer_t = __remove_pointer(T);
 
-template <class T>
+template <typename T>
 struct remove_extent {
     using type = __remove_extent(T);
 };
-template <class T>
+template <typename T>
 using remove_extent_t = __remove_extent(T);
 
-template <class T>
+template <typename T>
 struct add_pointer {
     using type = __add_pointer(T);
 };
-template <class T>
+template <typename T>
 using add_pointer_t = __add_pointer(T);
 
-template <class T>
+template <typename T>
 struct add_lvalue_reference {
     using type = __add_lvalue_reference(T);
 };
-template <class T>
+template <typename T>
 using add_lvalue_reference_t = __add_lvalue_reference(T);
 
-template <class T>
+template <typename T>
 struct add_rvalue_reference {
     using type = __add_rvalue_reference(T);
 };
-template <class T>
+template <typename T>
 using add_rvalue_reference_t = __add_rvalue_reference(T);
 
-template <class T>
+template <typename T>
 struct add_const {
     using type = __add_const(T);
 };
-template <class T>
+template <typename T>
 using add_const_t = __add_const(T);
 
-template <class T>
+template <typename T>
 struct decay {
     using type = __decay(T);
 };
-template <class T>
+template <typename T>
 using decay_t = __decay(T);
 
-template <class T>
+template <typename T>
 struct make_signed {
     using type = __make_signed(T);
 };
-template <class T>
+template <typename T>
 using make_signed_t = __make_signed(T);
 
-template <class T>
+template <typename T>
 struct make_unsigned {
     using type = __make_unsigned(T);
 };
-template <class T>
+template <typename T>
 using make_unsigned_t = __make_unsigned(T);
 
-template <class T>
+template <typename T>
 struct underlying_type {
     using type = __underlying_type(T);
 };
-template <class T>
+template <typename T>
 using underlying_type_t = __underlying_type(T);
 
-template <class T, class U>
+template <typename T, typename U>
 struct common_type {
     using type = __common_type(T, U);
 };
-template <class T, class U>
+template <typename T, typename U>
 using common_type_t = __common_type(T, U);
 
-template <bool B, class T, class F>
+template <bool B, typename T, typename F>
 struct conditional {
     using type = __conditional(B, T, F);
 };
-template <bool B, class T, class F>
+template <bool B, typename T, typename F>
 using conditional_t = __conditional(B, T, F);
 
-template <bool B, class T = void>
+template <bool B, typename T = void>
 struct enable_if {
     using type = __enable_if(B, T);
 };
-template <bool B, class T = void>
+template <bool B, typename T = void>
 using enable_if_t = __enable_if(B, T);

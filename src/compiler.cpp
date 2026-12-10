@@ -22,7 +22,7 @@ PreprocessOptions pp_options(const CompileOptions& opts) {
 }
 
 /// Runs `f`; errors from included files get their origin attached.
-template <class F>
+template <typename F>
 auto with_origin(const SourceManager& sm, F f) {
     auto fix = [&](CompileError& e) {
         if (e.span().file != 0) e.set_origin(sm.path(e.span().file), sm.text(e.span().file));

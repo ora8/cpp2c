@@ -447,6 +447,7 @@ void Sema::stmt_for_range(const ast::Stmt& s, std::vector<TStmt>& out) {
     var.ty = decl.ty;
     var.konst = decl.konst;
     var.span = decl.span;
+    var.bindings = decl.bindings;
     var.init.kind = ast::Init::Assign;
     var.init.expr = ast_node(ast::EK::Unary, var.span);
     var.init.expr->uop = ast::UnOp::Deref;
@@ -643,6 +644,56 @@ void Sema::static_local(const ast::VarDecl& d, std::vector<TStmt>& out) {
 }
 
 void Sema::var_decl(const ast::VarDecl& d, std::vector<TStmt>& out) {
+    var_decl_one(d, out);
+    if (!d.bindings.empty()) bind_members(d, out);
+}
+
+/// Structured binding `auto& [a, b] = x;`: after the hidden variable `d.name` for `x`, each
+/// name becomes a reference to one member (`auto& a = __bind1.first;`).
+void Sema::no_array_binding(const TExprP& v, Span span) {
+    if (v->ty.is(TypeKind::Array)) fail("structured bindings of arrays are not supported", span);
+}
+
+void Sema::bind_members(const ast::VarDecl& d, std::vector<TStmt>& out) {
+    TExprP hidden = expr(*ast_name(d.name, d.span));
+    const Type& ty = hidden->ty;
+    std::vector<std::string> fields;
+    size_t len = 0;
+    if (ty.is_class()) {
+        const Class& k = classes_[ty.cls];
+        if (k.base || k.is_union || k.is_closure)
+            fail("structured bindings of `" + type_name(ty) +
+                     "` are not supported (only of arrays and of classes without a base class)",
+                 d.span);
+        for (const FieldInfo& f : k.fields) {
+            if (f.union_group > 0)
+                fail("a structured binding cannot bind a member of an anonymous union", d.span);
+            fields.push_back(f.name);
+        }
+        len = fields.size();
+    } else {
+        fail("a structured binding needs a class, not `" + type_name(ty) + "`", d.span);
+    }
+    if (d.bindings.size() != len) {
+        fail("the structured binding has " + std::to_string(d.bindings.size()) + " names, but `" +
+                 type_name(ty) + "` has " + std::to_string(len) + " members",
+             d.span);
+    }
+    for (size_t i = 0; i < len; ++i) {
+        ast::VarDecl r;
+        r.name = d.bindings[i].first;
+        r.span = d.bindings[i].second;
+        r.ty = ast::AType::wrap(ast::AType::Ref, ast::AType::simple(ast::AType::Auto), false);
+        r.init.kind = ast::Init::Assign;
+        r.init.expr = ast_node(ast::EK::Member, r.span);
+        r.init.expr->a = ast_name(d.name, r.span);
+        r.init.expr->s1 = fields[i];
+        var_decl_one(r, out);
+        out.back().maybe_unused = true;  // as in C++, an unused name is no warning
+    }
+}
+
+void Sema::var_decl_one(const ast::VarDecl& d, std::vector<TStmt>& out) {
     if (d.is_static) return static_local(d, out);
     Span span = d.span;
     auto single = [&](const char* what) -> const ast::Expr& {
@@ -655,6 +706,7 @@ void Sema::var_decl(const ast::VarDecl& d, std::vector<TStmt>& out) {
     bool auto_ptr = d.ty.kind == ast::AType::Ptr && d.ty.inner && d.ty.inner->kind == ast::AType::Auto;
     if (d.ty.kind == ast::AType::Auto || auto_ptr) {  // `auto x = v;`, `auto* p = v;`
         TExprP v = expr(single("`auto`"));
+        if (!d.bindings.empty()) no_array_binding(v, span);
         Type ty = v->ty;
         if (ty.is_void() || ty.is(TypeKind::NullPtr) || ty.is(TypeKind::Ostream)) {
             fail("type cannot be deduced here", span);
@@ -679,6 +731,7 @@ void Sema::var_decl(const ast::VarDecl& d, std::vector<TStmt>& out) {
         // `auto& r = x;` / `const auto& r = f();`: the type comes from the initializer
         if (!d.aligns.empty()) fail("`alignas` cannot be applied to a reference", span);
         TExprP v = expr(single("a reference"));
+        if (!d.bindings.empty()) no_array_binding(v, span);
         if (!v->ty.is_scalar() && !v->ty.is_class()) fail("type cannot be deduced here", span);
         bind_ref(d.name, v->ty, d.ty.konst || v->konst, v, span, span, out);
         return;

@@ -1,0 +1,57 @@
+// `std::hash` of cpp2c, shared by <functional>, <string> and <unordered_map>. The hash
+// values are those of libstdc++ (GCC), so an `unordered_map` lists its elements in the
+// same order as there: integers, characters, enums and pointers hash to themselves, strings
+// and floating-point numbers with libstdc++'s 64-bit Murmur hash of their bytes
+// (`_Hash_bytes` with the seed 0xc70f6907).
+#pragma once
+
+template <typename T>
+struct hash {
+    size_t operator()(const T& v) const { return static_cast<size_t>(v); }
+};
+
+template <typename T>
+struct hash<T*> {
+    size_t operator()(T* p) const { return reinterpret_cast<size_t>(p); }
+};
+
+/// `n` bytes from `p` (1 to 8) as a little-endian number.
+inline size_t hash_load_bytes(const char* p, size_t n) {
+    size_t result = 0;
+    for (size_t i = n; i > 0; --i) result = (result << 8) + static_cast<unsigned char>(p[i - 1]);
+    return result;
+}
+
+inline size_t hash_shift_mix(size_t v) { return v ^ (v >> 47); }
+
+/// libstdc++'s `_Hash_bytes` (Murmur hash for a 64-bit `size_t`).
+inline size_t hash_bytes(const char* buf, size_t len, size_t seed) {
+    const size_t mul = (static_cast<size_t>(0xc6a4a793ul) << 32) + static_cast<size_t>(0x5bd1e995ul);
+    const size_t len_aligned = len & ~static_cast<size_t>(7);
+    size_t h = seed ^ (len * mul);
+    for (size_t i = 0; i < len_aligned; i += 8) {
+        const size_t data = hash_shift_mix(hash_load_bytes(buf + i, 8) * mul) * mul;
+        h ^= data;
+        h *= mul;
+    }
+    if ((len & 7) != 0) {
+        h ^= hash_load_bytes(buf + len_aligned, len & 7);
+        h *= mul;
+    }
+    h = hash_shift_mix(h) * mul;
+    return hash_shift_mix(h);
+}
+
+// floating-point numbers hash their bytes (0.0 and -0.0 both to 0)
+template <>
+struct hash<double> {
+    size_t operator()(double v) const {
+        return v != 0.0 ? hash_bytes(reinterpret_cast<const char*>(&v), sizeof(v), 0xc70f6907ul) : 0;
+    }
+};
+template <>
+struct hash<float> {
+    size_t operator()(float v) const {
+        return v != 0.0f ? hash_bytes(reinterpret_cast<const char*>(&v), sizeof(v), 0xc70f6907ul) : 0;
+    }
+};

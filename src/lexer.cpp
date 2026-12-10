@@ -101,7 +101,7 @@ struct FirstCharIndex {
     std::array<uint8_t, 256> count{};
 };
 
-template <class Table, class Name>
+template <typename Table, typename Name>
 constexpr FirstCharIndex make_index(const Table& table, Name name) {
     FirstCharIndex ix;
     for (size_t i = 0; i < std::size(table); ++i) {

@@ -108,6 +108,8 @@ std::string c_safe(const std::string& name) {
 std::string op_word(const std::string& sym, bool unary) {
     if (unary && sym == "-") return "neg";
     if (unary && sym == "+") return "pos";
+    if (sym == "++") return unary ? "inc" : "postinc";  // `operator++()` / `operator++(int)`
+    if (sym == "--") return unary ? "dec" : "postdec";
     static const std::pair<const char*, const char*> words[] = {
         {"+", "add"},         {"-", "sub"},         {"*", "mul"},         {"/", "div"},
         {"%", "mod"},         {"==", "eq"},         {"!=", "ne"},         {"<", "lt"},
@@ -664,7 +666,9 @@ FnId Sema::declare_free(const ast::FuncDecl& f) {
         bool ok = (op == "!" || op == "~")                ? params.size() == 1
                   : (op == "-" || op == "+" || op == "*") ? (params.size() == 1 || params.size() == 2)
                   : (op == "=" || op == "[]")             ? false
-                                                          : params.size() == 2;
+                  : (op == "++" || op == "--")  // `operator++(T&)` / `operator++(T&, int)`
+                      ? params.size() == 1 || (params.size() == 2 && params[1].ty.is_prim(Prim::Int))
+                      : params.size() == 2;
         if (!ok) fail("`operator" + op + "` has the wrong number of parameters as a free function", f.span);
         bool has_class = std::ranges::any_of(params, [](const Param& p) {
             return p.ty.unref().is_class() || p.ty.unref().is(TypeKind::Ostream) || p.ty.unref().is_enum();
@@ -947,7 +951,9 @@ FnId Sema::declare_method(ClassId id, const ast::FuncDecl& f, Access access) {
         bool ok = op == "()"                                   ? true
                   : (op == "!" || op == " bool" || op == "->") ? params.empty()
                   : (op == "-" || op == "+" || op == "*")      ? params.size() <= 1
-                                                               : params.size() == 1;
+                  : (op == "++" || op == "--")  // prefix `operator++()`, postfix `operator++(int)`
+                      ? params.empty() || (params.size() == 1 && params[0].ty.is_prim(Prim::Int))
+                      : params.size() == 1;
         if (!ok || f.is_static) fail("`operator" + op + "` has the wrong number of parameters as a method", f.span);
     }
     std::vector<Type> types;

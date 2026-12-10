@@ -528,7 +528,7 @@ TEST(specializations_with_objects) {
     like_gpp("spec_objects", R"(#include <iostream>
         using namespace std;
         struct Trace { const char* n; Trace(const char* x) : n(x) { cout << "+" << n << " "; } ~Trace() { cout << "-" << n << " "; } };
-        template <class T> class Holder {
+        template <typename T> class Holder {
         public:
             Holder(T w) : s_("general"), w_(w) {}
             void show() const { cout << "value " << w_ << endl; }
@@ -536,7 +536,7 @@ TEST(specializations_with_objects) {
             Trace s_;
             T w_;
         };
-        template <class T> class Holder<T*> {   // for pointers: show the target
+        template <typename T> class Holder<T*> {   // for pointers: show the target
         public:
             Holder(T* p) : s_("pointer"), p_(p) {}
             void show() const { cout << "points to " << *p_ << endl; }
@@ -553,8 +553,8 @@ TEST(specializations_with_objects) {
             const char* t_;
         };
         Holder<const char*>::~Holder() { cout << "~Text "; }
-        template <class T> struct Counter { static int n; void count_up() { n++; } };
-        template <class T> int Counter<T>::n = 0;
+        template <typename T> struct Counter { static int n; void count_up() { n++; } };
+        template <typename T> int Counter<T>::n = 0;
         template <> void Counter<double>::count_up() { n += 10; }
         int main() {
             int x = 7;
@@ -576,7 +576,7 @@ TEST(compile_time_constants) {
         template <int N> struct PowerOfTwo { static const int value = 2 * PowerOfTwo<N - 1>::value; };
         template <> struct PowerOfTwo<0> { static const int value = 1; };
         template <int A, int B> struct Max { static const int value = A > B ? A : B; };
-        template <class T, int N> struct Array { T d[N]; int size() const { return N; } };
+        template <typename T, int N> struct Array { T d[N]; int size() const { return N; } };
         const int BASE = 3;
         int main() {
             Array<int, PowerOfTwo<4>::value> f;
@@ -600,25 +600,25 @@ struct Trace {
 };
 ostream& operator<<(ostream& os, const Trace& s) { return os << "S" << s.v; }
 
-template <class T> void f(T x) { cout << "one "; }
-template <class T, class... R> void f(T x, R... r) { cout << "many(" << sizeof...(R) << ") "; }
+template <typename T> void f(T x) { cout << "one "; }
+template <typename T, typename... R> void f(T x, R... r) { cout << "many(" << sizeof...(R) << ") "; }
 
-template <class... Ts> struct List {};
-template <class... Ts> int length(const List<Ts...>& l) { return sizeof...(Ts); }
+template <typename... Ts> struct List {};
+template <typename... Ts> int length(const List<Ts...>& l) { return sizeof...(Ts); }
 
-template <class... Ts> struct Kind { static const char* name() { return "general"; } };
-template <class T, class... R> struct Kind<T, R...> { static const char* name() { return "<T, R...>"; } };
-template <class... R> struct Kind<int, R...> { static const char* name() { return "<int, R...>"; } };
+template <typename... Ts> struct Kind { static const char* name() { return "general"; } };
+template <typename T, typename... R> struct Kind<T, R...> { static const char* name() { return "<T, R...>"; } };
+template <typename... R> struct Kind<int, R...> { static const char* name() { return "<int, R...>"; } };
 template <> struct Kind<> { static const char* name() { return "<>"; } };
 
-template <class... Ts> void show_all(const Ts&... xs) { ((cout << xs << " "), ...); cout << "| "; }
-template <class... Ts> bool any_of(Ts... xs) { return (xs || ...); }
-template <class... Ts> int product(Ts... xs) { return (1 * ... * xs); }
+template <typename... Ts> void show_all(const Ts&... xs) { ((cout << xs << " "), ...); cout << "| "; }
+template <typename... Ts> bool any_of(Ts... xs) { return (xs || ...); }
+template <typename... Ts> int product(Ts... xs) { return (1 * ... * xs); }
 
 void act(int x) { cout << "act" << x << " "; }
-template <class... Ts> void for_each_arg(Ts... xs) { (act(xs), ...); }
+template <typename... Ts> void for_each_arg(Ts... xs) { (act(xs), ...); }
 
-template <class T, class... Ts> T first(T x, Ts... rest) { return x; }
+template <typename T, typename... Ts> T first(T x, Ts... rest) { return x; }
 
 int main() {
     f(1); f(1, 2); f(1, 'a', 2.5); cout << endl;
@@ -1669,11 +1669,11 @@ TEST(aliases_and_sizeof) {
                                              double y;
                                          };
                                          typedef P Point;
-                                         template <class T>
+                                         template <typename T>
                                          struct Box {
                                              T v;
                                          };
-                                         template <class T>
+                                         template <typename T>
                                          using B = Box<T>;
                                          int main() {
                                              ulong n = 5;
@@ -1735,7 +1735,7 @@ TEST(enums) {
                                 std::cout << "g(long)\n";
                             }
 
-                            template <class T>
+                            template <typename T>
                             T twice(T x) {
                                 return x;
                             }
@@ -1836,7 +1836,7 @@ TEST(decltype_types) {
 #include <string>
 #include <vector>
 
-                               template <class A, class B>
+                               template <typename A, typename B>
                                auto add(A a, B b) -> decltype(a + b) {
                                    return a + b;
                                }
@@ -1875,15 +1875,15 @@ TEST(concepts) {
 #include <string>
 #include <vector>
 
-                               template <class T>
+                               template <typename T>
                                concept Number = std::integral<T> || std::floating_point<T>;
 
-                               template <class T>
+                               template <typename T>
                                concept HasSize = requires(const T& t) {
                                    { t.size() } -> std::convertible_to<size_t>;
                                };
 
-                               template <class T>
+                               template <typename T>
                                concept Printable = requires(std::ostream& os, const T& t) { os << t; };
 
                                template <Number T>
@@ -1891,14 +1891,14 @@ TEST(concepts) {
                                    return x + x;
                                }
 
-                               template <class T>
+                               template <typename T>
                                    requires HasSize<T>
                                size_t count(const T& c) {
                                    return c.size();
                                }
 
                                // overloads chosen by their constraints
-                               template <class T>
+                               template <typename T>
                                std::string kind(const T&) {
                                    return "something";
                                }
@@ -1923,7 +1923,7 @@ TEST(concepts) {
                                    return a + b;
                                }
 
-                               template <class T>
+                               template <typename T>
                                void describe(const T& x) {
                                    if constexpr (HasSize<T>)
                                        std::cout << "size " << x.size() << "\n";
@@ -1931,7 +1931,7 @@ TEST(concepts) {
                                        std::cout << "no size\n";
                                }
 
-                               template <class T>
+                               template <typename T>
                                T clamp_to(T v, T lo, T hi)
                                    requires std::totally_ordered<T>
                                {
@@ -1983,13 +1983,13 @@ TEST(concepts_members_and_packs) {
 #include <iostream>
 #include <string>
 
-                                template <class F>
+                                template <typename F>
                                     requires std::invocable<F, int>
                                 int apply(F f, int x) {
                                     return f(x);
                                 }
 
-                                template <class F, class... Args>
+                                template <typename F, typename... Args>
                                     requires std::invocable<F, Args...>
                                 void call(F f, Args... args) {
                                     f(args...);
@@ -2004,7 +2004,7 @@ TEST(concepts_members_and_packs) {
                                         (void)v;
                                     }
 
-                                    template <class T>
+                                    template <typename T>
                                         requires std::convertible_to<T, std::string>
                                     void set(const T& t) {
                                         s_ = t;
@@ -2021,17 +2021,17 @@ TEST(concepts_members_and_packs) {
                                     std::string s_;
                                 };
 
-                                template <class T>
+                                template <typename T>
                                 struct Wrapper {
                                     T v;
-                                    template <class U>
+                                    template <typename U>
                                         requires std::same_as<T, U>
                                     bool same(const U& u) const {
                                         return v == u;
                                     }
                                 };
 
-                                template <class T>
+                                template <typename T>
                                 concept Shape = requires(const T& s) {
                                     { s.area() } -> std::floating_point;
                                     s.name();
@@ -2078,7 +2078,7 @@ TEST(constrained_packs_and_lambdas) {
                   return (0 + ... + xs);
               }
 
-              template <class... Ts>
+              template <typename... Ts>
               std::string sum_ints(Ts...) {
                   return "not all integral";
               }
@@ -2093,10 +2093,10 @@ TEST(constrained_packs_and_lambdas) {
                   std::cout << "\n";
               }
 
-              template <class T>
+              template <typename T>
               concept Small = sizeof(T) <= 4;
 
-              template <class... Ts>
+              template <typename... Ts>
                   requires(Small<Ts> && ...)
               int count_small(Ts...) {
                   return sizeof...(Ts);
@@ -2139,13 +2139,13 @@ TEST(concepts_member_types) {
     like_gpp("concepts3", R"cpp(#include <concepts>
 #include <iostream>
 
-                                template <class T>
+                                template <typename T>
                                 concept Container = requires(T c) {
                                     typename T::value_type;
                                     { c.size() } -> std::convertible_to<int>;
                                 };
 
-                                template <class T>
+                                template <typename T>
                                 class Bag {
                                 public:
                                     using value_type = T;
@@ -2166,7 +2166,7 @@ TEST(concepts_member_types) {
                                     return typename C::value_type{};
                                 }
 
-                                template <class T>
+                                template <typename T>
                                 typename T::Node make(int v) {
                                     return typename T::Node{v};
                                 }
@@ -2201,7 +2201,7 @@ TEST(type_traits) {
                    };
                    enum class Color : unsigned char { Red, Green };
 
-                   template <class T>
+                   template <typename T>
                    std::string describe() {
                        if constexpr (std::is_integral_v<T>)
                            return "integral";
@@ -2216,21 +2216,21 @@ TEST(type_traits) {
                    }
 
                    // SFINAE with enable_if
-                   template <class T, std::enable_if_t<std::is_integral_v<T>, int> = 0>
+                   template <typename T, std::enable_if_t<std::is_integral_v<T>, int> = 0>
                    std::string kind(T) {
                        return "int-like";
                    }
-                   template <class T, std::enable_if_t<!std::is_integral_v<T>, int> = 0>
+                   template <typename T, std::enable_if_t<!std::is_integral_v<T>, int> = 0>
                    std::string kind(T) {
                        return "not int";
                    }
 
-                   template <class T>
+                   template <typename T>
                    std::enable_if_t<std::is_arithmetic_v<T>, T> doubled(T x) {
                        return x * 2;
                    }
 
-                   template <class T>
+                   template <typename T>
                    void show_size(const T& x) {
                        using V = std::remove_cvref_t<T>;
                        std::cout << sizeof(V) << " " << std::is_same_v<V, int> << "\n";
@@ -2340,7 +2340,7 @@ TEST(static_assert) {
                                     };
                                     static_assert(sizeof(Point) == 2 * sizeof(int));
 
-                                    template <class T, int N>
+                                    template <typename T, int N>
                                     struct Buffer {
                                         static_assert(N > 0, "a buffer needs room");
                                         static_assert(std::is_arithmetic_v<T>, "numbers only");
@@ -2348,10 +2348,11 @@ TEST(static_assert) {
                                         int size() const { return N; }
                                     };
 
-                                    template <class T>
+                                    template <typename T>
                                     T half(T x) {
-                                        static_assert(std::is_floating_point_v<T>, "half needs a floating "
-                                                                                   "point type");
+                                        static_assert(std::is_floating_point_v<T>,
+                                                      "half needs a floating "
+                                                      "point type");
                                         return x / 2;
                                     }
 
@@ -2372,7 +2373,7 @@ TEST(static_assert) {
     )cpp");
     like_gpp("static_assert_discarded", R"cpp(#include <iostream>
 #include <type_traits>
-                                              template <class T>
+                                              template <typename T>
                                               const char* name(T) {
                                                   if constexpr (std::is_integral_v<T>)
                                                       return "integral";
@@ -2420,7 +2421,7 @@ TEST(constexpr_calls) {
                                           return h;
                                       }
 
-                                      template <class T>
+                                      template <typename T>
                                       constexpr T power(T base, int exp) {
                                           T r = 1;
                                           while (exp-- > 0) r *= base;
@@ -2475,7 +2476,7 @@ TEST(constexpr_calls) {
                                           return m == Mode::Fast ? 3 : 7;
                                       }
 
-                                      template <class T>
+                                      template <typename T>
                                       constexpr T bigger(T a, T b) {
                                           return a < b ? b : a;
                                       }
@@ -2556,13 +2557,13 @@ TEST(alignof) {
                               struct Derived : Mixed {
                                   short s;
                               };
-                              template <class T>
+                              template <typename T>
                               struct Box {
                                   T value;
                                   char tag;
                               };
 
-                              template <class T>
+                              template <typename T>
                               constexpr unsigned long padding() {
                                   return sizeof(Box<T>) - sizeof(T) - 1;
                               }
@@ -2609,12 +2610,12 @@ TEST(alignas) {
 
                               struct alignas(64) Empty {};
 
-                              template <class T, int A>
+                              template <typename T, int A>
                               struct Aligned {
                                   alignas(A) T value;
                               };
 
-                              template <class T>
+                              template <typename T>
                               struct alignas(T) As {
                                   char bytes[sizeof(T)];
                               };
@@ -2699,12 +2700,12 @@ TEST(constexpr_floating_point) {
                                           return absolute(a - b) < eps;
                                       }
 
-                                      template <class T>
+                                      template <typename T>
                                       constexpr T half(T x) {
                                           return x / 2;
                                       }
 
-                                      template <class T>
+                                      template <typename T>
                                       constexpr T golden = T(1.6180339887498949);
 
                                       struct Units {
@@ -2751,6 +2752,428 @@ TEST(constexpr_floating_point) {
                                                     << "\n";
                                           return 0;
                                       }
+    )cpp");
+}
+
+TEST(overloaded_increment) {
+    like_gpp("overloaded_increment", R"cpp(#include <iostream>
+                                           struct Counter {
+                                               int n = 0;
+                                               Counter& operator++() {
+                                                   ++n;
+                                                   return *this;
+                                               }
+                                               Counter operator++(int) {
+                                                   Counter old = *this;
+                                                   ++n;
+                                                   return old;
+                                               }
+                                               Counter& operator--() {
+                                                   --n;
+                                                   return *this;
+                                               }
+                                           };
+                                           struct Num {
+                                               int v;
+                                           };
+                                           Num& operator++(Num& x) {
+                                               ++x.v;
+                                               return x;
+                                           }
+                                           Num operator++(Num& x, int) {
+                                               Num old = x;
+                                               x.v += 10;
+                                               return old;
+                                           }
+
+                                           class Range {
+                                           public:
+                                               class It {
+                                               public:
+                                                   explicit It(int v) : v_(v) {}
+                                                   int operator*() const { return v_; }
+                                                   It& operator++() {
+                                                       v_ += 2;
+                                                       return *this;
+                                                   }
+                                                   bool operator!=(const It& o) const { return v_ < o.v_; }
+
+                                               private:
+                                                   int v_;
+                                               };
+                                               It begin() const { return It(0); }
+                                               It end() const { return It(9); }
+                                           };
+                                           int main() {
+                                               Counter c;
+                                               ++c;
+                                               Counter before = c++;
+                                               --c;
+                                               Num x{1};
+                                               ++x;
+                                               Num y = x++;
+                                               std::cout << c.n << " " << before.n << " " << x.v << " " << y.v << "\n";
+                                               for (int i : Range()) std::cout << i << " ";
+                                               std::cout << "\n";
+                                           }
+    )cpp");
+}
+
+TEST(set) {
+    like_gpp("set", R"cpp(#include <iostream>
+#include <set>
+#include <string>
+
+                          int main() {
+                              std::set<int> s;
+                              for (int i = 0; i < 20; ++i) s.insert((i * 7) % 13);
+                              std::cout << s.size() << "\n";
+                              for (int x : s) std::cout << x << " ";
+                              std::cout << "\n";
+                              auto r = s.insert(5);
+                              std::cout << r.second << " " << *r.first << "\n";
+                              s.erase(5);
+                              s.erase(s.begin());
+                              std::cout << s.count(5) << s.contains(6) << "\n";
+                              for (auto it = s.begin(); it != s.end(); ++it) std::cout << *it << " ";
+                              std::cout << "\n";
+                              auto lb = s.lower_bound(7);
+                              std::cout << *lb << " " << *s.upper_bound(7) << "\n";
+                              std::set<std::string> names{"carol", "alice", "bob", "alice"};
+                              for (const auto& n : names) std::cout << n << " ";
+                              std::cout << names.size() << "\n";
+                              std::set<int, std::greater<int>> g{3, 1, 4, 1, 5, 9, 2, 6};
+                              for (int x : g) std::cout << x << " ";
+                              std::cout << "\n";
+                              std::set<int> c = s;
+                              c.insert(100);
+                              std::cout << (c == s) << " " << c.size() << " " << s.size() << "\n";
+                              auto e = c.end();
+                              --e;
+                              std::cout << *e << "\n";
+                              c.clear();
+                              std::cout << c.empty() << "\n";
+                          }
+    )cpp");
+}
+
+TEST(map) {
+    like_gpp("map", R"cpp(#include <iostream>
+#include <map>
+#include <string>
+#include <vector>
+
+                          struct Desc {
+                              bool operator()(int a, int b) const { return a > b; }
+                          };
+
+                          void show(const std::map<std::string, int>& m) {
+                              for (const auto& [k, v] : m) std::cout << k << "=" << v << " ";
+                              std::cout << m.size() << "\n";
+                          }
+
+                          int main() {
+                              std::map<std::string, int> m{{"pear", 3}, {"apple", 1}, {"fig", 2}};
+                              show(m);
+                              m["banana"] = 5;
+                              m["apple"] += 10;
+                              show(m);
+                              std::string words[] = {"b", "a", "c", "a", "b", "a"};
+                              std::map<std::string, int> freq;
+                              for (const auto& w : words) ++freq[w];
+                              show(freq);
+                              auto r = m.insert({"fig", 99});
+                              std::cout << r.second << r.first->second << "\n";
+                              m.insert_or_assign("fig", 7);
+                              m.emplace("kiwi", 4);
+                              show(m);
+                              std::cout << m.count("kiwi") << m.contains("plum") << m.at("pear") << "\n";
+                              try {
+                                  m.at("plum");
+                              } catch (const std::out_of_range& e) {
+                                  std::cout << e.what() << "\n";
+                              }
+                              m.erase("banana");
+                              m.erase(m.begin());
+                              show(m);
+                              auto lb = m.lower_bound("g");
+                              std::cout << lb->first << " " << m.upper_bound("kiwi")->first << "\n";
+                              std::map<int, std::vector<int>, Desc> d;
+                              for (int i = 0; i < 12; ++i) d[i % 5].push_back(i);
+                              for (auto it = d.begin(); it != d.end(); ++it) {
+                                  std::cout << it->first << ":";
+                                  for (int x : it->second) std::cout << x;
+                                  std::cout << " ";
+                              }
+                              std::cout << "\n";
+                              std::map<int, int> big;
+                              for (int i = 0; i < 3000; ++i) big[i * 7919 % 3001] = i;
+                              for (auto it = big.begin(); it != big.end();) {
+                                  if (it->first % 2)
+                                      it = big.erase(it);
+                                  else
+                                      ++it;
+                              }
+                              long s = 0;
+                              for (const auto& p : big) s += p.first * 3 + p.second;
+                              std::cout << big.size() << " " << s << " " << big.begin()->first << " " << (--big.end())->first << "\n";
+                              auto copy = m;
+                              copy["zz"] = 0;
+                              std::cout << (copy == m) << (copy != m) << "\n";
+                              auto moved = std::move(copy);
+                              std::cout << moved.size() << copy.size() << copy.empty() << "\n";
+                              std::map<int, int>::iterator f = big.find(10);
+                              std::cout << (f != big.end()) << " " << (big.find(11) == big.end()) << "\n";
+                              m.clear();
+                              show(m);
+                          }
+    )cpp");
+}
+
+TEST(unordered_map) {
+    like_gpp("unordered_map", R"cpp(#include <iostream>
+#include <string>
+#include <unordered_map>
+
+                                    int main() {
+                                        std::unordered_map<int, int> m;
+                                        for (int i = 0; i < 40; ++i) m[(i * 37) % 101] = i;
+                                        std::cout << m.size() << " " << m.bucket_count() << "\n";
+                                        for (const auto& p : m) std::cout << p.first << ":" << p.second << " ";
+                                        std::cout << "\n";
+                                        m.erase(37);
+                                        m.erase(m.begin());
+                                        std::cout << m.count(37) << m.contains(74) << " " << m.at(74) << "\n";
+                                        for (auto it = m.begin(); it != m.end(); ++it) std::cout << it->first << " ";
+                                        std::cout << "\n";
+                                        std::unordered_map<std::string, int> w;
+                                        std::string text[] = {"the", "quick", "brown", "fox", "jumps", "over",
+                                                              "the", "lazy",  "dog",   "the", "fox"};
+                                        for (const auto& t : text) ++w[t];
+                                        for (const auto& p : w) std::cout << p.first << "=" << p.second << " ";
+                                        std::cout << w.bucket_count() << "\n";
+                                        auto r = w.insert({"cat", 7});
+                                        std::cout << r.second << " " << r.first->first << "\n";
+                                        r = w.insert(std::make_pair(std::string("cat"), 8));
+                                        std::cout << r.second << " " << r.first->second << "\n";
+                                        auto c = w;
+                                        c["zebra"] = 1;
+                                        std::cout << (c == w) << " " << c.size() << w.size() << "\n";
+                                        for (const auto& p : c) std::cout << p.first << " ";
+                                        std::cout << "\n";
+                                        w.reserve(100);
+                                        std::cout << w.bucket_count() << "\n";
+                                        for (const auto& p : w) std::cout << p.first << " ";
+                                        std::cout << "\n";
+                                        try {
+                                            w.at("nope");
+                                        } catch (const std::out_of_range& e) {
+                                            std::cout << "caught " << e.what() << "\n";
+                                        }
+                                        w.clear();
+                                        std::cout << w.empty() << w.bucket_count() << "\n";
+                                    }
+    )cpp");
+}
+
+TEST(unordered_map_and_set_keys) {
+    like_gpp("unordered_map_keys",
+             R"cpp(#include <iostream>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+                   enum Color { Red, Green, Blue };
+
+                   struct Point {
+                       int x, y;
+                       bool operator==(const Point& o) const { return x == o.x && y == o.y; }
+                   };
+                   struct PointHash {
+                       size_t operator()(const Point& p) const { return std::hash<int>()(p.x) * 31 + std::hash<int>()(p.y); }
+                   };
+                   struct ByLength {
+                       bool operator()(const std::string& a, const std::string& b) const {
+                           return a.size() < b.size() || (a.size() == b.size() && a < b);
+                       }
+                   };
+
+                   void show(const std::unordered_map<std::string, int>& m) {
+                       for (const auto& p : m) std::cout << p.first << "=" << p.second << " ";
+                       std::cout << "\n";
+                   }
+
+                   int main() {
+                       std::unordered_map<std::string, int> m{
+                           {"one", 1}, {"two", 2}, {"three", 3}, {"a rather long key here", 4}};
+                       show(m);
+                       std::unordered_map<std::string, int>::iterator it = m.find("two");
+                       it->second = 22;
+                       show(m);
+                       std::unordered_map<int, std::string> big;
+                       for (int i = 0; i < 1000; ++i) big[i * 7919 % 10007] = std::to_string(i);
+                       std::cout << big.size() << " " << big.bucket_count() << "\n";
+                       int n = 0;
+                       for (auto i = big.begin(); i != big.end();) {
+                           if (i->first % 3 == 0)
+                               i = big.erase(i);
+                           else
+                               ++i;
+                           ++n;
+                       }
+                       std::cout << n << " " << big.size() << "\n";
+                       int k = 0;
+                       for (const auto& p : big) {
+                           if (k++ < 20) std::cout << p.first << " ";
+                       }
+                       std::cout << "\n";
+                       std::unordered_map<Color, int> colors;
+                       colors[Blue] = 3;
+                       colors[Red] = 1;
+                       colors[Green] = 2;
+                       for (const auto& p : colors) std::cout << p.first << p.second << " ";
+                       std::cout << "\n";
+                       std::unordered_map<char, int> chars;
+                       for (char c : std::string("hello world")) chars[c]++;
+                       for (const auto& p : chars) std::cout << p.first << p.second << " ";
+                       std::cout << "\n";
+                       std::unordered_map<double, int> ds;
+                       ds[1.5] = 1;
+                       ds[0.0] = 2;
+                       ds[-2.25] = 3;
+                       ds[1e10] = 4;
+                       for (const auto& p : ds) std::cout << p.first << ":" << p.second << " ";
+                       std::cout << "\n";
+                       std::unordered_map<Point, std::string, PointHash> pts;
+                       pts[Point{1, 2}] = "a";
+                       pts[Point{2, 1}] = "b";
+                       pts.emplace(Point{3, 3}, "c");
+                       for (const auto& p : pts) std::cout << p.first.x << p.first.y << p.second << " ";
+                       std::cout << pts.count(Point{2, 1}) << "\n";
+                       std::unordered_map<int, std::vector<int>> groups;
+                       for (int i = 0; i < 20; ++i) groups[i % 4].push_back(i);
+                       for (const auto& g : groups) {
+                           std::cout << g.first << ":";
+                           for (int v : g.second) std::cout << v << ",";
+                           std::cout << " ";
+                       }
+                       std::cout << "\n";
+                       std::set<std::string, ByLength> byLen{"pear", "fig", "banana", "kiwi", "apple"};
+                       for (const auto& s : byLen) std::cout << s << " ";
+                       std::cout << "\n";
+                       std::set<std::pair<int, int>> ps{{2, 1}, {1, 5}, {1, 2}, {2, 1}};
+                       for (const auto& p : ps) std::cout << p.first << "," << p.second << " ";
+                       std::cout << ps.size() << "\n";
+                       std::set<int>::iterator si;
+                       std::set<int> s{5, 3, 8};
+                       si = s.find(3);
+                       std::cout << *si << " " << (s.find(4) == s.end()) << "\n";
+                       std::set<int> big2;
+                       for (int i = 0; i < 2000; ++i) big2.insert(i * 7919 % 2003);
+                       for (int i = 0; i < 2000; i += 2) big2.erase(i);
+                       long sum = 0;
+                       int prev = -1;
+                       bool sorted = true;
+                       for (int x : big2) {
+                           sum += x;
+                           if (x <= prev) sorted = false;
+                           prev = x;
+                       }
+                       std::cout << big2.size() << " " << sum << " " << sorted << "\n";
+                       for (auto r = big2.end(); r != big2.begin();) {
+                           --r;
+                           if (*r < 1990) break;
+                           std::cout << *r << " ";
+                       }
+                       std::cout << "\n";
+                       std::set<int> moved = std::move(s);
+                       std::cout << moved.size() << s.size() << "\n";
+                       auto mm = std::move(m);
+                       std::cout << mm.size() << m.size() << "\n";
+                       m["new"] = 1;
+                       show(m);
+                       std::pair<std::string, int> pr = std::make_pair("x", 1);
+                       std::cout << pr.first << pr.second << (pr == std::make_pair(std::string("x"), 1)) << "\n";
+                   }
+             )cpp");
+}
+
+TEST(structured_bindings) {
+    like_gpp("structured_bindings", R"cpp(#include <iostream>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <utility>
+                                          struct P {
+                                              int x;
+                                              double y;
+                                              std::string s;
+                                          };
+                                          P make() {
+                                              return P{1, 2.5, "p"};
+                                          }
+                                          int main() {
+                                              auto [x, y, s] = make();
+                                              std::cout << x << y << s << "\n";
+                                              P p{3, 4.5, "q"};
+                                              auto& [a, b, c] = p;
+                                              a = 30;
+                                              c += "!";
+                                              std::cout << p.x << p.s << b << "\n";
+                                              const auto [u, v, w] = p;
+                                              std::cout << u << v << w << "\n";
+                                              int arr[3] = {7, 8, 9};
+                                              int& i = arr[0];
+                                              int& j = arr[1];
+                                              int& k = arr[2];
+                                              j = 80;
+                                              std::cout << arr[1] << i << k << "\n";
+                                              std::pair<int, std::string> pr{1, "one"};
+                                              auto&& [n, name] = pr;
+                                              std::cout << n << name << "\n";
+                                              std::set<std::pair<int, int>> ps{{1, 2}, {0, 5}};
+                                              for (auto [l, r] : ps) std::cout << l << r << " ";
+                                              std::cout << "\n";
+                                              std::unordered_map<int, P> mp;
+                                              mp[1] = P{1, 1.5, "a"};
+                                              for (auto& [key, val] : mp) {
+                                                  auto& [q1, q2, q3] = val;
+                                                  q3 = "changed";
+                                                  std::cout << key << q1 << q2 << "\n";
+                                              }
+                                              std::cout << mp[1].s << "\n";
+                                          }
+    )cpp");
+    like_gpp("structured_bindings_map", R"cpp(#include <iostream>
+#include <string>
+#include <unordered_map>
+                                              int main() {
+                                                  std::unordered_map<std::string, int> m{{"a", 1}, {"b", 2}};
+                                                  for (const auto& [k, v] : m) std::cout << k << v << "\n";
+                                                  for (auto& [k, v] : m) v *= 10;
+                                                  auto [it, ok] = m.insert({"c", 3});
+                                                  std::cout << it->first << ok << m["a"] << "\n";
+                                              }
+    )cpp");
+}
+
+TEST(template_class_keyword) {  // `class` instead of `typename` in a template parameter list
+    like_gpp("template_class_keyword", R"cpp(#include <iostream>
+                                             template <class T, class U = int>
+                                             struct Pair {
+                                                 T a;
+                                                 U b;
+                                             };
+                                             template <class... Ts>
+                                             int count(Ts...) {
+                                                 return sizeof...(Ts);
+                                             }
+                                             int main() {
+                                                 Pair<double> p{1.5, 2};
+                                                 std::cout << p.a << p.b << count(1, 'x', 2.0) << "\n";
+                                             }
     )cpp");
 }
 
@@ -2874,7 +3297,7 @@ TEST(multiple_files) {
                                                      double s_;
                                                  };
 
-                                                 template <class T>
+                                                 template <typename T>
                                                  T twice(T x) {
                                                      return x + x;
                                                  }

@@ -1,0 +1,160 @@
+// The balanced search tree of cpp2c's <set> and <map>: a treap. Each node gets a
+// pseudo-random priority (from a fixed xorshift sequence, so every run is the same) and
+// the tree stays a heap of these priorities, which keeps it balanced on average.
+// Rebalancing only rotates nodes, so iterators to other elements stay valid on `insert`
+// and `erase`, as the standard promises.
+//
+// As in libstdc++ a header node marks `end()`: its `parent` is the root, its `left` the
+// smallest and its `right` the largest element.
+#pragma once
+
+struct __tree_node_base {
+    __tree_node_base* parent;
+    __tree_node_base* left;
+    __tree_node_base* right;
+    unsigned prio;
+    bool is_header;
+};
+
+template <typename T>
+struct __tree_node : public __tree_node_base {
+    T value;
+    __tree_node(const T& v) : value(v) {}
+};
+
+/// The next priority of the xorshift sequence in `seed`.
+inline unsigned __tree_next_prio(unsigned& seed) {
+    seed ^= seed << 13;
+    seed ^= seed >> 17;
+    seed ^= seed << 5;
+    return seed;
+}
+
+/// Leftmost and rightmost node below the root `x`.
+inline __tree_node_base* __tree_min(__tree_node_base* x) {
+    while (x->left != nullptr) x = x->left;
+    return x;
+}
+inline __tree_node_base* __tree_max(__tree_node_base* x) {
+    while (x->right != nullptr) x = x->right;
+    return x;
+}
+
+/// The next node in order (`end()` after the largest).
+inline __tree_node_base* __tree_increment(__tree_node_base* x) {
+    if (x->right != nullptr) {
+        x = x->right;
+        while (x->left != nullptr) x = x->left;
+    } else {
+        __tree_node_base* y = x->parent;
+        while (x == y->right) {
+            x = y;
+            y = y->parent;
+        }
+        if (x->right != y) x = y;
+    }
+    return x;
+}
+
+/// The previous node in order (the largest before `end()`).
+inline __tree_node_base* __tree_decrement(__tree_node_base* x) {
+    if (x->is_header) return x->right;
+    if (x->left != nullptr) {
+        x = x->left;
+        while (x->right != nullptr) x = x->right;
+        return x;
+    }
+    __tree_node_base* y = x->parent;
+    while (x == y->left) {
+        x = y;
+        y = y->parent;
+    }
+    return y;
+}
+
+/// Puts `to` in place of the child `from` of `parent` (or of the root).
+inline void __tree_replace_child(__tree_node_base* parent, __tree_node_base* from, __tree_node_base* to) {
+    if (parent->is_header)
+        parent->parent = to;
+    else if (parent->left == from)
+        parent->left = to;
+    else
+        parent->right = to;
+}
+
+inline void __tree_rotate_left(__tree_node_base* x) {
+    __tree_node_base* y = x->right;
+    x->right = y->left;
+    if (y->left != nullptr) y->left->parent = x;
+    y->parent = x->parent;
+    __tree_replace_child(x->parent, x, y);
+    y->left = x;
+    x->parent = y;
+}
+
+inline void __tree_rotate_right(__tree_node_base* x) {
+    __tree_node_base* y = x->left;
+    x->left = y->right;
+    if (y->right != nullptr) y->right->parent = x;
+    y->parent = x->parent;
+    __tree_replace_child(x->parent, x, y);
+    y->right = x;
+    x->parent = y;
+}
+
+/// A new, empty header: `begin() == end()`.
+inline __tree_node_base* __tree_new_header() {
+    __tree_node_base* h = new __tree_node_base;
+    h->parent = nullptr;
+    h->left = h;
+    h->right = h;
+    h->prio = 0;
+    h->is_header = true;
+    return h;
+}
+
+/// Unlinks the node `z` from the tree with the header `h` (it is not deleted).
+inline void __tree_unlink(__tree_node_base* h, __tree_node_base* z) {
+    if (h->left == z && h->right == z) {  // the only node
+        h->parent = nullptr;
+        h->left = h;
+        h->right = h;
+        return;
+    }
+    if (h->left == z) h->left = __tree_increment(z);
+    if (h->right == z) h->right = __tree_decrement(z);
+    // rotate `z` down to a leaf, always lifting the child with the smaller priority
+    while (z->left != nullptr || z->right != nullptr) {
+        if (z->left == nullptr || (z->right != nullptr && z->right->prio < z->left->prio))
+            __tree_rotate_left(z);
+        else
+            __tree_rotate_right(z);
+    }
+    __tree_replace_child(z->parent, z, nullptr);
+}
+
+/// Links the new node `z` as the `left` (or right) child of `parent` and restores the heap
+/// order of the priorities.
+inline void __tree_link(__tree_node_base* h, __tree_node_base* parent, bool left, __tree_node_base* z) {
+    z->parent = parent;
+    z->left = nullptr;
+    z->right = nullptr;
+    z->is_header = false;
+    if (parent->is_header) {
+        h->parent = z;
+        h->left = z;
+        h->right = z;
+    } else if (left) {
+        parent->left = z;
+        if (h->left == parent) h->left = z;
+    } else {
+        parent->right = z;
+        if (h->right == parent) h->right = z;
+    }
+    while (!z->parent->is_header && z->parent->prio > z->prio) {
+        if (z->parent->left == z)
+            __tree_rotate_right(z->parent);
+        else
+            __tree_rotate_left(z->parent);
+    }
+}

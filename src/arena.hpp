@@ -45,7 +45,7 @@ public:
     }
 
     /// Creates a T in the arena.
-    template <class T, class... A>
+    template <typename T, typename... A>
     T* make(A&&... args) {
         if constexpr (std::is_trivially_destructible_v<T>) {
             return ::new (allocate(sizeof(T), alignof(T))) T(std::forward<A>(args)...);
@@ -133,20 +133,20 @@ private:
 
 /// Deleter that does nothing: the arena frees the node.
 struct ArenaDelete {
-    template <class T>
+    template <typename T>
     void operator()(T*) const noexcept {}
 };
 
-template <class T>
+template <typename T>
 using arena_unique = std::unique_ptr<T, ArenaDelete>;
 
-template <class T, class... A>
+template <typename T, typename... A>
 arena_unique<T> make_arena_unique(A&&... args) {
     return arena_unique<T>(current_arena().make<T>(std::forward<A>(args)...));
 }
 
 /// Copyable, non-owning pointer to a node in the arena.
-template <class T>
+template <typename T>
 class arena_ptr {
 public:
     arena_ptr() noexcept = default;
@@ -166,7 +166,7 @@ private:
     T* p_ = nullptr;
 };
 
-template <class T, class... A>
+template <typename T, typename... A>
 arena_ptr<T> make_arena_ptr(A&&... args) {
     return arena_ptr<T>(current_arena().make<T>(std::forward<A>(args)...));
 }

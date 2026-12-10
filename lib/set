@@ -1,0 +1,237 @@
+// <set> of cpp2c: `std::set<T, Compare>`, written in the C++ subset that cpp2c itself
+// translates.
+//
+// The elements are sorted, as in the standard library, but the tree is a treap instead of
+// a red-black tree (<bits/tree>, shared with <map>). Iterators stay valid on `insert` and
+// `erase` of other elements.
+#pragma once
+
+#include <bits/tree>
+#include <functional>
+#include <initializer_list>
+#include <utility>
+
+/// Iterator of `set` (also its `const_iterator`: the elements cannot be changed).
+template <typename T>
+class __set_iterator {
+public:
+    __set_iterator() : node_(nullptr) {}
+    explicit __set_iterator(__tree_node_base* n) : node_(n) {}
+
+    const T& operator*() const { return static_cast<__tree_node<T>*>(node_)->value; }
+    const T* operator->() const { return &static_cast<__tree_node<T>*>(node_)->value; }
+    __set_iterator& operator++() {
+        node_ = __tree_increment(node_);
+        return *this;
+    }
+    __set_iterator operator++(int) {
+        __set_iterator old = *this;
+        node_ = __tree_increment(node_);
+        return old;
+    }
+    __set_iterator& operator--() {
+        node_ = __tree_decrement(node_);
+        return *this;
+    }
+    __set_iterator operator--(int) {
+        __set_iterator old = *this;
+        node_ = __tree_decrement(node_);
+        return old;
+    }
+    bool operator==(const __set_iterator& o) const { return node_ == o.node_; }
+    bool operator!=(const __set_iterator& o) const { return node_ != o.node_; }
+
+    __tree_node_base* node_;
+};
+
+template <typename T, typename Compare = less<T>>
+class set {
+public:
+    using iterator = __set_iterator<T>;
+    using const_iterator = __set_iterator<T>;
+
+    set() : header_(__tree_new_header()), size_(0), seed_(2463534242u), comp_() {}
+    set(initializer_list<T> list) : header_(__tree_new_header()), size_(0), seed_(2463534242u), comp_() {
+        for (const T& x : list) insert(x);
+    }
+    set(const set& other) : header_(__tree_new_header()), size_(0), seed_(other.seed_), comp_(other.comp_) {
+        copy_from(other);
+    }
+    set(set&& other) : header_(other.header_), size_(other.size_), seed_(other.seed_), comp_(other.comp_) {
+        other.header_ = __tree_new_header();
+        other.size_ = 0;
+    }
+    ~set() {
+        destroy(header_->parent);
+        delete header_;
+    }
+
+    set& operator=(const set& other) {
+        if (this != &other) {
+            clear();
+            comp_ = other.comp_;
+            copy_from(other);
+        }
+        return *this;
+    }
+    set& operator=(set&& other) {
+        if (this != &other) {
+            clear();
+            __tree_node_base* h = header_;
+            header_ = other.header_;
+            size_ = other.size_;
+            comp_ = other.comp_;
+            other.header_ = h;
+            other.size_ = 0;
+        }
+        return *this;
+    }
+
+    size_t size() const { return size_; }
+    bool empty() const { return size_ == 0; }
+
+    iterator begin() const { return iterator(header_->left); }
+    iterator end() const { return iterator(header_); }
+    iterator cbegin() const { return iterator(header_->left); }
+    iterator cend() const { return iterator(header_); }
+
+    pair<iterator, bool> insert(const T& value) {
+        __tree_node_base* parent = header_;
+        __tree_node_base* x = header_->parent;
+        bool left = true;
+        while (x != nullptr) {
+            parent = x;
+            left = comp_(value, value_of(x));
+            x = left ? x->left : x->right;
+        }
+        // the element before the new place equals `value` unless it is smaller
+        iterator j(parent);
+        if (left) {
+            if (j == begin()) return pair<iterator, bool>(link(parent, left, value), true);
+            --j;
+        }
+        if (comp_(*j, value)) return pair<iterator, bool>(link(parent, left, value), true);
+        return pair<iterator, bool>(j, false);
+    }
+    template <typename... Args>
+    pair<iterator, bool> emplace(Args... args) {
+        return insert(T(args...));
+    }
+
+    iterator erase(iterator pos) {
+        iterator next = pos;
+        ++next;
+        __tree_unlink(header_, pos.node_);
+        delete static_cast<__tree_node<T>*>(pos.node_);
+        --size_;
+        return next;
+    }
+    size_t erase(const T& value) {
+        iterator it = find(value);
+        if (it == end()) return 0;
+        erase(it);
+        return 1;
+    }
+    void clear() {
+        destroy(header_->parent);
+        header_->parent = nullptr;
+        header_->left = header_;
+        header_->right = header_;
+        size_ = 0;
+    }
+
+    iterator lower_bound(const T& value) const {
+        __tree_node_base* y = header_;
+        __tree_node_base* x = header_->parent;
+        while (x != nullptr) {
+            if (!comp_(value_of(x), value)) {
+                y = x;
+                x = x->left;
+            } else {
+                x = x->right;
+            }
+        }
+        return iterator(y);
+    }
+    iterator upper_bound(const T& value) const {
+        __tree_node_base* y = header_;
+        __tree_node_base* x = header_->parent;
+        while (x != nullptr) {
+            if (comp_(value, value_of(x))) {
+                y = x;
+                x = x->left;
+            } else {
+                x = x->right;
+            }
+        }
+        return iterator(y);
+    }
+    iterator find(const T& value) const {
+        iterator j = lower_bound(value);
+        if (j == end() || comp_(value, *j)) return end();
+        return j;
+    }
+    size_t count(const T& value) const { return find(value) == end() ? 0 : 1; }
+    bool contains(const T& value) const { return find(value) != end(); }
+
+private:
+    static const T& value_of(__tree_node_base* x) { return static_cast<__tree_node<T>*>(x)->value; }
+
+    iterator link(__tree_node_base* parent, bool left, const T& value) {
+        __tree_node<T>* z = new __tree_node<T>(value);
+        z->prio = __tree_next_prio(seed_);
+        __tree_link(header_, parent, left, z);
+        ++size_;
+        return iterator(z);
+    }
+
+    static void destroy(__tree_node_base* x) {
+        while (x != nullptr) {
+            destroy(x->right);
+            __tree_node_base* left = x->left;
+            delete static_cast<__tree_node<T>*>(x);
+            x = left;
+        }
+    }
+
+    /// A copy of the subtree `x` with the same shape and priorities.
+    static __tree_node_base* clone(__tree_node_base* x, __tree_node_base* parent) {
+        __tree_node<T>* n = new __tree_node<T>(value_of(x));
+        n->prio = x->prio;
+        n->is_header = false;
+        n->parent = parent;
+        n->left = x->left != nullptr ? clone(x->left, n) : nullptr;
+        n->right = x->right != nullptr ? clone(x->right, n) : nullptr;
+        return n;
+    }
+
+    void copy_from(const set& other) {
+        if (other.header_->parent == nullptr) return;
+        __tree_node_base* root = clone(other.header_->parent, header_);
+        header_->parent = root;
+        header_->left = __tree_min(root);
+        header_->right = __tree_max(root);
+        size_ = other.size_;
+        seed_ = other.seed_;
+    }
+
+    __tree_node_base* header_;
+    size_t size_;
+    unsigned seed_;
+    Compare comp_;
+};
+
+template <typename T, typename C>
+bool operator==(const set<T, C>& a, const set<T, C>& b) {
+    if (a.size() != b.size()) return false;
+    __set_iterator<T> j = b.begin();
+    for (__set_iterator<T> i = a.begin(); i != a.end(); ++i) {
+        if (!(*i == *j)) return false;
+        ++j;
+    }
+    return true;
+}
+template <typename T, typename C>
+bool operator!=(const set<T, C>& a, const set<T, C>& b) {
+    return !(a == b);
+}

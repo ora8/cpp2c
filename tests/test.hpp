@@ -32,7 +32,7 @@ struct Register {
     Register(const char* name, std::function<void()> fn) { registry().push_back({name, std::move(fn)}); }
 };
 
-template <class T>
+template <typename T>
 std::string show(const T& v) {
     std::ostringstream os;
     os << v;

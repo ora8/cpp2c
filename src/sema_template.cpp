@@ -87,7 +87,7 @@ struct Subst {
         for (const auto& x : e.args) names_in(*x, out);
     }
 
-    template <class T>
+    template <typename T>
     std::set<std::string> packs_in(const T& x) const {
         std::set<std::string> names, packs;
         names_in(x, names);
@@ -2581,7 +2581,7 @@ void Sema::declare_template_item(const Item& item) {
         case IK::StaticFieldDef: {
             auto it = class_templates_.find(item.class_name);
             if (it == class_templates_.end() && item.kind == IK::OutOfLine && class_ids_.count(item.class_name)) {
-                // `template <class U> void K::f(U x) {...}`: member template of an ordinary class
+                // `template <typename U> void K::f(U x) {...}`: member template of an ordinary class
                 return attach_member_template_def(class_ids_.at(item.class_name), item, item.tparams);
             }
             if (it == class_templates_.end()) fail("`" + item.class_name + "` is not a class template", item.span);

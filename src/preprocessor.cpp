@@ -18,17 +18,16 @@ namespace {
 
 /// Standard headers that are skipped (the library is built in).
 const char* const SYSTEM_HEADERS[] = {
-    "cstdio",  "cstdlib",  "cmath",   "cstring",   "cstdint",  "cstddef",  "climits",
-    "stdio.h", "stdlib.h", "math.h",  "string.h",  "stdint.h", "stddef.h", "limits.h",
-    "ostream", "iomanip",  "utility", "algorithm", "cassert",  "assert.h",
+    "cstdio",  "cstdlib",  "cmath",     "cstring",  "cstdint",  "cstddef",  "climits",
+    "stdio.h", "stdlib.h", "math.h",    "string.h", "stdint.h", "stddef.h", "limits.h",
+    "ostream", "iomanip",  "algorithm", "cassert",  "assert.h",
 };
 
 /// Standard headers that exist in C++ but whose library cpp2c does not provide.
 /// Including one is an error with a clear message instead of "not found".
 // clang-format off
 const char* const UNSUPPORTED_HEADERS[] = {
-    "string_view", "array", "list", "deque", "map", "set", "unordered_map",
-    "unordered_set", "queue", "stack", "span", "variant", "any", "tuple",
+    "string_view", "array", "list", "deque", "unordered_set", "queue", "stack", "span", "variant", "any", "tuple",
     "fstream", "iosfwd", "ios", "streambuf", "expected", "ranges", "numeric",
     "iterator", "compare", "limits", "new", "charconv", "chrono",
     "thread", "mutex", "atomic", "filesystem", "regex", "random", "bitset",
@@ -407,7 +406,7 @@ private:
                 fail("standard header <" + name +
                          "> is not supported: cpp2c's library has <iostream>, <string>, <vector>, "
                          "<initializer_list>, <sstream>, <format>, <print>, <functional>, <optional>, "
-                         "<memory> and some C headers",
+                         "<memory>, <utility>, <map>, <set>, <unordered_map> and some C headers",
                      span);
             }
             fail(std::string("Header ") + (quoted ? "\"" + name + "\"" : "<" + name + ">") + " not found", span);

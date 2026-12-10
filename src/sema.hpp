@@ -111,7 +111,7 @@ struct ClassTemplate {
     const std::vector<ast::TemplateParam>* params = nullptr;
     std::vector<const ast::Item*> members;     // out-of-class definitions
     std::map<std::string, ClassId> instances;  // key: encoded arguments
-    std::vector<PartialSpec> partials;                          // `template <class T> class K<T*>`
+    std::vector<PartialSpec> partials;         // `template <typename T> class K<T*>`
     std::map<std::string, const ast::ClassDecl*> explicit_specs;  // `template <> class K<int>`
     std::vector<std::pair<std::string, const ast::Item*>> member_specs;  // `template <> void K<int>::f()`
 };
@@ -354,7 +354,7 @@ private:
     /// Record errors instead of aborting (follow-up errors are discarded).
     void report(const CompileError& e);
     /// Runs `f`; an error is reported and `false` is returned.
-    template <class F>
+    template <typename F>
     bool guarded(F&& f) {
         try {
             f();
@@ -456,7 +456,7 @@ private:
     /// The captured `this` of the closure whose `operator()` is being checked, as a pointer.
     TExprP captured_this() const;
     /// Runs `f` as if inside the method that encloses the current lambda (with its `this`).
-    template <class F>
+    template <typename F>
     auto in_enclosing_method(F&& f) {
         ClassId closure = *cx_.cls;
         std::optional<ClassId> saved_cls = cx_.cls;
@@ -745,6 +745,9 @@ private:
     std::set<std::string> exc_type_names_;
     std::optional<ClassId> destroy_of(const Type& ty) const;
     void var_decl(const ast::VarDecl& d, std::vector<TStmt>& out);
+    void var_decl_one(const ast::VarDecl& d, std::vector<TStmt>& out);
+    void bind_members(const ast::VarDecl& d, std::vector<TStmt>& out);
+    void no_array_binding(const TExprP& v, Span span);
     void static_local(const ast::VarDecl& d, std::vector<TStmt>& out);
     std::vector<TGlobal> static_globals_;  // storage of static local variables (and their guards)
     std::set<std::string> static_names_;

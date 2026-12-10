@@ -8,6 +8,7 @@
 // no function pointers: a function name used as a value becomes a lambda that calls it.)
 #pragma once
 
+#include <bits/hash>
 #include <exception>
 
 /// Thrown when an empty `std::function` is called.

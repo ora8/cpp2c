@@ -53,7 +53,7 @@ namespace detail {
 namespace ast {
 
 /// Visitor over expressions (`EK`). Handlers: `expr_<kind>(const Expr&, Args...)`.
-template <class R = void, class... Args>
+template <typename R = void, typename... Args>
 class ExprVisitor {
 public:
     R visit_expr(this auto&& self, const Expr& e, Args... args) {
@@ -130,7 +130,7 @@ public:
 };
 
 /// Visitor over statements (`SK`). Handlers: `stmt_<kind>(const Stmt&, Args...)`.
-template <class R = void, class... Args>
+template <typename R = void, typename... Args>
 class StmtVisitor {
 public:
     R visit_stmt(this auto&& self, const Stmt& s, Args... args) {
@@ -181,7 +181,7 @@ public:
 
 /// Visitor over TIR expressions (`TKind`). Handlers: `texpr_<kind>(const TExprP&, Args...)`.
 /// The node is passed as `TExprP`, because handlers often hand it on as a pointer.
-template <class R = void, class... Args>
+template <typename R = void, typename... Args>
 class TExprVisitor {
 public:
     R visit_texpr(this auto&& self, const TExprP& e, Args... args) {
@@ -243,7 +243,7 @@ public:
 };
 
 /// Visitor over TIR statements (`TSK`). Handlers: `tstmt_<kind>(const TStmt&, Args...)`.
-template <class R = void, class... Args>
+template <typename R = void, typename... Args>
 class TStmtVisitor {
 public:
     R visit_tstmt(this auto&& self, const TStmt& s, Args... args) {
@@ -295,7 +295,7 @@ public:
 };
 
 /// Visitor over object initializations (`VIK`). Handlers: `var_init_<kind>(const VarInit&, Args...)`.
-template <class R = void, class... Args>
+template <typename R = void, typename... Args>
 class VarInitVisitor {
 public:
     R visit_var_init(this auto&& self, const VarInit& v, Args... args) {

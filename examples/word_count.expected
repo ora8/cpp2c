@@ -1,0 +1,7 @@
+12 different words in 13 buckets: runs hill and sleeps lazy jumps dog fox over brown quick the
+5x: the
+2x: dog fox over
+1x: and brown hill jumps lazy quick runs sleeps
+after l: lazy (1)
+long words: brown hill jumps lazy over quick runs sleeps
+most frequent: the, inserted again: 0

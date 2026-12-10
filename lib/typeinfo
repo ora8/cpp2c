@@ -10,14 +10,14 @@ public:
 };
 
 // `dynamic_cast<D&>(b)` and `dynamic_cast<const D&>(b)` are translated into calls of these.
-template <class D, class B>
+template <typename D, typename B>
 D& __dynamic_cast_ref(B& b) {
     D* p = dynamic_cast<D*>(&b);
     if (!p) throw bad_cast();
     return *p;
 }
 
-template <class D, class B>
+template <typename D, typename B>
 const D& __dynamic_cast_cref(const B& b) {
     const D* p = dynamic_cast<const D*>(&b);
     if (!p) throw bad_cast();

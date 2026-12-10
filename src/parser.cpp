@@ -304,7 +304,7 @@ private:
 
     /// Runs `f`. On an error it is collected, the parser state is
     /// reset and input is skipped up to the next safe point.
-    template <class F>
+    template <typename F>
     void attempt(F f) {
         const size_t start = pos_;
         const size_t tparams = tparams_.size();
@@ -377,7 +377,7 @@ private:
     }
     std::vector<std::string> class_scope_;    // enclosing classes while parsing
 
-    // ----- Type aliases: `typedef T name;`, `using name = T;`, `template <class T> using name = ...;`
+    // ----- Type aliases: `typedef T name;`, `using name = T;`, `template <typename T> using name = ...;`
     struct Alias {
         AType ty;
         bool konst = false;
@@ -385,6 +385,7 @@ private:
     };
     std::map<std::string, Alias, std::less<>> aliases_;                     // qualified names
     std::vector<std::map<std::string, Alias, std::less<>>> local_aliases_;  // in blocks
+    int binding_counter_ = 0;  // hidden variables of structured bindings
     std::map<std::string, std::string, std::less<>> class_alias_;           // alias of a class → the class
 
     // ----- Enumerations -----
@@ -528,7 +529,7 @@ private:
 
     /// Looks up `n` (also `a::n`) as C++ does: in the enclosing classes, then in the enclosing
     /// namespaces from the innermost one outwards, with their `using` declarations and directives.
-    template <class Has>
+    template <typename Has>
     std::optional<std::string> resolve(std::string_view n, Has has) const {
         for (auto it = class_scope_.rbegin(); it != class_scope_.rend(); ++it) {
             std::string q = *it + "::";
@@ -925,7 +926,7 @@ private:
             if (cname || eat_kw(Kw::Typename) || eat_kw(Kw::Class)) {
                 p.is_pack = eat(P::Ellipsis);
                 p.is_type = true;
-                // unnamed: `template <class = void>`
+                // unnamed: `template <typename = void>`
                 p.name = peek().is_ident() ? ident() : "__unnamed" + std::to_string(++unnamed_);
                 tparams_.back()[p.name] = true;
                 if (cname)
@@ -977,7 +978,7 @@ private:
         tparams_.emplace_back();
         std::vector<ExprP> param_constraints;
         bool explicit_spec = template_params(params, &param_constraints);
-        if (peek().is_ident("concept")) {  // `template <class T> concept Name = constraint;`
+        if (peek().is_ident("concept")) {  // `template <typename T> concept Name = constraint;`
             bump();
             Item it;
             it.kind = IK::Concept;
@@ -1007,7 +1008,7 @@ private:
         }
 
         Item it;
-        if (peek().is_kw(Kw::Using) && !nested) {  // alias template `template <class T> using V = K<T>;`
+        if (peek().is_kw(Kw::Using) && !nested) {  // alias template `template <typename T> using V = K<T>;`
             bump();
             Span nsp = span();
             std::string n = ident();
@@ -1042,7 +1043,7 @@ private:
                 if (it.globals.size() != 1 || !it.globals[0].konst || it.globals[0].init.kind == Init::None)
                     fail(
                         "only constant variable templates with an initializer are supported "
-                        "(`template <class T> constexpr bool name = ...;`)",
+                        "(`template <typename T> constexpr bool name = ...;`)",
                         sp);
                 if (explicit_spec) fail("specializations of variable templates are not supported", sp);
                 VarDecl d = std::move(it.globals[0]);
@@ -1388,6 +1389,8 @@ private:
                     case P::PercentEq:
                     case P::Shl:
                     case P::Shr:
+                    case P::PlusPlus:
+                    case P::MinusMinus:
                     case P::Arrow: n.name = p_symbol(t.p); return n;
                     default: break;
                 }
@@ -2228,7 +2231,13 @@ private:
         expect(P::LBrace);
         std::vector<ExprP> items;
         while (!at(P::RBrace)) {
-            items.push_back(list_item());
+            if (at(P::LBrace)) {  // `{{"a", 1}, {"b", 2}}`: each inner list initializes an element
+                ExprP b = mk(EK::BraceList, span());
+                b->args = brace_list();
+                items.push_back(std::move(b));
+            } else {
+                items.push_back(list_item());
+            }
             if (!eat(P::Comma)) break;
         }
         expect(P::RBrace);
@@ -2326,7 +2335,27 @@ private:
         Span sp = span();
         auto [base, k0] = base_type(false);
         auto [ty, k] = declarator_type(base, k0);
-        std::string name = ident();
+        std::vector<std::pair<std::string, Span>> bindings;
+        std::string name;
+        if (at(P::LBracket)) {  // structured binding `auto& [a, b] = x;`
+            bool is_auto = ty.kind == AType::Auto || (ty.kind == AType::Ref && ty.inner->kind == AType::Auto);
+            if (!is_auto) fail("a structured binding must be declared with `auto`", sp);
+            if (is_static || spec.is_constexpr)
+                fail("a structured binding cannot be `static` or `constexpr`", ssp);
+            if (!spec.aligns.empty()) fail("`alignas` is not allowed here", ssp);
+            bump();
+            do {
+                Span bsp = span();
+                std::string b = ident();
+                for (const auto& [other, osp] : bindings)
+                    if (other == b) fail("`" + b + "` appears twice in the structured binding", bsp);
+                bindings.emplace_back(b, bsp);
+            } while (eat(P::Comma));
+            expect(P::RBracket);
+            name = "__bind" + std::to_string(++binding_counter_);
+        } else {
+            name = ident();
+        }
         if (at(P::Colon)) {
             if (!for_init) error("`:` is only allowed in a range-based `for`");
             if (!spec.aligns.empty()) fail("`alignas` is not allowed here", ssp);
@@ -2337,6 +2366,7 @@ private:
             d.name = name;
             d.ty = ty;
             d.konst = k;
+            d.bindings = std::move(bindings);
             d.span = sp;
             s->decls.push_back(std::move(d));
             return s;
@@ -2344,6 +2374,20 @@ private:
         auto s = make_arena_unique<Stmt>();
         s->kind = SK::Decl;
         s->span = sp;
+        if (!bindings.empty()) {
+            VarDecl d;
+            d.name = name;
+            d.ty = ty;
+            d.konst = k;
+            d.span = sp;
+            d.bindings = std::move(bindings);
+            d.init = init();
+            if (d.init.kind == Init::None) fail("a structured binding needs an initializer", sp);
+            if (spec.is_extern) fail("a structured binding cannot be `extern`", ssp);
+            expect(P::Semi);
+            s->decls.push_back(std::move(d));
+            return s;
+        }
         s->decls = var_decls_rest(name, ty, k || spec.is_constexpr, base, k0, sp);
         if (spec.is_extern) {  // `extern int x;` in a block: names the global variable
             for (auto& d : s->decls)
