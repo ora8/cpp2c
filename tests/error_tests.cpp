@@ -660,6 +660,14 @@ TEST(range_for_over_brace_list) {
     CHECK(ok("int main() { int n = 0; for (const char* s : {\"a\", \"b\"}) n += s[0]; return n; }"));
 }
 
+TEST(unordered_multimap_and_multiset) {
+    expect("#include <unordered_map>\nint main() { std::unordered_multimap<int, int> m; m.at(1); }",
+           "`unordered_multimap<int, int, hash<int>, equal_to<int>>` has no method `at`");
+    expect(
+        "#include <unordered_set>\nint main() { std::unordered_multiset<int> s; return s.insert(1).second; }",
+        "`__uset_iterator<int>` has no member `second`");
+}
+
 TEST(multimap_and_multiset) {
     expect("#include <map>\nint main() { std::multimap<int, int> m; m[1] = 2; }", "no matching `operator[]`");
     expect("#include <set>\nint main() { std::multiset<int> s; auto [it, ok] = s.insert(1); }",

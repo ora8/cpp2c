@@ -1,5 +1,6 @@
-// <unordered_map> of cpp2c: `std::unordered_map<K, V, Hash, Eq>`, written in the C++ subset
-// that cpp2c itself translates. The hash table (<bits/hashtable>) works like the one of
+// <unordered_map> of cpp2c: `std::unordered_map<K, V, Hash, Eq>` and
+// `std::unordered_multimap<K, V, Hash, Eq>`, written in the C++ subset that cpp2c itself
+// translates. The hash table (<bits/hashtable>) works like the one of
 // libstdc++, so the elements come out in the same order as with g++.
 #pragma once
 
@@ -108,6 +109,14 @@ public:
     const_iterator find(const K& key) const { return const_iterator(find_node(key)); }
     size_t count(const K& key) const { return find_node(key) != nullptr ? 1 : 0; }
     bool contains(const K& key) const { return find_node(key) != nullptr; }
+    pair<iterator, iterator> equal_range(const K& key) {
+        __hash_node_base* first = find_node(key);
+        return pair<iterator, iterator>(iterator(first), iterator(after_equal(first, key)));
+    }
+    pair<const_iterator, const_iterator> equal_range(const K& key) const {
+        __hash_node_base* first = find_node(key);
+        return pair<const_iterator, const_iterator>(const_iterator(first), const_iterator(after_equal(first, key)));
+    }
 
     V& operator[](const K& key) {
         const size_t code = hash_(key);
@@ -182,6 +191,13 @@ private:
             prev = p;
         }
     }
+    /// The node after the run of nodes with `key` that starts at `first` (or null).
+    __hash_node_base* after_equal(__hash_node_base* first, const K& key) const {
+        if (first == nullptr) return nullptr;
+        __hash_node_base* p = first->next;
+        while (p != nullptr && p->hash == first->hash && eq_(key, node(p)->value.first)) p = p->next;
+        return p;
+    }
     __hash_node_base* find_node(const K& key) const {
         __hash_node_base* prev = find_before(key, hash_(key));
         return prev != nullptr ? prev->next : nullptr;
@@ -223,5 +239,210 @@ bool operator==(const unordered_map<K, V, H, E>& a, const unordered_map<K, V, H,
 }
 template <typename K, typename V, typename H, typename E>
 bool operator!=(const unordered_map<K, V, H, E>& a, const unordered_map<K, V, H, E>& b) {
+    return !(a == b);
+}
+
+/// Like `unordered_map`, but with any number of elements with the same key; they follow
+/// each other when iterating.
+template <typename K, typename V, typename Hash = hash<K>, typename Eq = equal_to<K>>
+class unordered_multimap {
+public:
+    using key_type = K;
+    using mapped_type = V;
+    using value_type = pair<const K, V>;
+    using iterator = __umap_iterator<K, V>;
+    using const_iterator = __umap_const_iterator<K, V>;
+
+    unordered_multimap() : t_(true) {}
+    explicit unordered_multimap(size_t bucket_hint) : t_(true) { t_.init_buckets(bucket_hint); }
+    unordered_multimap(initializer_list<pair<const K, V>> list) : t_(true) {
+        t_.init_buckets(list.size());  // as in libstdc++: room for all elements first
+        for (const pair<const K, V>& x : list) insert(x);
+    }
+    unordered_multimap(const unordered_multimap& other) : t_(true) { assign(other); }
+    unordered_multimap(unordered_multimap&& other) : t_(true) { t_.exchange(other.t_); }
+    ~unordered_multimap() { destroy_nodes(); }
+
+    unordered_multimap& operator=(const unordered_multimap& other) {
+        if (this != &other) assign(other);
+        return *this;
+    }
+    unordered_multimap& operator=(unordered_multimap&& other) {
+        if (this != &other) {
+            clear();
+            t_.exchange(other.t_);
+        }
+        return *this;
+    }
+
+    size_t size() const { return t_.size(); }
+    bool empty() const { return t_.size() == 0; }
+    size_t bucket_count() const { return t_.bucket_count(); }
+    size_t bucket(const K& key) const { return hash_(key) % t_.bucket_count(); }
+    float load_factor() const { return static_cast<float>(t_.size()) / static_cast<float>(t_.bucket_count()); }
+    float max_load_factor() const { return 1.0f; }
+
+    iterator begin() { return iterator(t_.first()); }
+    iterator end() { return iterator(nullptr); }
+    const_iterator begin() const { return const_iterator(t_.first()); }
+    const_iterator end() const { return const_iterator(nullptr); }
+    const_iterator cbegin() const { return const_iterator(t_.first()); }
+    const_iterator cend() const { return const_iterator(nullptr); }
+
+    iterator find(const K& key) { return iterator(find_node(key)); }
+    const_iterator find(const K& key) const { return const_iterator(find_node(key)); }
+    size_t count(const K& key) const {
+        size_t n = 0;
+        __hash_node_base* first = find_node(key);
+        for (__hash_node_base* p = first; p != after_equal(first, key); p = p->next) ++n;
+        return n;
+    }
+    bool contains(const K& key) const { return find_node(key) != nullptr; }
+    pair<iterator, iterator> equal_range(const K& key) {
+        __hash_node_base* first = find_node(key);
+        return pair<iterator, iterator>(iterator(first), iterator(after_equal(first, key)));
+    }
+    pair<const_iterator, const_iterator> equal_range(const K& key) const {
+        __hash_node_base* first = find_node(key);
+        return pair<const_iterator, const_iterator>(const_iterator(first), const_iterator(after_equal(first, key)));
+    }
+
+    /// Inserts `value`; with equal keys at the place where libstdc++ puts it.
+    iterator insert(const pair<const K, V>& value) {
+        return iterator(insert_multi(new __hash_node<pair<const K, V>>(value), value.first));
+    }
+    iterator emplace(const K& key, const V& value) { return insert(pair<const K, V>(key, value)); }
+
+    iterator erase(const_iterator pos) {
+        __hash_node_base* n = pos.node_;
+        __hash_node_base* next = n->next;
+        t_.unlink(t_.before(n), n);
+        delete node(n);
+        return iterator(next);
+    }
+    iterator erase(iterator pos) { return erase(const_iterator(pos)); }
+    size_t erase(const K& key) {
+        const size_t code = hash_(key);
+        __hash_node_base* prev = find_before(key, code);
+        size_t n = 0;
+        while (prev != nullptr && prev->next != nullptr && prev->next->hash == code &&
+               eq_(key, node(prev->next)->value.first)) {
+            __hash_node_base* x = prev->next;
+            t_.unlink(prev, x);
+            delete node(x);
+            ++n;
+        }
+        return n;
+    }
+    void clear() {
+        destroy_nodes();
+        t_.reset();
+    }
+
+    void rehash(size_t n) { t_.rehash(n); }
+    void reserve(size_t n) { t_.rehash(n); }
+
+private:
+    static __hash_node<pair<const K, V>>* node(__hash_node_base* n) {
+        return static_cast<__hash_node<pair<const K, V>>*>(n);
+    }
+
+    /// The node before the one with `key` (whose hash is `code`), or null.
+    __hash_node_base* find_before(const K& key, size_t code) const {
+        const size_t bkt = code % t_.bucket_count();
+        __hash_node_base* prev = t_.bucket_before(bkt);
+        if (prev == nullptr) return nullptr;
+        for (__hash_node_base* p = prev->next;; p = p->next) {
+            if (p->hash == code && eq_(key, node(p)->value.first)) return prev;
+            if (t_.ends_bucket(p, bkt)) return nullptr;
+            prev = p;
+        }
+    }
+    /// The node after the run of nodes with `key` that starts at `first` (or null).
+    __hash_node_base* after_equal(__hash_node_base* first, const K& key) const {
+        if (first == nullptr) return nullptr;
+        __hash_node_base* p = first->next;
+        while (p != nullptr && p->hash == first->hash && eq_(key, node(p)->value.first)) p = p->next;
+        return p;
+    }
+    __hash_node_base* find_node(const K& key) const {
+        __hash_node_base* prev = find_before(key, hash_(key));
+        return prev != nullptr ? prev->next : nullptr;
+    }
+
+    /// libstdc++'s `_M_insert_multi_node`: a new key goes to the front of its bucket, an equal
+    /// key before the elements with it, or after the first of them while libstdc++ still
+    /// searches the small table of an expensive hash element by element.
+    __hash_node_base* insert_multi(__hash_node_base* n, const K& key) {
+        const size_t code = hash_(key);
+        __hash_node_base* hint = nullptr;
+        if (!__is_fast_hash<Hash>::value && t_.size() <= 20) {
+            for (__hash_node_base* p = t_.first(); p != nullptr; p = p->next) {
+                if (eq_(key, node(p)->value.first)) {
+                    hint = p;
+                    break;
+                }
+            }
+        }
+        t_.grow();
+        n->hash = code;
+        if (hint != nullptr) {
+            t_.link_after(hint, n);
+            if (n->next != nullptr && !(n->next->hash == code && eq_(key, node(n->next)->value.first)))
+                t_.fix_next_bucket(n);
+            return n;
+        }
+        __hash_node_base* prev = find_before(key, code);
+        if (prev != nullptr)
+            t_.link_after(prev, n);
+        else
+            t_.link_bucket_begin(n);
+        return n;
+    }
+
+    void destroy_nodes() {
+        __hash_node_base* p = t_.first();
+        while (p != nullptr) {
+            __hash_node_base* next = p->next;
+            delete node(p);
+            p = next;
+        }
+    }
+
+    /// A copy of `other` with its bucket count and the same order of the elements.
+    void assign(const unordered_multimap& other) {
+        destroy_nodes();
+        t_.assign_layout(other.t_);
+        for (__hash_node_base* p = other.t_.first(); p != nullptr; p = p->next) {
+            __hash_node<pair<const K, V>>* n = new __hash_node<pair<const K, V>>(node(p)->value);
+            n->hash = p->hash;
+            t_.append(n);
+        }
+    }
+
+    __hashtable t_;
+    Hash hash_;
+    Eq eq_;
+};
+
+template <typename K, typename V, typename H, typename E>
+bool operator==(const unordered_multimap<K, V, H, E>& a, const unordered_multimap<K, V, H, E>& b) {
+    if (a.size() != b.size()) return false;
+    for (__umap_const_iterator<K, V> i = a.begin(); i != a.end(); ++i) {
+        // the same number of each element among the elements with its key
+        pair<__umap_const_iterator<K, V>, __umap_const_iterator<K, V>> ra = a.equal_range(i->first);
+        pair<__umap_const_iterator<K, V>, __umap_const_iterator<K, V>> rb = b.equal_range(i->first);
+        size_t na = 0;
+        size_t nb = 0;
+        for (__umap_const_iterator<K, V> j = ra.first; j != ra.second; ++j)
+            if (j->second == i->second) ++na;
+        for (__umap_const_iterator<K, V> j = rb.first; j != rb.second; ++j)
+            if (j->second == i->second) ++nb;
+        if (na != nb) return false;
+    }
+    return true;
+}
+template <typename K, typename V, typename H, typename E>
+bool operator!=(const unordered_multimap<K, V, H, E>& a, const unordered_multimap<K, V, H, E>& b) {
     return !(a == b);
 }

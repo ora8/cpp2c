@@ -427,6 +427,7 @@ struct Subst {
         r.is_mutable = d.is_mutable;
         for (const auto& a : d.aligns) r.aligns.push_back(share(expr(*a)));
         r.init = init(d.init);
+        r.bindings = d.bindings;
         r.span = d.span;
         return r;
     }

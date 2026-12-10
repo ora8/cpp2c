@@ -8,7 +8,9 @@
 // empty. The maximum load factor is always 1.
 //
 // `__hashtable` keeps the list and the buckets; the containers compare the keys and
-// create and delete the nodes (`__hash_node<T>` with their element).
+// create and delete the nodes (`__hash_node<T>` with their element). A table of the multi
+// containers (`unordered_multimap`, `unordered_multiset`) keeps equal keys next to each
+// other, also when it grows.
 #pragma once
 
 #include <utility>
@@ -78,7 +80,8 @@ inline size_t __hash_next_bucket_count(size_t n, size_t& next_resize) {
 
 class __hashtable {
 public:
-    __hashtable() : before_(new __hash_node_base), buckets_(nullptr), bucket_count_(1), size_(0), next_resize_(0) {
+    explicit __hashtable(bool multi = false)
+        : before_(new __hash_node_base), buckets_(nullptr), bucket_count_(1), size_(0), next_resize_(0), multi_(multi) {
         before_->next = nullptr;
         buckets_ = new __hash_node_base*[1]();
     }
@@ -110,10 +113,21 @@ public:
     /// libstdc++'s `_M_insert_unique_node`: inserts the new node `n` with the hash `code`,
     /// after growing the table if needed.
     __hash_node_base* insert_unique_node(size_t code, __hash_node_base* n) {
-        const size_t grow = need_rehash();
-        if (grow != 0) rehash_to(grow);
-        const size_t bkt = code % bucket_count_;
+        grow();
         n->hash = code;
+        link_bucket_begin(n);
+        return n;
+    }
+
+    /// Grows the table if one more element needs it (before inserting).
+    void grow() {
+        const size_t buckets = need_rehash();
+        if (buckets != 0) rehash_to(buckets);
+    }
+
+    /// Inserts the node `n` (with its `hash` set) at the front of its bucket.
+    void link_bucket_begin(__hash_node_base* n) {
+        const size_t bkt = bucket_of(n);
         if (buckets_[bkt] != nullptr) {
             n->next = buckets_[bkt]->next;
             buckets_[bkt]->next = n;
@@ -124,7 +138,20 @@ public:
             buckets_[bkt] = before_;
         }
         ++size_;
-        return n;
+    }
+
+    /// Inserts the node `n` (with its `hash` set) after `prev`, a node of the same bucket.
+    void link_after(__hash_node_base* prev, __hash_node_base* n) {
+        n->next = prev->next;
+        prev->next = n;
+        ++size_;
+    }
+
+    /// After `link_after` behind the last node of a bucket: the next bucket now starts after `n`.
+    void fix_next_bucket(__hash_node_base* n) {
+        if (n->next == nullptr) return;
+        const size_t next_bkt = bucket_of(n->next);
+        if (next_bkt != bucket_of(n)) buckets_[next_bkt] = n;
     }
 
     /// The node before `n` in the list.
@@ -219,6 +246,7 @@ private:
     }
 
     void rehash_to(size_t n) {
+        if (multi_) return rehash_multi(n);
         __hash_node_base** fresh = new __hash_node_base*[n]();
         __hash_node_base* p = before_->next;
         before_->next = nullptr;
@@ -243,10 +271,60 @@ private:
         bucket_count_ = n;
     }
 
+    /// libstdc++'s `_M_rehash` for equal keys: a node whose bucket is that of the node before
+    /// goes right after it, so that equal keys stay together and in their order.
+    void rehash_multi(size_t n) {
+        __hash_node_base** fresh = new __hash_node_base*[n]();
+        __hash_node_base* p = before_->next;
+        before_->next = nullptr;
+        size_t first_bkt = 0;
+        size_t prev_bkt = 0;
+        __hash_node_base* prev = nullptr;
+        bool check_bucket = false;
+        while (p != nullptr) {
+            __hash_node_base* next = p->next;
+            const size_t bkt = p->hash % n;
+            if (prev != nullptr && prev_bkt == bkt) {
+                p->next = prev->next;
+                prev->next = p;
+                check_bucket = true;
+            } else {
+                if (check_bucket) {
+                    if (prev->next != nullptr) {
+                        const size_t next_bkt = prev->next->hash % n;
+                        if (next_bkt != prev_bkt) fresh[next_bkt] = prev;
+                    }
+                    check_bucket = false;
+                }
+                if (fresh[bkt] == nullptr) {
+                    p->next = before_->next;
+                    before_->next = p;
+                    fresh[bkt] = before_;
+                    if (p->next != nullptr) fresh[first_bkt] = p;
+                    first_bkt = bkt;
+                } else {
+                    p->next = fresh[bkt]->next;
+                    fresh[bkt]->next = p;
+                }
+            }
+            prev = p;
+            prev_bkt = bkt;
+            p = next;
+        }
+        if (check_bucket && prev->next != nullptr) {
+            const size_t next_bkt = prev->next->hash % n;
+            if (next_bkt != prev_bkt) fresh[next_bkt] = prev;
+        }
+        delete[] buckets_;
+        buckets_ = fresh;
+        bucket_count_ = n;
+    }
+
     __hash_node_base* before_;
     __hash_node_base** buckets_;
     size_t bucket_count_;
     size_t size_;
     size_t next_resize_;
+    bool multi_;
     __hash_node_base* last_ = nullptr;  // while copying: the last node
 };

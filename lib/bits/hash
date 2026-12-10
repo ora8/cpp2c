@@ -10,6 +10,14 @@ struct hash {
     size_t operator()(const T& v) const { return static_cast<size_t>(v); }
 };
 
+/// Is `H` a cheap hash? libstdc++ searches a small table of a key type with an expensive
+/// hash (strings) element by element, which decides where `unordered_multimap` puts an
+/// equal key; cpp2c does the same to keep the order of the elements.
+template <typename H>
+struct __is_fast_hash {
+    static constexpr bool value = true;
+};
+
 template <typename T>
 struct hash<T*> {
     size_t operator()(T* p) const { return reinterpret_cast<size_t>(p); }

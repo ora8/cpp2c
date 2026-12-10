@@ -3191,6 +3191,148 @@ TEST(unordered_set) {
     )cpp");
 }
 
+TEST(unordered_multimap_and_multiset) {
+    like_gpp("unordered_multi", R"cpp(#include <iostream>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+
+                                      template <typename C>
+                                      void show(const C& c) {
+                                          for (const auto& x : c) std::cout << x << " ";
+                                          std::cout << "| " << c.size() << " " << c.bucket_count() << "\n";
+                                      }
+                                      template <typename M>
+                                      void show_map(const M& m) {
+                                          for (const auto& [k, v] : m) std::cout << k << ":" << v << " ";
+                                          std::cout << "| " << m.size() << " " << m.bucket_count() << "\n";
+                                      }
+
+                                      int main() {
+                                          std::unordered_multiset<int> a{5, 1, 5, 3, 1, 5, 14, 27};
+                                          show(a);
+                                          a.insert(1);
+                                          a.insert(40);
+                                          a.emplace(5);
+                                          show(a);
+                                          for (int i = 0; i < 60; ++i) a.insert(i % 9 * 13);
+                                          show(a);
+                                          std::cout << a.count(5) << a.count(13) << a.count(2) << a.contains(26) << "\n";
+                                          auto [lo, hi] = a.equal_range(26);
+                                          int n = 0;
+                                          for (auto i = lo; i != hi; ++i) n += *i;
+                                          std::cout << n << " " << a.erase(26) << " " << a.erase(1000) << "\n";
+                                          show(a);
+                                          for (auto it = a.begin(); it != a.end();) {
+                                              if (*it % 2)
+                                                  it = a.erase(it);
+                                              else
+                                                  ++it;
+                                          }
+                                          show(a);
+
+                                          // strings: small tables are searched element by element in
+                                          // libstdc++
+                                          std::unordered_multiset<std::string> w;
+                                          for (const char* s : {"a", "b", "a", "c", "b", "a", "d", "e", "a"}) w.insert(s);
+                                          show(w);
+                                          for (int i = 0; i < 30; ++i) w.insert(std::string(1, static_cast<char>('a' + i % 6)));
+                                          show(w);
+                                          std::cout << w.count("a") << w.count("f") << w.count("z") << "\n";
+                                          w.erase("b");
+                                          show(w);
+                                          std::unordered_multiset<std::string> wl{"x", "y", "x",
+                                                                                  "z", "y", "x"};
+                                          show(wl);
+
+                                          std::unordered_multimap<std::string, int> m{
+                                              {"one", 1}, {"two", 2}, {"one", 11}, {"three", 3}, {"two", 22}};
+                                          show_map(m);
+                                          m.insert({"one", 111});
+                                          m.emplace("four", 4);
+                                          m.emplace("two", 222);
+                                          show_map(m);
+                                          for (int i = 0; i < 25; ++i) m.emplace("k" + std::to_string(i % 4), i);
+                                          show_map(m);
+                                          m.insert({"one", 1111});
+                                          show_map(m);
+                                          auto r = m.equal_range("two");
+                                          for (auto i = r.first; i != r.second; ++i) i->second += 1000;
+                                          std::cout << m.count("one") << m.count("k2") << m.count("none") << " " << m.find("k1")->second << "\n";
+                                          std::cout << m.erase("k3") << "\n";
+                                          show_map(m);
+
+                                          std::unordered_multimap<int, char> im;
+                                          for (int i = 0; i < 40; ++i) im.emplace(i % 7, static_cast<char>('a' + i % 26));
+                                          show_map(im);
+                                          im.rehash(200);
+                                          show_map(im);
+                                          auto copy = im;
+                                          copy.emplace(3, 'z');
+                                          std::cout << (copy == im) << (copy != im) << " ";
+                                          copy.erase(copy.find(3));
+                                          std::unordered_multimap<int, char> same = im;
+                                          std::cout << (same == im) << "\n";
+                                          auto moved = std::move(copy);
+                                          std::cout << moved.size() << copy.size() << "\n";
+                                          std::unordered_multiset<int> s1{1, 2, 2, 3}, s2{2, 3, 2, 1}, s3{1, 2, 3, 3};
+                                          std::cout << (s1 == s2) << (s1 == s3) << "\n";
+                                          std::unordered_map<int, int> um{{1, 2}};
+                                          auto er = um.equal_range(1);
+                                          std::cout << er.first->second << (er.second == um.end()) << "\n";
+                                          std::unordered_set<int> us{4};
+                                          std::cout << (us.equal_range(5).first == us.end()) << "\n";
+                                      }
+    )cpp");
+    like_gpp("hash_stress", R"cpp(#include <iostream>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+                                  unsigned seed = 12345;
+                                  unsigned rnd() {
+                                      seed = seed * 1103515245u + 12345u;
+                                      return (seed >> 16) & 0x7fff;
+                                  }
+                                  int main() {
+                                      std::unordered_multimap<std::string, int> mm;
+                                      std::unordered_multiset<int> ms;
+                                      std::unordered_map<std::string, int> m;
+                                      std::unordered_set<long> s;
+                                      for (int step = 0; step < 3000; ++step) {
+                                          unsigned r = rnd();
+                                          std::string key = "k" + std::to_string(r % 37);
+                                          if (r % 5 == 0) {
+                                              mm.erase(key);
+                                              ms.erase(static_cast<int>(r % 41));
+                                              m.erase(key);
+                                              s.erase(static_cast<long>(r % 300));
+                                          } else {
+                                              mm.emplace(key, step);
+                                              ms.insert(static_cast<int>(r % 41));
+                                              m[key] += step;
+                                              s.insert(static_cast<long>(r % 300));
+                                          }
+                                          if (step % 997 == 0) {
+                                              mm.rehash(step / 3);
+                                              ms.reserve(step / 2);
+                                          }
+                                      }
+                                      unsigned long h = 0;
+                                      for (const auto& [k, v] : mm) h = h * 31 + k.size() + static_cast<unsigned long>(v);
+                                      for (int x : ms) h = h * 31 + static_cast<unsigned long>(x);
+                                      for (const auto& [k, v] : m) h = h * 31 + static_cast<unsigned long>(v) + k[1];
+                                      for (long x : s) h = h * 31 + static_cast<unsigned long>(x);
+                                      std::cout << mm.size() << " " << mm.bucket_count() << " " << ms.size()
+                                                << " " << ms.bucket_count() << " " << m.size() << " "
+                                                << s.size() << " " << s.bucket_count() << " " << h << "\n";
+                                      int k = 0;
+                                      for (const auto& [key, v] : mm)
+                                          if (k++ < 15) std::cout << key << "=" << v << " ";
+                                      std::cout << "\n";
+                                  }
+    )cpp");
+}
+
 TEST(unordered_map_and_set_keys) {
     like_gpp("unordered_map_keys",
              R"cpp(#include <iostream>

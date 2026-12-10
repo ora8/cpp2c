@@ -621,6 +621,9 @@ if (!seen.insert(name).second) std::cout << "again: " << name << "\n";
   pointers, `float`, `double` and `std::string`; an own key type needs its own hash class.
 - `unordered_set<T, Hash, Eq>`: like `set` without `lower_bound`, `upper_bound` and `--`, plus
   the bucket functions of `unordered_map`
+- `unordered_multimap<K, V, Hash, Eq>` and `unordered_multiset<T, Hash, Eq>`: any number of
+  equal keys, which follow each other when iterating; `insert`/`emplace` return the iterator
+  to the new element, `count`, `equal_range` and `erase` of a key cover all equal elements
 - structured bindings `auto [a, b] = x;`, `auto& [k, v] = *it;`, `for (const auto& [k, v] : m)`
   for classes without a base class (each name refers to one member, in declaration order)
 - nested brace lists: `{{"a", 1}, {"b", 2}}` initializes elements, also in `vector`
@@ -632,8 +635,10 @@ as in C++, iterators stay valid when other elements are inserted or erased.
 elements than buckets), one linked list with new keys at the front of their bucket. So a
 program prints the elements in the same order as when compiled with g++ (up to about four
 billion buckets). The maximum load factor is always 1. `emplace` of a map takes a key and a
-value. Not provided: `unordered_multimap`, `unordered_multiset`, reverse iterators,
-`extract`/`merge` and heterogeneous lookup.
+value. The multi containers place an equal key where libstdc++ does: before the elements
+with that key, or, for `std::string` keys in a table of up to 20 elements, after the first of
+them (libstdc++ searches such small tables element by element). Not provided: reverse
+iterators, `extract`/`merge` and heterogeneous lookup.
 
 ## Lambdas and `<functional>`
 
@@ -1047,7 +1052,7 @@ dispatch instead of a virtual `accept()`. The derived visitor is found with C++2
 | `variadic.cpp`     | parameter packs, recursive `print`, fold expressions, `Tuple<Ts...>`, value packs |
 | `member_templates.cpp` | method and constructor templates, definition with two headers, `obj.template f<N>()` |
 | `containers.cpp`   | `std::string` and `std::vector` from cpp2c's own library, brace lists, range-based `for` |
-| `word_count.cpp`   | `std::unordered_map`, `std::unordered_set`, `std::map`, `std::multimap`, `std::set`, structured bindings |
+| `word_count.cpp`   | `std::unordered_map`, `std::unordered_multimap`, `std::unordered_set`, `std::map`, `std::multimap`, `std::set`, structured bindings |
 | `text.cpp`         | `std::ostringstream`/`std::istringstream`, `std::format`, `std::print`/`std::println` |
 | `lambdas.cpp`      | captures, `[=]`/`[&]`/`[this]`, `mutable`, generic lambdas, lambdas in templates |
 | `functional.cpp`   | `std::function` (callbacks, recursion, copies), `std::plus<>`, `std::invoke` |
