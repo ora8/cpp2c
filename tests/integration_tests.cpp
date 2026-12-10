@@ -2930,6 +2930,89 @@ TEST(map) {
     )cpp");
 }
 
+TEST(multimap_and_multiset) {
+    like_gpp("multimap_multiset", R"cpp(#include <iostream>
+#include <map>
+#include <set>
+#include <string>
+
+                                        struct ByLength {
+                                            bool operator()(const std::string& a, const std::string& b) const { return a.size() < b.size(); }
+                                        };
+
+                                        template <typename C>
+                                        void show(const C& c) {
+                                            for (const auto& x : c) std::cout << x << " ";
+                                            std::cout << "| " << c.size() << "\n";
+                                        }
+
+                                        int main() {
+                                            std::multiset<int> ms{5, 1, 5, 3, 1, 5};
+                                            show(ms);
+                                            auto it = ms.insert(3);
+                                            std::cout << *it << " " << ms.count(5) << ms.count(1) << ms.count(4) << ms.contains(3) << "\n";
+                                            auto [lo, hi] = ms.equal_range(5);
+                                            for (auto i = lo; i != hi; ++i) std::cout << *i;
+                                            std::cout << "\n";
+                                            std::cout << ms.erase(5) << " ";
+                                            show(ms);
+                                            ms.erase(ms.find(1));
+                                            show(ms);
+                                            ms.emplace(0);
+                                            for (int i = 0; i < 500; ++i) ms.insert(i % 7);
+                                            std::cout << ms.size() << " " << ms.count(6) << " " << *ms.lower_bound(4) << " " << *--ms.end() << "\n";
+
+                                            // equal keys keep their insertion order
+                                            std::multiset<std::string, ByLength> words{"pear",  "fig",
+                                                                                       "kiwi",  "plum",
+                                                                                       "apple", "date",
+                                                                                       "yam"};
+                                            show(words);
+                                            words.insert("lime");
+                                            show(words);
+                                            std::cout << words.count("abcd") << " " << *words.upper_bound("abc") << "\n";
+
+                                            std::multimap<std::string, int> mm{{"b", 2}, {"a", 1}, {"b", 20}, {"c", 3}, {"a", 10}};
+                                            mm.insert({"b", 200});
+                                            mm.emplace("a", 100);
+                                            for (const auto& [k, v] : mm) std::cout << k << v << " ";
+                                            std::cout << mm.size() << "\n";
+                                            auto range = mm.equal_range("b");
+                                            for (auto i = range.first; i != range.second; ++i) i->second += 1;
+                                            for (auto i = mm.lower_bound("b"); i != mm.upper_bound("b"); ++i) std::cout << i->second << " ";
+                                            std::cout << mm.count("a") << mm.count("z") << "\n";
+                                            std::cout << mm.erase("a") << " ";
+                                            for (const auto& [k, v] : mm) std::cout << k << v << " ";
+                                            std::cout << "\n";
+                                            auto f = mm.find("b");
+                                            std::cout << f->first << f->second << "\n";
+                                            std::multimap<std::string, int> copy = mm;
+                                            copy.insert({"b", 2});
+                                            std::cout << (copy == mm) << (copy != mm) << copy.size() << mm.size() << "\n";
+                                            std::multimap<std::string, int> moved = std::move(copy);
+                                            std::cout << moved.size() << copy.size() << "\n";
+                                            for (auto i = moved.begin(); i != moved.end();) {
+                                                if (i->second % 2 == 0)
+                                                    i = moved.erase(i);
+                                                else
+                                                    ++i;
+                                            }
+                                            for (const auto& [k, v] : moved) std::cout << k << v << " ";
+                                            std::cout << "\n";
+
+                                            std::map<int, int> m{{1, 1}, {2, 4}, {3, 9}};
+                                            auto er = m.equal_range(2);
+                                            std::cout << er.first->second << er.second->second << "\n";
+                                            std::set<int> s{1, 2, 3};
+                                            auto sr = s.equal_range(5);
+                                            std::cout << (sr.first == s.end()) << (sr.second == s.end()) << "\n";
+                                            const std::multimap<int, char> cm{{1, 'x'}, {1, 'y'}};
+                                            for (auto [b, e] = cm.equal_range(1); b != e; ++b) std::cout << b->second;
+                                            std::cout << "\n";
+                                        }
+    )cpp");
+}
+
 TEST(unordered_map) {
     like_gpp("unordered_map", R"cpp(#include <iostream>
 #include <string>

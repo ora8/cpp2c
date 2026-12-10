@@ -709,8 +709,11 @@ void Sema::bind_members(const ast::VarDecl& d, std::vector<TStmt>& out) {
         fail("a structured binding needs a class, not `" + type_name(ty) + "`", d.span);
     }
     if (d.bindings.size() != len) {
-        fail("the structured binding has " + std::to_string(d.bindings.size()) + " names, but `" +
-                 type_name(ty) + "` has " + std::to_string(len) + " members",
+        auto count = [](size_t n, const char* what) {
+            return std::to_string(n) + " " + what + (n == 1 ? "" : "s");
+        };
+        fail("the structured binding has " + count(d.bindings.size(), "name") + ", but `" + type_name(ty) +
+                 "` has " + count(len, "member"),
              d.span);
     }
     for (size_t i = 0; i < len; ++i) {

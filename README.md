@@ -610,7 +610,11 @@ if (!seen.insert(name).second) std::cout << "again: " << name << "\n";
   `emplace`, `try_emplace`/`insert_or_assign` (map), `erase` of a key or at an iterator
   (returns the next one), `find`, `count`, `contains`, `lower_bound`/`upper_bound`,
   `begin`/`end`, `cbegin`/`cend`, iterators with `++`/`--` (also `--end()`), `size`, `empty`,
-  `clear`, `==`/`!=`. The elements of a map are `pair<const K, V>`.
+  `clear`, `==`/`!=`, `equal_range`. The elements of a map are `pair<const K, V>`.
+- `multimap<K, V, Compare>` and `multiset<T, Compare>`: any number of equal keys, kept in the
+  order of their insertion (as in C++). `insert` and `emplace` always insert and return the
+  iterator to the new element, `count` and `erase` of a key handle all equal elements,
+  `find` gives the first one; no `[]`/`at`.
 - `unordered_map<K, V, Hash, Eq>`: the same functions as `map` without `lower_bound`,
   `upper_bound` and `--`, plus `bucket_count`, `bucket`, `load_factor`, `reserve` and `rehash`.
   `Hash` defaults to `std::hash<K>`, which exists for integers, characters, `bool`, enums,
@@ -628,8 +632,8 @@ as in C++, iterators stay valid when other elements are inserted or erased.
 elements than buckets), one linked list with new keys at the front of their bucket. So a
 program prints the elements in the same order as when compiled with g++ (up to about four
 billion buckets). The maximum load factor is always 1. `emplace` of a map takes a key and a
-value. Not provided: `multimap`, `multiset`, `unordered_multimap`, `unordered_multiset`,
-reverse iterators, `extract`/`merge`, `equal_range` and heterogeneous lookup.
+value. Not provided: `unordered_multimap`, `unordered_multiset`, reverse iterators,
+`extract`/`merge` and heterogeneous lookup.
 
 ## Lambdas and `<functional>`
 
@@ -1043,7 +1047,7 @@ dispatch instead of a virtual `accept()`. The derived visitor is found with C++2
 | `variadic.cpp`     | parameter packs, recursive `print`, fold expressions, `Tuple<Ts...>`, value packs |
 | `member_templates.cpp` | method and constructor templates, definition with two headers, `obj.template f<N>()` |
 | `containers.cpp`   | `std::string` and `std::vector` from cpp2c's own library, brace lists, range-based `for` |
-| `word_count.cpp`   | `std::unordered_map`, `std::unordered_set`, `std::map`, `std::set`, `std::pair`, structured bindings |
+| `word_count.cpp`   | `std::unordered_map`, `std::unordered_set`, `std::map`, `std::multimap`, `std::set`, structured bindings |
 | `text.cpp`         | `std::ostringstream`/`std::istringstream`, `std::format`, `std::print`/`std::println` |
 | `lambdas.cpp`      | captures, `[=]`/`[&]`/`[this]`, `mutable`, generic lambdas, lambdas in templates |
 | `functional.cpp`   | `std::function` (callbacks, recursion, copies), `std::plus<>`, `std::invoke` |

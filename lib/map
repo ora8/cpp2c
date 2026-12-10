@@ -1,5 +1,5 @@
-// <map> of cpp2c: `std::map<K, V, Compare>`, written in the C++ subset that cpp2c itself
-// translates.
+// <map> of cpp2c: `std::map<K, V, Compare>` and `std::multimap<K, V, Compare>`, written in
+// the C++ subset that cpp2c itself translates.
 //
 // The elements are `pair<const K, V>`, sorted by key, as in the standard library. The tree
 // is a treap instead of a red-black tree (<bits/tree>, shared with <set>). Iterators stay
@@ -194,6 +194,12 @@ public:
     const_iterator lower_bound(const K& key) const { return const_iterator(lower_bound_node(key)); }
     iterator upper_bound(const K& key) { return iterator(upper_bound_node(key)); }
     const_iterator upper_bound(const K& key) const { return const_iterator(upper_bound_node(key)); }
+    pair<iterator, iterator> equal_range(const K& key) {
+        return pair<iterator, iterator>(lower_bound(key), upper_bound(key));
+    }
+    pair<const_iterator, const_iterator> equal_range(const K& key) const {
+        return pair<const_iterator, const_iterator>(lower_bound(key), upper_bound(key));
+    }
 
 private:
     static __tree_node<pair<const K, V>>* node(__tree_node_base* x) {
@@ -308,5 +314,221 @@ bool operator==(const map<K, V, C>& a, const map<K, V, C>& b) {
 }
 template <typename K, typename V, typename C>
 bool operator!=(const map<K, V, C>& a, const map<K, V, C>& b) {
+    return !(a == b);
+}
+
+/// Like `map`, but with any number of elements with the same key, in the order of their
+/// insertion.
+template <typename K, typename V, typename Compare = less<K>>
+class multimap {
+public:
+    using key_type = K;
+    using mapped_type = V;
+    using value_type = pair<const K, V>;
+    using iterator = __map_iterator<K, V>;
+    using const_iterator = __map_const_iterator<K, V>;
+
+    multimap() : header_(__tree_new_header()), size_(0), seed_(2463534242u), comp_() {}
+    multimap(initializer_list<pair<const K, V>> list) : header_(__tree_new_header()), size_(0), seed_(2463534242u), comp_() {
+        for (const pair<const K, V>& x : list) insert(x);
+    }
+    multimap(const multimap& other) : header_(__tree_new_header()), size_(0), seed_(other.seed_), comp_(other.comp_) {
+        copy_from(other);
+    }
+    multimap(multimap&& other) : header_(other.header_), size_(other.size_), seed_(other.seed_), comp_(other.comp_) {
+        other.header_ = __tree_new_header();
+        other.size_ = 0;
+    }
+    ~multimap() {
+        destroy(header_->parent);
+        delete header_;
+    }
+
+    multimap& operator=(const multimap& other) {
+        if (this != &other) {
+            clear();
+            comp_ = other.comp_;
+            copy_from(other);
+        }
+        return *this;
+    }
+    multimap& operator=(multimap&& other) {
+        if (this != &other) {
+            clear();
+            __tree_node_base* h = header_;
+            header_ = other.header_;
+            size_ = other.size_;
+            comp_ = other.comp_;
+            other.header_ = h;
+            other.size_ = 0;
+        }
+        return *this;
+    }
+
+    size_t size() const { return size_; }
+    bool empty() const { return size_ == 0; }
+
+    iterator begin() { return iterator(header_->left); }
+    iterator end() { return iterator(header_); }
+    const_iterator begin() const { return const_iterator(header_->left); }
+    const_iterator end() const { return const_iterator(header_); }
+    const_iterator cbegin() const { return const_iterator(header_->left); }
+    const_iterator cend() const { return const_iterator(header_); }
+
+    /// Inserts `value` after the elements with the same key.
+    iterator insert(const pair<const K, V>& value) {
+        __tree_node_base* parent = header_;
+        __tree_node_base* x = header_->parent;
+        bool left = true;
+        while (x != nullptr) {
+            parent = x;
+            left = comp_(value.first, key_of(x));
+            x = left ? x->left : x->right;
+        }
+        return link(parent, left, value);
+    }
+    iterator emplace(const K& key, const V& value) { return insert(pair<const K, V>(key, value)); }
+
+    iterator erase(const_iterator pos) {
+        __tree_node_base* next = __tree_increment(pos.node_);
+        __tree_unlink(header_, pos.node_);
+        delete node(pos.node_);
+        --size_;
+        return iterator(next);
+    }
+    iterator erase(iterator pos) { return erase(const_iterator(pos)); }
+    size_t erase(const K& key) {
+        iterator it = lower_bound(key);
+        const iterator last = upper_bound(key);
+        size_t n = 0;
+        while (it != last) {
+            it = erase(it);
+            ++n;
+        }
+        return n;
+    }
+    void clear() {
+        destroy(header_->parent);
+        header_->parent = nullptr;
+        header_->left = header_;
+        header_->right = header_;
+        size_ = 0;
+    }
+
+    iterator find(const K& key) { return iterator(find_node(key)); }
+    const_iterator find(const K& key) const { return const_iterator(find_node(key)); }
+    size_t count(const K& key) const {
+        size_t n = 0;
+        for (__tree_node_base* x = lower_bound_node(key); x != header_ && !comp_(key, key_of(x));
+             x = __tree_increment(x))
+            ++n;
+        return n;
+    }
+    bool contains(const K& key) const { return find_node(key) != header_; }
+    iterator lower_bound(const K& key) { return iterator(lower_bound_node(key)); }
+    const_iterator lower_bound(const K& key) const { return const_iterator(lower_bound_node(key)); }
+    iterator upper_bound(const K& key) { return iterator(upper_bound_node(key)); }
+    const_iterator upper_bound(const K& key) const { return const_iterator(upper_bound_node(key)); }
+    pair<iterator, iterator> equal_range(const K& key) {
+        return pair<iterator, iterator>(lower_bound(key), upper_bound(key));
+    }
+    pair<const_iterator, const_iterator> equal_range(const K& key) const {
+        return pair<const_iterator, const_iterator>(lower_bound(key), upper_bound(key));
+    }
+
+private:
+    static __tree_node<pair<const K, V>>* node(__tree_node_base* x) {
+        return static_cast<__tree_node<pair<const K, V>>*>(x);
+    }
+    static const K& key_of(__tree_node_base* x) { return node(x)->value.first; }
+
+    __tree_node_base* lower_bound_node(const K& key) const {
+        __tree_node_base* y = header_;
+        __tree_node_base* x = header_->parent;
+        while (x != nullptr) {
+            if (!comp_(key_of(x), key)) {
+                y = x;
+                x = x->left;
+            } else {
+                x = x->right;
+            }
+        }
+        return y;
+    }
+    __tree_node_base* upper_bound_node(const K& key) const {
+        __tree_node_base* y = header_;
+        __tree_node_base* x = header_->parent;
+        while (x != nullptr) {
+            if (comp_(key, key_of(x))) {
+                y = x;
+                x = x->left;
+            } else {
+                x = x->right;
+            }
+        }
+        return y;
+    }
+    __tree_node_base* find_node(const K& key) const {
+        __tree_node_base* j = lower_bound_node(key);
+        if (j == header_ || comp_(key, key_of(j))) return header_;
+        return j;
+    }
+
+    iterator link(__tree_node_base* parent, bool left, const pair<const K, V>& value) {
+        __tree_node<pair<const K, V>>* z = new __tree_node<pair<const K, V>>(value);
+        z->prio = __tree_next_prio(seed_);
+        __tree_link(header_, parent, left, z);
+        ++size_;
+        return iterator(z);
+    }
+
+    static void destroy(__tree_node_base* x) {
+        while (x != nullptr) {
+            destroy(x->right);
+            __tree_node_base* left = x->left;
+            delete node(x);
+            x = left;
+        }
+    }
+
+    /// A copy of the subtree `x` with the same shape and priorities.
+    static __tree_node_base* clone(__tree_node_base* x, __tree_node_base* parent) {
+        __tree_node<pair<const K, V>>* n = new __tree_node<pair<const K, V>>(node(x)->value);
+        n->prio = x->prio;
+        n->is_header = false;
+        n->parent = parent;
+        n->left = x->left != nullptr ? clone(x->left, n) : nullptr;
+        n->right = x->right != nullptr ? clone(x->right, n) : nullptr;
+        return n;
+    }
+
+    void copy_from(const multimap& other) {
+        if (other.header_->parent == nullptr) return;
+        __tree_node_base* root = clone(other.header_->parent, header_);
+        header_->parent = root;
+        header_->left = __tree_min(root);
+        header_->right = __tree_max(root);
+        size_ = other.size_;
+        seed_ = other.seed_;
+    }
+
+    __tree_node_base* header_;
+    size_t size_;
+    unsigned seed_;
+    Compare comp_;
+};
+
+template <typename K, typename V, typename C>
+bool operator==(const multimap<K, V, C>& a, const multimap<K, V, C>& b) {
+    if (a.size() != b.size()) return false;
+    __map_const_iterator<K, V> j = b.begin();
+    for (__map_const_iterator<K, V> i = a.begin(); i != a.end(); ++i) {
+        if (!(i->first == j->first) || !(i->second == j->second)) return false;
+        ++j;
+    }
+    return true;
+}
+template <typename K, typename V, typename C>
+bool operator!=(const multimap<K, V, C>& a, const multimap<K, V, C>& b) {
     return !(a == b);
 }

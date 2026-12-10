@@ -1,5 +1,6 @@
 // Counting words with `std::unordered_map`, sorting them with `std::map` and `std::set`,
-// finding repeats with `std::unordered_set`, and reading the pairs with structured bindings.
+// finding repeats with `std::unordered_set`, grouping with `std::multimap`, and reading the
+// pairs with structured bindings.
 #include <iostream>
 #include <map>
 #include <set>
@@ -57,6 +58,15 @@ int main() {
         if (!seen.insert(word).second && repeated.insert(word).second) std::cout << " " << word;
     }
     std::cout << " (" << seen.size() << " seen)\n";
+
+    // all words by their length, equal lengths in the order of the text
+    std::multimap<size_t, std::string> by_length;
+    std::istringstream third(text);
+    while (third >> word) by_length.emplace(word.size(), word);
+    auto [from, to] = by_length.equal_range(5);
+    std::cout << by_length.count(5) << " words of 5 letters:";
+    for (auto i = from; i != to; ++i) std::cout << " " << i->second;
+    std::cout << "\n";
 
     std::set<std::pair<int, std::string>> ranking;
     for (const auto& [w, n] : count) ranking.insert(std::make_pair(-n, w));

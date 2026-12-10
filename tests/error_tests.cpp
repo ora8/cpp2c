@@ -617,7 +617,7 @@ TEST(constexpr_floating_point) {
 
 TEST(structured_bindings) {
     expect("struct P { int a, b; };\nint main() { P p{1, 2}; auto [x] = p; }",
-           "the structured binding has 1 names, but `P` has 2 members");
+           "the structured binding has 1 name, but `P` has 2 members");
     expect("int main() { int a[2] = {1, 2}; auto& [x, y] = a; }",
            "structured bindings of arrays are not supported");
     expect("int main() { int [x, y] = 1; }", "a structured binding must be declared with `auto`");
@@ -658,6 +658,12 @@ TEST(range_for_over_brace_list) {
            "the element type of this brace list cannot be deduced");
     expect("int main() { for (int& x : {1, 2}) x = 3; }", "cannot be bound to `int&`");
     CHECK(ok("int main() { int n = 0; for (const char* s : {\"a\", \"b\"}) n += s[0]; return n; }"));
+}
+
+TEST(multimap_and_multiset) {
+    expect("#include <map>\nint main() { std::multimap<int, int> m; m[1] = 2; }", "no matching `operator[]`");
+    expect("#include <set>\nint main() { std::multiset<int> s; auto [it, ok] = s.insert(1); }",
+           "the structured binding has 2 names, but `__set_iterator<int>` has 1 member");
 }
 
 TEST_MAIN
