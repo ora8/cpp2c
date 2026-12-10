@@ -163,7 +163,7 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<array>`,
   `<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>` and
-  `<stack>` come from cpp2c's own library (see below). Other standard headers (`<span>`,
+  `<stack>` and `<span>` come from cpp2c's own library (see below). Other standard headers (`<any>`,
   `<variant>`, …) are reported as not supported.
 - `#pragma once` and classic include guards
 - `#define` / `#undef` for object-like and function-like macros, with `#` (stringizing), `##`
@@ -209,8 +209,10 @@ largest<double>(1, 2.5);    // explicit: → largest_d
 
 - class and function templates with type parameters (`typename`/`class`) and integral
   non-type parameters (`int N`), each also with default values
-- deduction of template arguments from the call arguments, also through `T*`, `const T&`
-  and template IDs (`template <typename T, int N> int length(const Array<T, N>&)`)
+- deduction of template arguments from the call arguments, also through `T*`, `const T&`,
+  references to arrays (`template <typename T, size_t N> size_t len(T (&)[N])`) and template
+  IDs (`template <typename T, int N> int length(const Array<T, N>&)`)
+- `const` types as template arguments (`Ref<const int>`): `T*` and `T&` then point to `const`
 - explicit arguments (`largest<double>(…)`), nested (`List<Pair<int, int>>`;
   `>>` is split correctly)
 - methods, constructors and static fields outside the class:
@@ -592,7 +594,7 @@ The library needed a few language features, which user code can use as well:
 - `explicit operator bool()`, used in conditions, with `!`, `&&` and `||`
 - operators `>>`, unnamed parameters
 
-## Containers: `<array>`, `<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<stack>` and `<utility>`
+## Containers: `<array>`, `<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<stack>`, `<span>` and `<utility>`
 
 ```cpp
 std::map<std::string, int> ages{{"Ann", 31}, {"Bob", 27}};
@@ -617,6 +619,14 @@ if (!seen.insert(name).second) std::cout << "again: " << name << "\n";
   `insert`/`erase` (also ranges; the shorter side moves), `clear`, `resize`, `swap`, random
   access iterators (`it + n`, `it - it`, `it[n]`, `<`), `==`/`!=`/`<`. As with `vector`, a block
   holds constructed objects, so `T` needs a default constructor and an assignment operator.
+- `span<T, Extent>`: a view as in libstdc++ (pointer and length; `Extent` defaults to
+  `dynamic_extent`). From a pointer and a length, two pointers, a C array, or any container
+  with `data()` and `size()` (`vector`, `array`, `string`, another `span`); `span<const T>`
+  views elements read-only, and a `span<T>` converts to it. Functions taking a `span` accept
+  these arguments directly (`sum(v)`, `sum(raw_array)`). `[]`, `front`/`back`, `data`,
+  `size`/`size_bytes`/`empty`, iterators (pointers), `first`/`last`/`subspan` (also
+  `first<N>()`/`last<N>()`). A span of fixed extent also stores its length, so its `sizeof` is
+  16 bytes (8 with g++).
 - `array<T, N>`: an aggregate around `T elems_[N]` as in libstdc++, without heap memory and
   copied element by element. Brace lists with or without inner braces (`array<int, 3> a{1, 2, 3}`,
   `array<Point, 2> p{{{1, 2}, {3, 4}}}`; missing elements are value-initialized), `[]`, `at`
@@ -1009,7 +1019,7 @@ Not supported: the standard library apart from `<string>`, `<vector>`, `<initial
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
 `<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>` and
-`<stack>` (no `<span>`, `<variant>`, `<algorithm>`, …),
+`<stack>` and `<span>` (no `<any>`, `<variant>`, `<algorithm>`, …),
 function pointer types,
 methods of partial specializations outside the class, forward declarations of
 specializations, several packs in one function template, the general comma operator
@@ -1018,7 +1028,9 @@ methods of nested classes of a class template outside the class,
 multiple and virtual inheritance, `inline namespace`,
 `decltype(auto)`, function pointer typedefs, enums inside functions or
 class templates, forward-declared enums, the limits of exceptions and move semantics listed above,
-conversion operators other than `operator bool`, structured bindings of arrays, tuples
+conversion operators other than `operator bool`, pointers to arrays (references to arrays
+are supported), class template argument deduction (`std::span s(v);`), structured bindings of
+arrays, tuples
 and derived classes, methods run at compile time that use the object,
 `alignas` with a pack, floating point template parameters.
 

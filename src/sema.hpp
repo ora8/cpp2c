@@ -89,7 +89,13 @@ struct TemplateValue {
     int64_t value = 0;
     bool is_pack = false;               // parameter pack: `elems` holds the values
     std::vector<TemplateValue> elems;
+    bool konst = false;  // a `const` type (`span<const int>`): `T*` and `T&` point to `const`
 };
+
+/// Is the template argument type `t` itself `const` (`const int`, not `const int*`)?
+inline bool atype_const(const ast::AType& t) {
+    return t.konst && t.kind != ast::AType::Ptr && t.kind != ast::AType::Ref;
+}
 
 /// Expand packs at the end of an argument list: `<int, Pack{double, char}>` → `<int, double, char>`.
 inline std::vector<TemplateValue> flatten(const std::vector<TemplateValue>& vals) {
@@ -419,7 +425,8 @@ private:
                                                const std::vector<ast::TemplateArg>& args, Span span,
                                                const std::string& what, bool allow_refs = false);
     std::string template_key(const std::vector<TemplateValue>& vals) const;
-    std::string template_display(const std::string& name, const std::vector<TemplateValue>& vals) const;
+    std::string template_display(const std::string& name, const std::vector<TemplateValue>& vals,
+                                 const std::vector<ast::TemplateParam>* params = nullptr) const;
     ClassId instantiate_class(const std::string& name, const std::vector<ast::TemplateArg>& args, Span span);
     void apply_template_member(const ast::Item& item, ClassId inst);
     FnId instantiate_function(const std::string& name, size_t index, const std::vector<TemplateValue>& vals,
@@ -649,7 +656,9 @@ private:
         Span span;
     };
     std::map<std::string, ConceptInfo> concepts_;
-    std::map<std::string, bool> concept_cache_;  // `Name<args>` → satisfied
+    std::map<std::string, bool> concept_cache_;
+    std::set<std::string>
+        converting_;  // conversions in progress in `convert_to_class`  // `Name<args>` → satisfied
     int constraint_depth_ = 0;
     /// The last template rejected by its constraints (for the message if no overload remains).
     mutable std::string constraint_failure_;

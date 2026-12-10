@@ -2876,6 +2876,143 @@ TEST(to_string_and_snprintf) {
     )cpp");
 }
 
+TEST(span) {
+    like_gpp("span",
+             R"cpp(#include <array>
+#include <iostream>
+#include <span>
+#include <string>
+#include <vector>
+
+                   int sum(std::span<const int> s) {
+                       int total = 0;
+                       for (int x : s) total += x;
+                       return total;
+                   }
+
+                   void twice(std::span<int> s) {
+                       for (int& x : s) x *= 2;
+                   }
+
+                   template <typename T>
+                   void show(std::span<T> s) {
+                       std::cout << "[";
+                       for (size_t i = 0; i < s.size(); ++i) std::cout << (i ? " " : "") << s[i];
+                       std::cout << "] size " << s.size() << "\n";
+                   }
+
+                   double average(std::span<const double, 3> s) {
+                       return (s[0] + s[1] + s[2]) / 3;
+                   }
+
+                   int main() {
+                       int raw[5] = {1, 2, 3, 4, 5};
+                       std::vector<int> v{10, 20, 30};
+                       const std::vector<int> cv{7, 8};
+                       std::array<int, 4> arr{4, 3, 2, 1};
+                       std::cout << sum(raw) << " " << sum(v) << " " << sum(cv) << " " << sum(arr) << "\n";
+                       twice(raw);
+                       twice(v);
+                       twice(arr);
+                       show(std::span<int>(raw));
+                       show(std::span<int>(v));
+                       show(std::span<int>(arr));
+                       std::span<int> all(raw);
+                       show(all.first(2));
+                       show(all.last(2));
+                       show(all.subspan(1, 3));
+                       show(all.subspan(3));
+                       std::span<int, 2> two = all.first<2>();
+                       std::cout << two.size() << " " << two.extent << " " << two[1] << " " << all.last<1>()[0] << "\n";
+                       std::span<int> part(raw + 1, 2);
+                       std::span<int> range(v.data(), v.data() + v.size());
+                       std::cout << part.front() << part.back() << " " << range.back() << " " << *range.data()
+                                 << " " << range.size_bytes() << " " << range.empty()
+                                 << std::span<int>().empty() << "\n";
+                       part[0] = 99;
+                       std::cout << raw[1] << "\n";
+                       std::span<const int> ro = all;
+                       std::cout << ro[1] << " " << sum(ro.subspan(2)) << "\n";
+                       for (auto it = all.begin(); it != all.end(); ++it) *it += 1;
+                       show(all);
+                       std::vector<std::string> words{"one", "two", "three"};
+                       std::span<std::string> ws(words);
+                       ws[1] += "!";
+                       show(ws);
+                       std::span<const std::string> cws = ws;
+                       std::cout << cws.back().size() << words[1] << "\n";
+                       double d[3] = {1.0, 2.0, 4.5};
+                       std::cout << average(d) << " " << sizeof(std::span<int>) << " "
+                                 << (std::span<int>::extent == std::dynamic_extent) << "\n";
+                   }
+             )cpp");
+}
+
+TEST(array_references_and_const_template_arguments) {
+    like_gpp("array_refs",
+             R"cpp(#include <iostream>
+#include <type_traits>
+#include <vector>
+
+                   int sum3(const int (&a)[3]) {
+                       int s = 0;
+                       for (int x : a) s += x;
+                       return s;
+                   }
+                   void twice(int (&a)[3]) {
+                       for (int& x : a) x *= 2;
+                   }
+                   template <typename T, size_t N>
+                   size_t len(T (&)[N]) {
+                       return N;
+                   }
+                   template <typename T, size_t N>
+                   T last(const T (&a)[N]) {
+                       return a[N - 1];
+                   }
+
+                   template <typename T>
+                   struct Ref {
+                       T* p;
+                       T& get() const { return *p; }
+                   };
+                   template <typename T>
+                   struct Holder {
+                       Ref<T> r;
+                   };
+                   template <typename T>
+                   struct Name {
+                       static const char* of() { return "other"; }
+                   };
+                   template <>
+                   struct Name<int*> {
+                       static const char* of() { return "int*"; }
+                   };
+                   template <>
+                   struct Name<const int*> {
+                       static const char* of() { return "const int*"; }
+                   };
+
+                   int main() {
+                       int a[3] = {1, 2, 3};
+                       twice(a);
+                       double d[5] = {1.5};
+                       std::cout << sum3(a) << " " << len(a) << len(d) << " " << last(a) << last(d) << " " << sizeof(a) << "\n";
+                       const std::vector<int> cv{6};
+                       std::vector<int> v{7};
+                       Ref<const int> r1{cv.data()};
+                       Ref<const int> r2{v.data()};
+                       Ref<int> r3{v.data()};
+                       Holder<const int> h{{cv.data()}};
+                       r3.get() = 8;
+                       std::cout << r1.get() << r2.get() << h.r.get() << " " << Name<int*>::of() << " "
+                                 << Name<const int*>::of() << " "
+                                 << std::is_convertible_v<
+                                        int*, const int*> << std::is_convertible_v<const int*, int*> << "\n";
+                   }
+             )cpp");
+}
+
 TEST(array) {
     like_gpp("array",
              R"cpp(#include <array>

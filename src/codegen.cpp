@@ -836,16 +836,15 @@ private:
     }
 
     std::string decl(const Type& t, const std::string& name) const {
+        // the declarator from the outside in: `int (*a)[3]` for a reference to an array
         const Type* b = &t;
-        size_t stars = 0;
-        std::string suffix;
+        std::string d = name;
         while (b->kind == TypeKind::Ptr || b->kind == TypeKind::Ref || b->kind == TypeKind::Array) {
             if (b->kind == TypeKind::Array) {
-                suffix += '[';
-                suffix += std::to_string(b->len);
-                suffix += ']';
+                if (!d.empty() && d[0] == '*') d = "(" + d + ")";
+                d += "[" + std::to_string(b->len) + "]";
             } else {
-                ++stars;
+                d.insert(0, 1, '*');
             }
             b = b->inner.get();
         }
@@ -862,12 +861,8 @@ private:
             case TypeKind::NullPtr: out = "void *"; space = false; break;
             default: return "?";
         }
-        bool empty = stars == 0 && name.empty() && suffix.empty();
-        out.reserve(out.size() + 1 + stars + name.size() + suffix.size());
-        if (space && !empty) out += ' ';
-        out.append(stars, '*');
-        out += name;
-        out += suffix;
+        if (space && !d.empty()) out += ' ';
+        out += d;
         return out;
     }
 

@@ -134,6 +134,7 @@ struct Subst {
                 AType x = AType::simple(AType::Resolved);
                 x.resolved = make_ref_count_ptr<const Type>(it->second.type);
                 x.vol = t.vol;
+                x.konst = it->second.konst || t.konst;  // `const T` with `T = const int`
                 return x;
             }
             case AType::Class: r.name = rename(t.name); return r;
@@ -144,7 +145,16 @@ struct Subst {
                 r.targs = targs(t.targs);  // expands `Args...`
                 return r;
             case AType::Ptr:
-            case AType::Ref: r.inner = make_ref_count_ptr<const AType>(type(*t.inner)); return r;
+            case AType::Ref: {
+                AType in = type(*t.inner);
+                // `T*` with `T = const int`: a pointer to `const`
+                if (in.kind == AType::Resolved && in.konst) r.konst = true;
+                if (in.kind == AType::Array && in.inner && in.inner->kind == AType::Resolved &&
+                    in.inner->konst)
+                    r.konst = true;  // `T (&a)[N]`
+                r.inner = make_ref_count_ptr<const AType>(std::move(in));
+                return r;
+            }
             case AType::Decltype: r.len_expr = share(expr(*t.len_expr)); return r;
             case AType::TypeOp: r.targs = targs(t.targs); return r;
             case AType::Auto: r.targs = targs(t.targs); return r;
@@ -1168,8 +1178,10 @@ std::vector<TemplateValue> Sema::template_values(const std::vector<TemplateParam
                 }
                 TemplateValue v;
                 v.is_type = p.is_type;
-                if (p.is_type) v.type = resolve_type(args[j].type, span);
-                else {
+                if (p.is_type) {
+                    v.type = resolve_type(args[j].type, span);
+                    v.konst = atype_const(args[j].type);
+                } else {
                     v.value = const_value(*args[j].value);
                     v.type = value_type(p);
                 }
@@ -1191,6 +1203,7 @@ std::vector<TemplateValue> Sema::template_values(const std::vector<TemplateParam
         if (p.is_type) {
             if (!a.is_type) fail("template argument " + std::to_string(i + 1) + " of `" + what + "` must be a type", span);
             v.type = resolve_type(a.type, span);
+            v.konst = atype_const(a.type);
             // `void` is fine (`std::plus<>`, `std::function<void()>`); objects of type `void` are rejected
             // later
             if ((v.type.is(TypeKind::Ref) && !allow_refs) || v.type.is(TypeKind::Ostream)) {
@@ -1219,7 +1232,7 @@ std::string Sema::template_key(const std::vector<TemplateValue>& vals) const {
             k += "P" + std::to_string(vals[i].elems.size());
             if (!vals[i].elems.empty()) k += "_" + template_key(vals[i].elems);
         } else if (vals[i].is_type) {
-            k += type_code(vals[i].type);
+            k += (vals[i].konst ? "K" : "") + type_code(vals[i].type);
         } else {
             k += vals[i].value < 0 ? "m" + std::to_string(-vals[i].value) : std::to_string(vals[i].value);
         }
@@ -1227,12 +1240,25 @@ std::string Sema::template_key(const std::vector<TemplateValue>& vals) const {
     return k;
 }
 
-std::string Sema::template_display(const std::string& name, const std::vector<TemplateValue>& v) const {
+std::string Sema::template_display(const std::string& name, const std::vector<TemplateValue>& v,
+                                   const std::vector<TemplateParam>* params) const {
     std::vector<TemplateValue> vals = flatten(v);
+    // `size_t N`: unsigned (`span<int, 18446744073709551615>` for `dynamic_extent`, as g++ shows it)
+    auto is_unsigned_param = [&](size_t i) {
+        if (!params || vals.size() != v.size() || i >= params->size()) return false;
+        const TemplateParam& p = (*params)[i];
+        return !p.is_type && !p.is_pack && p.value_type.kind == ast::AType::PrimT &&
+               is_unsigned(p.value_type.prim);
+    };
     std::string d = name + "<";
     for (size_t i = 0; i < vals.size(); ++i) {
         if (i) d += ", ";
-        d += vals[i].is_type ? type_name(vals[i].type) : std::to_string(vals[i].value);
+        if (vals[i].is_type)
+            d += (vals[i].konst ? "const " : "") + type_name(vals[i].type);
+        else if (is_unsigned_param(i))
+            d += std::to_string(static_cast<uint64_t>(vals[i].value));
+        else
+            d += std::to_string(vals[i].value);
     }
     return d + ">";
 }
@@ -1259,7 +1285,7 @@ ClassId Sema::instantiate_class(const std::string& name, const std::vector<Templ
     while (class_ids_.count(c_name)) c_name += "_";
     ClassId id = classes_.size();
     Class c;
-    c.name = template_display(name, vals);
+    c.name = template_display(name, vals, ct.params);
     c.ns = ns_of(name);
     c.c_name = c_name;
     c.key = c_name;
@@ -1615,6 +1641,16 @@ bool Sema::deduce(const AType& pattern, const Type& arg, const std::set<std::str
             if (!a.is(TypeKind::Ptr)) return !mentions_tparam(pattern);
             return deduce(*pattern.inner, a.elem(), fixed, b, false);
         }
+        case AType::Array: {  // `T (&a)[N]`: element type and length of the array
+            if (!arg.is(TypeKind::Array)) return !mentions_tparam(pattern);
+            if (!pattern.len_param.empty() && !fixed.count(pattern.len_param)) {
+                int64_t n = static_cast<int64_t>(arg.len);
+                auto it = b.find(pattern.len_param);
+                if (it != b.end() && (it->second.is_type || it->second.value != n)) return false;
+                b[pattern.len_param] = TemplateValue{false, Type{}, n, false, {}};
+            }
+            return deduce(*pattern.inner, arg.elem(), fixed, b, false);
+        }
         case AType::TemplateId: {
             if (!arg.is_class()) return !mentions_tparam(pattern);
             const Class& c = classes_[arg.cls];
@@ -1675,7 +1711,8 @@ std::optional<std::vector<TemplateValue>> Sema::deduce_args(const std::vector<Pa
             if (targs[i].is_type != params[i].is_type) {
                 ok = false;
             } else if (targs[i].is_type) {
-                b[params[i].name] = TemplateValue{true, resolve_type(targs[i].type, span), 0, false, {}};
+                b[params[i].name] = TemplateValue{true, resolve_type(targs[i].type, span), 0, false,
+                                                  {},   atype_const(targs[i].type)};
             } else {
                 b[params[i].name] =
                     TemplateValue{false, value_type(params[i]), const_value(*targs[i].value), false, {}};

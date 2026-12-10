@@ -278,24 +278,26 @@ std::optional<FnId> Sema::converting_ctor(const TExprP& e, ClassId cls) const {
 /// Can `e` (of another class) become a `cls` through a constructor: one that takes `e`'s
 /// class or a base of it (`const_iterator(const iterator& it)`), or a constructor template
 /// such as `template <typename F> function(F f)`? A template is instantiated only when the
-/// conversion is actually made (`convert_to_class`).
+/// conversion is actually made (`convert_to_class`). For an array `e`, only a constructor
+/// template that takes an array (`template <size_t N> span(T (&arr)[N])`).
 bool Sema::template_converts(const TExprP& e, ClassId cls) const {
-    if (!e->ty.is_class()) return false;
-    for (FnId f : classes_[cls].ctors) {
-        const Func& fn = funcs_[f];
-        if (fn.is_explicit || fn.params.empty()) continue;
-        if (!std::all_of(fn.params.begin() + 1, fn.params.end(),
-                         [](const Param& p) { return p.def != nullptr; }))
-            continue;
-        const Type& pt = fn.params[0].ty;
-        const Type& p = pt.is(TypeKind::Ref) ? pt.elem() : pt;
-        if (!p.is_class() || p.cls == cls) continue;  // copy and move constructors do not convert
-        if (p.cls != e->ty.cls && !is_derived(e->ty.cls, p.cls)) continue;
-        bool movable = !e->lvalue || e->xvalue;
-        if (pt.is(TypeKind::Ref) && pt.rvalue && !movable) continue;
-        if (pt.is(TypeKind::Ref) && !pt.rvalue && !pt.konst && (e->konst || movable)) continue;
-        return true;
-    }
+    if (!e->ty.is_class() && !e->ty.is(TypeKind::Array)) return false;
+    if (e->ty.is_class())
+        for (FnId f : classes_[cls].ctors) {
+            const Func& fn = funcs_[f];
+            if (fn.is_explicit || fn.params.empty()) continue;
+            if (!std::all_of(fn.params.begin() + 1, fn.params.end(),
+                             [](const Param& p) { return p.def != nullptr; }))
+                continue;
+            const Type& pt = fn.params[0].ty;
+            const Type& p = pt.is(TypeKind::Ref) ? pt.elem() : pt;
+            if (!p.is_class() || p.cls == cls) continue;  // copy and move constructors do not convert
+            if (p.cls != e->ty.cls && !is_derived(e->ty.cls, p.cls)) continue;
+            bool movable = !e->lvalue || e->xvalue;
+            if (pt.is(TypeKind::Ref) && pt.rvalue && !movable) continue;
+            if (pt.is(TypeKind::Ref) && !pt.rvalue && !pt.konst && (e->konst || movable)) continue;
+            return true;
+        }
     for (const MemberTemplate& mt : classes_[cls].member_templates) {
         if (!mt.is_ctor) continue;
         const ast::CtorDecl* c = mt.def_ctor ? mt.def_ctor : mt.ctor;
@@ -306,6 +308,7 @@ bool Sema::template_converts(const TExprP& e, ClassId cls) const {
             continue;
         const ast::AType* t = &c->params[0].ty;
         if (t->kind == ast::AType::Ref) t = t->inner.get();
+        if (!e->ty.is_class() && t->kind != ast::AType::Array) continue;
         if (t->kind == ast::AType::TParam) {
             if (std::ranges::any_of(
                     tps, [&](const ast::TemplateParam& p) { return p.name == t->name && !p.is_pack; }))
@@ -324,6 +327,17 @@ bool Sema::template_converts(const TExprP& e, ClassId cls) const {
 
 /// Temporary object `cls(e)` through a converting constructor.
 TExprP Sema::convert_to_class(const TExprP& e, ClassId cls, Span span) {
+    // `template_converts` does not check constraints: when no constructor template fits, the
+    // copy constructor would ask for the same conversion again
+    std::string key = std::to_string(cls) + ":" + type_code(e->ty);
+    if (!converting_.insert(key).second) {
+        fail("no constructor of `" + classes_[cls].name + "` converts `" + type_name(e->ty) + "`", span);
+    }
+    struct Done {
+        std::set<std::string>& s;
+        std::string k;
+        ~Done() { s.erase(k); }
+    } done{converting_, key};
     auto c = mk(TKind::Construct, Type::class_(cls));
     c->cls = cls;
     c->init = ctor_init(cls, {e}, false, span);
@@ -472,7 +486,9 @@ std::optional<int> Sema::rank(const TExprP& e, const Type& to) const {
                     if (is_derived(et.cls, t.cls)) return 2;
                     return template_converts(e, t.cls) ? std::optional<int>(3) : std::nullopt;
                 }
-                if (t.is_class()) return converting_ctor(e, t.cls) ? std::optional<int>(3) : std::nullopt;
+                if (t.is_class())
+                    return converting_ctor(e, t.cls) || template_converts(e, t.cls) ? std::optional<int>(3)
+                                                                                    : std::nullopt;
                 if (t.is_scalar() && (et.is_scalar() || et.is(TypeKind::Array))) return rank(e, t);
                 return std::nullopt;
             }
@@ -484,13 +500,16 @@ std::optional<int> Sema::rank(const TExprP& e, const Type& to) const {
                 if (t.cls == et.cls) return 0;
                 return 2;
             }
-            if (t.is_class() && c && converting_ctor(e, t.cls)) return 3;  // user-defined conversion
+            if (t.is_class() && c && (converting_ctor(e, t.cls) || template_converts(e, t.cls)))
+                return 3;  // user-defined conversion
             if (t == et && e->lvalue && !e->xvalue && const_ok) return 0;
             if (c && t.is_scalar() && (et.is_scalar() || et.is(TypeKind::Array))) return rank(e, t);  // temporary value
             return std::nullopt;
         }
         case TypeKind::Class:
-            if (!et.is_class()) return converting_ctor(e, to.cls) ? std::optional<int>(3) : std::nullopt;
+            if (!et.is_class())
+                return converting_ctor(e, to.cls) || template_converts(e, to.cls) ? std::optional<int>(3)
+                                                                                  : std::nullopt;
             if (et.cls == to.cls) return 0;
             if (is_derived(et.cls, to.cls)) return 2;
             return template_converts(e, to.cls) ? std::optional<int>(3) : std::nullopt;
@@ -592,7 +611,8 @@ TArg Sema::convert_arg(const TExprP& e, const Type& to, Span span) {
             span);
     }
     if (const Type& target = to.is(TypeKind::Ref) ? to.elem() : to;
-        target.is_class() && !e->ty.is_class() && converting_ctor(e, target.cls)) {
+        target.is_class() && !e->ty.is_class() &&
+        (converting_ctor(e, target.cls) || template_converts(e, target.cls))) {
         return convert_arg(convert_to_class(e, target.cls, span), to, span);
     }
     if (const Type& target = to.is(TypeKind::Ref) ? to.elem() : to;

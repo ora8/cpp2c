@@ -54,7 +54,8 @@ struct AType {
     ref_count_ptr<const Type> resolved;   // Resolved
     Kind kind = Void;
     Prim prim = Prim::Int;                // PrimT
-    bool konst = false;                   // Ptr/Ref: target is `const`
+    bool konst = false;                   // Ptr/Ref: target is `const`; other kinds in template
+                                          // arguments: the type itself is `const` (`span<const int>`)
     bool rvalue = false;                  // Ref: `T&&`
     bool vol = false;  // the object of this type is `volatile` (pointee volatility is ignored)
     bool paren = false;  // Decltype: the expression is in parentheses (`decltype((x))`: a reference)

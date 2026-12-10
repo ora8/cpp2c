@@ -1403,7 +1403,7 @@ std::string Sema::type_code(const Type& t) const {
             }
             return "?";
         case TypeKind::Class: return classes_[t.cls].c_name;
-        case TypeKind::Ptr: return type_code(*t.inner) + "p";
+        case TypeKind::Ptr: return (t.konst ? "c" : "") + type_code(*t.inner) + "p";
         case TypeKind::Ref: return (t.konst ? "c" : "") + type_code(*t.inner) + (t.rvalue ? "rr" : "r");
         case TypeKind::Array: return type_code(*t.inner) + "a";
         case TypeKind::Ostream: return "os";

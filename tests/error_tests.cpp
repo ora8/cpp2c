@@ -641,10 +641,10 @@ TEST(containers) {
            "no matching `operator<` for `S` and `S` (in the instantiation of `less<S>`)");
     expect("#include <unordered_map>\nint main() { std::unordered_map<int, int> m; m.at(1, 2); }",
            "no matching overload of `at` for (int, int)");
-    expect("#include <span>\n", "standard header <span> is not supported");
+    expect("#include <any>\n", "standard header <any> is not supported");
     expect("#include <variant>\n",
            "<utility>, <array>, <deque>, <list>, <map>, <set>, <unordered_map>, <unordered_set>, "
-           "<queue>, <stack> and some C headers");
+           "<queue>, <stack>, <span> and some C headers");
     expect(
         "#include <unordered_set>\nstruct P { int x; };\nint main() { std::unordered_set<P> s; "
         "s.insert(P{1}); }",
@@ -671,6 +671,31 @@ TEST(unordered_multimap_and_multiset) {
     expect(
         "#include <unordered_set>\nint main() { std::unordered_multiset<int> s; return s.insert(1).second; }",
         "`__uset_iterator<int>` has no member `second`");
+}
+
+TEST(span) {
+    expect(
+        "#include <span>\n#include <vector>\nint main() { const std::vector<int> v{1}; std::span<int> s(v); "
+        "}",
+        "no constructor of `span<int, 18446744073709551615>` converts `vector<int>`");
+    expect(
+        "#include <span>\n#include <vector>\nint main() { std::vector<double> v{1}; std::span<int> s(v); }",
+        "no constructor of `span<int, 18446744073709551615>` converts `vector<double>`");
+    expect("#include <span>\nint main() { int a[3] = {1, 2, 3}; std::span<int, 2> s(a); }",
+           "static assertion failed: the array has the length of the span");
+    expect(
+        "#include <span>\n#include <vector>\nint main() { std::vector<int> v{1}; std::span<const int> s(v); "
+        "s[0] = 2; }",
+        "assignment to a `const` value");
+    expect("#include <span>\nint main() { std::span<int, 2> s; }",
+           "static assertion failed: a span of fixed size is not empty");
+    expect("#include <span>\n#include <vector>\nint main() { std::vector<int> v{1}; std::span s(v); }",
+           "class template `span` needs template arguments");
+    expect("void f(int (*p)[3]) {}\nint main() {}", "pointers to arrays are not supported");
+    expect("template <typename T>\nstruct R { T* p; };\nint main() { const int x = 1; R<int> r{&x}; }",
+           "`const int*` → `int*`: `const` would be lost");
+    CHECK(ok(
+        "template <typename T>\nstruct R { T* p; };\nint main() { const int x = 1; R<const int> r{&x}; }"));
 }
 
 TEST(array) {

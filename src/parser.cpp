@@ -872,7 +872,11 @@ private:
             TemplateArg a;
             if (looks_like_type()) {
                 a.is_type = true;
-                a.type = cast_type();
+                auto [base, k0] = base_type(false);
+                auto [t, k] = declarator_type(base, k0);
+                a.type = std::move(t);
+                // `span<const int>`: a `const` type (for pointers and references `konst` is the target's)
+                if (k && a.type.kind != AType::Ptr && a.type.kind != AType::Ref) a.type.konst = true;
                 if (at(P::LParen)) a.type = function_type(std::move(a.type));
                 else if (at(P::LBracket))
                     a.type = array_suffix(std::move(a.type));  // `decay_t<int[3]>`
@@ -1712,9 +1716,19 @@ private:
             auto [base, k0] = base_type(false);
             auto [ty, k] = declarator_type(base, k0);
             p.is_pack = eat(P::Ellipsis);
-            if (peek().is_ident()) p.name = bump().text;
-            AType full = array_suffix(ty);
-            if (full.kind == AType::Array) ty = AType::wrap(AType::Ptr, *full.inner, k);
+            if (at(P::LParen) && peek(1).is_p(P::Star)) error("pointers to arrays are not supported");
+            if (at(P::LParen) && peek(1).is_p(P::Amp)) {  // `T (&a)[N]`: reference to an array
+                bump();
+                bump();
+                if (peek().is_ident()) p.name = bump().text;
+                expect(P::RParen);
+                if (!at(P::LBracket)) error("`[` expected: only references to arrays are supported here");
+                ty = AType::wrap(AType::Ref, array_suffix(ty), false);
+            } else {
+                if (peek().is_ident()) p.name = bump().text;
+                AType full = array_suffix(ty);
+                if (full.kind == AType::Array) ty = AType::wrap(AType::Ptr, *full.inner, k);
+            }
             p.ty = ty;
             p.konst = k;
             if (eat(P::Assign)) p.def = assign();
