@@ -1,0 +1,168 @@
+// <unordered_set> of cpp2c: `std::unordered_set<T, Hash, Eq>`, written in the C++ subset
+// that cpp2c itself translates. The hash table (<bits/hashtable>) works like the one of
+// libstdc++, so the elements come out in the same order as with g++.
+#pragma once
+
+#include <bits/hashtable>
+#include <functional>
+#include <initializer_list>
+#include <utility>
+
+/// Iterator of `unordered_set` (also its `const_iterator`: the elements cannot be changed).
+template <typename T>
+class __uset_iterator {
+public:
+    __uset_iterator() : node_(nullptr) {}
+    explicit __uset_iterator(__hash_node_base* n) : node_(n) {}
+
+    const T& operator*() const { return static_cast<__hash_node<T>*>(node_)->value; }
+    const T* operator->() const { return &static_cast<__hash_node<T>*>(node_)->value; }
+    __uset_iterator& operator++() {
+        node_ = node_->next;
+        return *this;
+    }
+    __uset_iterator operator++(int) {
+        __uset_iterator old = *this;
+        node_ = node_->next;
+        return old;
+    }
+    bool operator==(const __uset_iterator& o) const { return node_ == o.node_; }
+    bool operator!=(const __uset_iterator& o) const { return node_ != o.node_; }
+
+    __hash_node_base* node_;
+};
+
+template <typename T, typename Hash = hash<T>, typename Eq = equal_to<T>>
+class unordered_set {
+public:
+    using key_type = T;
+    using value_type = T;
+    using iterator = __uset_iterator<T>;
+    using const_iterator = __uset_iterator<T>;
+
+    unordered_set() {}
+    explicit unordered_set(size_t bucket_hint) { t_.init_buckets(bucket_hint); }
+    unordered_set(initializer_list<T> list) {
+        for (const T& x : list) insert(x);
+    }
+    unordered_set(const unordered_set& other) { assign(other); }
+    unordered_set(unordered_set&& other) { t_.exchange(other.t_); }
+    ~unordered_set() { destroy_nodes(); }
+
+    unordered_set& operator=(const unordered_set& other) {
+        if (this != &other) assign(other);
+        return *this;
+    }
+    unordered_set& operator=(unordered_set&& other) {
+        if (this != &other) {
+            clear();
+            t_.exchange(other.t_);
+        }
+        return *this;
+    }
+
+    size_t size() const { return t_.size(); }
+    bool empty() const { return t_.size() == 0; }
+    size_t bucket_count() const { return t_.bucket_count(); }
+    size_t bucket(const T& value) const { return hash_(value) % t_.bucket_count(); }
+    float load_factor() const { return static_cast<float>(t_.size()) / static_cast<float>(t_.bucket_count()); }
+    float max_load_factor() const { return 1.0f; }
+
+    iterator begin() const { return iterator(t_.first()); }
+    iterator end() const { return iterator(nullptr); }
+    iterator cbegin() const { return iterator(t_.first()); }
+    iterator cend() const { return iterator(nullptr); }
+
+    iterator find(const T& value) const { return iterator(find_node(value)); }
+    size_t count(const T& value) const { return find_node(value) != nullptr ? 1 : 0; }
+    bool contains(const T& value) const { return find_node(value) != nullptr; }
+
+    pair<iterator, bool> insert(const T& value) {
+        const size_t code = hash_(value);
+        __hash_node_base* prev = find_before(value, code);
+        if (prev != nullptr) return pair<iterator, bool>(iterator(prev->next), false);
+        return pair<iterator, bool>(iterator(t_.insert_unique_node(code, new __hash_node<T>(value))), true);
+    }
+    template <typename... Args>
+    pair<iterator, bool> emplace(Args... args) {
+        return insert(T(args...));
+    }
+
+    iterator erase(iterator pos) {
+        __hash_node_base* n = pos.node_;
+        __hash_node_base* next = n->next;
+        t_.unlink(t_.before(n), n);
+        delete node(n);
+        return iterator(next);
+    }
+    size_t erase(const T& value) {
+        __hash_node_base* prev = find_before(value, hash_(value));
+        if (prev == nullptr) return 0;
+        __hash_node_base* n = prev->next;
+        t_.unlink(prev, n);
+        delete node(n);
+        return 1;
+    }
+    void clear() {
+        destroy_nodes();
+        t_.reset();
+    }
+
+    void rehash(size_t n) { t_.rehash(n); }
+    void reserve(size_t n) { t_.rehash(n); }
+
+private:
+    static __hash_node<T>* node(__hash_node_base* n) { return static_cast<__hash_node<T>*>(n); }
+
+    /// The node before the one with `value` (whose hash is `code`), or null.
+    __hash_node_base* find_before(const T& value, size_t code) const {
+        const size_t bkt = code % t_.bucket_count();
+        __hash_node_base* prev = t_.bucket_before(bkt);
+        if (prev == nullptr) return nullptr;
+        for (__hash_node_base* p = prev->next;; p = p->next) {
+            if (p->hash == code && eq_(value, node(p)->value)) return prev;
+            if (t_.ends_bucket(p, bkt)) return nullptr;
+            prev = p;
+        }
+    }
+    __hash_node_base* find_node(const T& value) const {
+        __hash_node_base* prev = find_before(value, hash_(value));
+        return prev != nullptr ? prev->next : nullptr;
+    }
+
+    void destroy_nodes() {
+        __hash_node_base* p = t_.first();
+        while (p != nullptr) {
+            __hash_node_base* next = p->next;
+            delete node(p);
+            p = next;
+        }
+    }
+
+    /// A copy of `other` with its bucket count and the same order of the elements.
+    void assign(const unordered_set& other) {
+        destroy_nodes();
+        t_.assign_layout(other.t_);
+        for (__hash_node_base* p = other.t_.first(); p != nullptr; p = p->next) {
+            __hash_node<T>* n = new __hash_node<T>(node(p)->value);
+            n->hash = p->hash;
+            t_.append(n);
+        }
+    }
+
+    __hashtable t_;
+    Hash hash_;
+    Eq eq_;
+};
+
+template <typename T, typename H, typename E>
+bool operator==(const unordered_set<T, H, E>& a, const unordered_set<T, H, E>& b) {
+    if (a.size() != b.size()) return false;
+    for (const T& x : a)
+        if (!b.contains(x)) return false;
+    return true;
+}
+template <typename T, typename H, typename E>
+bool operator!=(const unordered_set<T, H, E>& a, const unordered_set<T, H, E>& b) {
+    return !(a == b);
+}

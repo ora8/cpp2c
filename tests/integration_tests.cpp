@@ -2976,6 +2976,96 @@ TEST(unordered_map) {
     )cpp");
 }
 
+TEST(unordered_set) {
+    like_gpp("unordered_set", R"cpp(#include <iostream>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+                                    enum class Fruit { Apple, Pear, Plum };
+
+                                    struct Point {
+                                        int x, y;
+                                        bool operator==(const Point& o) const { return x == o.x && y == o.y; }
+                                    };
+                                    struct PointHash {
+                                        size_t operator()(const Point& p) const { return std::hash<int>()(p.x) * 31 + std::hash<int>()(p.y); }
+                                    };
+
+                                    template <typename S>
+                                    void show(const S& s) {
+                                        for (const auto& x : s) std::cout << x << " ";
+                                        std::cout << "| " << s.size() << " " << s.bucket_count() << "\n";
+                                    }
+
+                                    int main() {
+                                        std::unordered_set<int> a{5, 3, 17, 3, 42, 8, 5};
+                                        show(a);
+                                        for (int i = 0; i < 50; ++i) a.insert(i * 13 % 97);
+                                        show(a);
+                                        auto r = a.insert(42);
+                                        std::cout << r.second << *r.first << "\n";
+                                        std::cout << a.erase(13) << a.erase(1000) << a.count(26) << a.contains(13) << "\n";
+                                        for (auto it = a.begin(); it != a.end();) {
+                                            if (*it % 2)
+                                                it = a.erase(it);
+                                            else
+                                                ++it;
+                                        }
+                                        show(a);
+                                        std::unordered_set<std::string> words;
+                                        std::vector<std::string> ws{"to", "be",   "or", "not", "to",
+                                                                    "be", "that", "is", "the", "question"};
+                                        for (const auto& w : ws) words.insert(w);
+                                        show(words);
+                                        words.emplace("whether");
+                                        words.reserve(64);
+                                        show(words);
+                                        std::unordered_set<std::string> copy = words;
+                                        copy.erase("to");
+                                        std::cout << (copy == words) << (copy != words) << copy.size() << "\n";
+                                        show(copy);
+                                        std::unordered_set<std::string> moved = std::move(copy);
+                                        std::cout << moved.size() << copy.size() << copy.empty() << "\n";
+                                        copy = moved;
+                                        show(copy);
+                                        std::unordered_set<char> letters;
+                                        for (char c : std::string("mississippi")) letters.insert(c);
+                                        show(letters);
+                                        std::unordered_set<double> ds{0.5, -1.25, 3e8, 0.0};
+                                        show(ds);
+                                        std::unordered_set<Fruit> fruits{Fruit::Plum, Fruit::Apple};
+                                        std::cout << fruits.count(Fruit::Pear) << fruits.count(Fruit::Plum) << "\n";
+                                        std::unordered_set<Point, PointHash> pts{{1, 2}, {2, 1}, {1, 2}};
+                                        for (const auto& p : pts) std::cout << p.x << p.y << " ";
+                                        std::cout << pts.size() << "\n";
+                                        std::unordered_set<int>::iterator f = a.find(26);
+                                        std::cout << (f != a.end()) << (a.find(27) == a.end()) << "\n";
+                                        a.clear();
+                                        show(a);
+                                        a.insert(7);
+                                        show(a);
+                                        std::unordered_set<int> hinted(100);
+                                        hinted.insert(1);
+                                        show(hinted);
+                                    }
+    )cpp");
+    like_gpp("swap", R"cpp(#include <iostream>
+#include <string>
+#include <utility>
+#include <vector>
+                           int main() {
+                               int a = 1, b = 2;
+                               std::swap(a, b);
+                               std::string s = "left", t = "right";
+                               std::swap(s, t);
+                               std::vector<int> v{1, 2, 3}, w{9};
+                               std::swap(v, w);
+                               std::cout << a << b << s << t << v.size() << w.size() << "\n";
+                           }
+    )cpp");
+}
+
 TEST(unordered_map_and_set_keys) {
     like_gpp("unordered_map_keys",
              R"cpp(#include <iostream>

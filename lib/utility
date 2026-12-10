@@ -1,6 +1,14 @@
-// <utility> of cpp2c: `std::pair` and `std::make_pair`, written in the C++ subset that cpp2c
-// itself translates. (`std::move`, `std::forward` and `std::swap` are built into cpp2c.)
+// <utility> of cpp2c: `std::pair`, `std::make_pair` and `std::swap`, written in the C++
+// subset that cpp2c itself translates. (`std::move` and `std::forward` are built into cpp2c.)
 #pragma once
+
+/// Exchanges `a` and `b` by moving.
+template <typename T>
+void swap(T& a, T& b) {
+    T tmp = std::move(a);
+    a = std::move(b);
+    b = std::move(tmp);
+}
 
 template <typename T1, typename T2>
 struct pair {

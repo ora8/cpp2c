@@ -1,82 +1,13 @@
 // <unordered_map> of cpp2c: `std::unordered_map<K, V, Hash, Eq>`, written in the C++ subset
-// that cpp2c itself translates.
-//
-// The hash table works like the one of libstdc++ (GCC), so the elements come out in the
-// same order there and here: the same hash values (<bits/hash>), the same prime bucket
-// counts, the same growth (when the elements outnumber the buckets) and the same layout.
-// All nodes form one singly linked list that starts after `before_`; `buckets_[b]` points
-// to the node *before* the first node of bucket `b` (or is null), so a bucket's nodes
-// follow each other in the list. A new key goes to the front of its bucket, or to the
-// front of the whole list if its bucket is empty. The maximum load factor is always 1.
+// that cpp2c itself translates. The hash table (<bits/hashtable>) works like the one of
+// libstdc++, so the elements come out in the same order as with g++.
 #pragma once
 
+#include <bits/hashtable>
 #include <functional>
 #include <initializer_list>
 #include <stdexcept>
 #include <utility>
-
-struct __hash_node_base {
-    __hash_node_base* next;
-};
-
-template <typename K, typename V>
-struct __hash_node : public __hash_node_base {
-    pair<const K, V> value;
-    size_t hash;
-    __hash_node(const K& k, const V& v) : value(k, v), hash(0) {}
-};
-
-/// libstdc++'s `_Prime_rehash_policy::_M_next_bkt`: the bucket count for at least `n`
-/// buckets; stores the element count that makes the table grow again in `next_resize`.
-inline size_t __hash_next_bucket_count(size_t n, size_t& next_resize) {
-    static const unsigned char fast[] = {2, 2, 2, 3, 5, 5, 7, 7, 11, 11, 11, 11, 13, 13};
-    if (n < 14) {
-        if (n == 0) return 1;
-        next_resize = fast[n];
-        return fast[n];
-    }
-    static const unsigned primes[] = {
-        2u, 3u, 5u, 7u, 11u, 13u, 17u, 19u, 23u, 29u, 31u, 37u, 41u, 43u, 47u, 53u, 59u, 61u,
-        67u, 71u, 73u, 79u, 83u, 89u, 97u, 103u, 109u, 113u, 127u, 137u, 139u, 149u, 157u, 167u,
-        179u, 193u, 199u, 211u, 227u, 241u, 257u, 277u, 293u, 313u, 337u, 359u, 383u, 409u,
-        439u, 467u, 503u, 541u, 577u, 619u, 661u, 709u, 761u, 823u, 887u, 953u, 1031u, 1109u,
-        1193u, 1289u, 1381u, 1493u, 1613u, 1741u, 1879u, 2029u, 2179u, 2357u, 2549u, 2753u,
-        2971u, 3209u, 3469u, 3739u, 4027u, 4349u, 4703u, 5087u, 5503u, 5953u, 6427u, 6949u,
-        7517u, 8123u, 8783u, 9497u, 10273u, 11113u, 12011u, 12983u, 14033u, 15173u, 16411u,
-        17749u, 19183u, 20753u, 22447u, 24281u, 26267u, 28411u, 30727u, 33223u, 35933u, 38873u,
-        42043u, 45481u, 49201u, 53201u, 57557u, 62233u, 67307u, 72817u, 78779u, 85229u, 92203u,
-        99733u, 107897u, 116731u, 126271u, 136607u, 147793u, 159871u, 172933u, 187091u, 202409u,
-        218971u, 236897u, 256279u, 277261u, 299951u, 324503u, 351061u, 379787u, 410857u,
-        444487u, 480881u, 520241u, 562841u, 608903u, 658753u, 712697u, 771049u, 834181u,
-        902483u, 976369u, 1056323u, 1142821u, 1236397u, 1337629u, 1447153u, 1565659u, 1693859u,
-        1832561u, 1982627u, 2144977u, 2320627u, 2510653u, 2716249u, 2938679u, 3179303u,
-        3439651u, 3721303u, 4026031u, 4355707u, 4712381u, 5098259u, 5515729u, 5967347u,
-        6456007u, 6984629u, 7556579u, 8175383u, 8844859u, 9569143u, 10352717u, 11200489u,
-        12117689u, 13109983u, 14183539u, 15345007u, 16601593u, 17961079u, 19431899u, 21023161u,
-        22744717u, 24607243u, 26622317u, 28802401u, 31160981u, 33712729u, 36473443u, 39460231u,
-        42691603u, 46187573u, 49969847u, 54061849u, 58488943u, 63278561u, 68460391u, 74066549u,
-        80131819u, 86693767u, 93793069u, 101473717u, 109783337u, 118773397u, 128499677u,
-        139022417u, 150406843u, 162723577u, 176048909u, 190465427u, 206062531u, 222936881u,
-        241193053u, 260944219u, 282312799u, 305431229u, 330442829u, 357502601u, 386778277u,
-        418451333u, 452718089u, 489790921u, 529899637u, 573292817u, 620239453u, 671030513u,
-        725980837u, 785430967u, 849749479u, 919334987u, 994618837u, 1076067617u, 1164186217u,
-        1259520799u, 1362662261u, 1474249943u, 1594975441u, 1725587117u, 1866894511u,
-        2019773507u, 2185171673u, 2364114217u, 2557710269u, 2767159799u, 2993761039u,
-        3238918481u, 3504151727u, 3791104843u, 4101556399u, 4294967291u,
-    };
-    const size_t last = sizeof(primes) / sizeof(primes[0]) - 1;
-    size_t lo = 6;
-    size_t hi = last;
-    while (lo < hi) {  // the first prime not below `n`
-        const size_t mid = lo + (hi - lo) / 2;
-        if (primes[mid] < n)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
-    next_resize = lo == last ? static_cast<size_t>(-1) : primes[lo];
-    return primes[lo];
-}
 
 template <typename K, typename V>
 class __umap_iterator {
@@ -84,8 +15,8 @@ public:
     __umap_iterator() : node_(nullptr) {}
     explicit __umap_iterator(__hash_node_base* n) : node_(n) {}
 
-    pair<const K, V>& operator*() const { return static_cast<__hash_node<K, V>*>(node_)->value; }
-    pair<const K, V>* operator->() const { return &static_cast<__hash_node<K, V>*>(node_)->value; }
+    pair<const K, V>& operator*() const { return static_cast<__hash_node<pair<const K, V>>*>(node_)->value; }
+    pair<const K, V>* operator->() const { return &static_cast<__hash_node<pair<const K, V>>*>(node_)->value; }
     __umap_iterator& operator++() {
         node_ = node_->next;
         return *this;
@@ -108,8 +39,12 @@ public:
     explicit __umap_const_iterator(__hash_node_base* n) : node_(n) {}
     __umap_const_iterator(const __umap_iterator<K, V>& it) : node_(it.node_) {}
 
-    const pair<const K, V>& operator*() const { return static_cast<__hash_node<K, V>*>(node_)->value; }
-    const pair<const K, V>* operator->() const { return &static_cast<__hash_node<K, V>*>(node_)->value; }
+    const pair<const K, V>& operator*() const {
+        return static_cast<__hash_node<pair<const K, V>>*>(node_)->value;
+    }
+    const pair<const K, V>* operator->() const {
+        return &static_cast<__hash_node<pair<const K, V>>*>(node_)->value;
+    }
     __umap_const_iterator& operator++() {
         node_ = node_->next;
         return *this;
@@ -134,41 +69,14 @@ public:
     using iterator = __umap_iterator<K, V>;
     using const_iterator = __umap_const_iterator<K, V>;
 
-    unordered_map() : before_(new __hash_node_base), buckets_(nullptr), bucket_count_(1), size_(0), next_resize_(0) {
-        before_->next = nullptr;
-        buckets_ = new __hash_node_base*[1]();
-    }
-    explicit unordered_map(size_t bucket_hint)
-        : before_(new __hash_node_base), buckets_(nullptr), bucket_count_(1), size_(0), next_resize_(0) {
-        before_->next = nullptr;
-        bucket_count_ = __hash_next_bucket_count(bucket_hint, next_resize_);
-        buckets_ = new __hash_node_base*[bucket_count_]();
-    }
-    unordered_map(initializer_list<pair<const K, V>> list)
-        : before_(new __hash_node_base), buckets_(nullptr), bucket_count_(1), size_(0), next_resize_(0) {
-        before_->next = nullptr;
-        buckets_ = new __hash_node_base*[1]();
+    unordered_map() {}
+    explicit unordered_map(size_t bucket_hint) { t_.init_buckets(bucket_hint); }
+    unordered_map(initializer_list<pair<const K, V>> list) {
         for (const pair<const K, V>& x : list) insert(x);
     }
-    unordered_map(const unordered_map& other)
-        : before_(new __hash_node_base), buckets_(nullptr), bucket_count_(1), size_(0), next_resize_(0) {
-        before_->next = nullptr;
-        buckets_ = new __hash_node_base*[1]();
-        assign(other);
-    }
-    unordered_map(unordered_map&& other)
-        : before_(other.before_),
-          buckets_(other.buckets_),
-          bucket_count_(other.bucket_count_),
-          size_(other.size_),
-          next_resize_(other.next_resize_) {
-        other.reset_empty();
-    }
-    ~unordered_map() {
-        destroy_nodes();
-        delete[] buckets_;
-        delete before_;
-    }
+    unordered_map(const unordered_map& other) { assign(other); }
+    unordered_map(unordered_map&& other) { t_.exchange(other.t_); }
+    ~unordered_map() { destroy_nodes(); }
 
     unordered_map& operator=(const unordered_map& other) {
         if (this != &other) assign(other);
@@ -176,31 +84,24 @@ public:
     }
     unordered_map& operator=(unordered_map&& other) {
         if (this != &other) {
-            destroy_nodes();
-            delete[] buckets_;
-            delete before_;
-            before_ = other.before_;
-            buckets_ = other.buckets_;
-            bucket_count_ = other.bucket_count_;
-            size_ = other.size_;
-            next_resize_ = other.next_resize_;
-            other.reset_empty();
+            clear();
+            t_.exchange(other.t_);
         }
         return *this;
     }
 
-    size_t size() const { return size_; }
-    bool empty() const { return size_ == 0; }
-    size_t bucket_count() const { return bucket_count_; }
-    size_t bucket(const K& key) const { return hash_(key) % bucket_count_; }
-    float load_factor() const { return static_cast<float>(size_) / static_cast<float>(bucket_count_); }
+    size_t size() const { return t_.size(); }
+    bool empty() const { return t_.size() == 0; }
+    size_t bucket_count() const { return t_.bucket_count(); }
+    size_t bucket(const K& key) const { return hash_(key) % t_.bucket_count(); }
+    float load_factor() const { return static_cast<float>(t_.size()) / static_cast<float>(t_.bucket_count()); }
     float max_load_factor() const { return 1.0f; }
 
-    iterator begin() { return iterator(before_->next); }
+    iterator begin() { return iterator(t_.first()); }
     iterator end() { return iterator(nullptr); }
-    const_iterator begin() const { return const_iterator(before_->next); }
+    const_iterator begin() const { return const_iterator(t_.first()); }
     const_iterator end() const { return const_iterator(nullptr); }
-    const_iterator cbegin() const { return const_iterator(before_->next); }
+    const_iterator cbegin() const { return const_iterator(t_.first()); }
     const_iterator cend() const { return const_iterator(nullptr); }
 
     iterator find(const K& key) { return iterator(find_node(key)); }
@@ -210,10 +111,10 @@ public:
 
     V& operator[](const K& key) {
         const size_t code = hash_(key);
-        const size_t bkt = code % bucket_count_;
-        __hash_node_base* prev = find_before(bkt, key, code);
+        __hash_node_base* prev = find_before(key, code);
         if (prev != nullptr) return node(prev->next)->value.second;
-        return node(insert_unique_node(bkt, code, new __hash_node<K, V>(key, V())))->value.second;
+        __hash_node<pair<const K, V>>* n = new __hash_node<pair<const K, V>>(pair<const K, V>(key, V()));
+        return node(t_.insert_unique_node(code, n))->value.second;
     }
     V& at(const K& key) {
         __hash_node_base* n = find_node(key);
@@ -228,155 +129,66 @@ public:
 
     pair<iterator, bool> insert(const pair<const K, V>& value) {
         const size_t code = hash_(value.first);
-        const size_t bkt = code % bucket_count_;
-        __hash_node_base* prev = find_before(bkt, value.first, code);
+        __hash_node_base* prev = find_before(value.first, code);
         if (prev != nullptr) return pair<iterator, bool>(iterator(prev->next), false);
-        __hash_node<K, V>* n = new __hash_node<K, V>(value.first, value.second);
-        return pair<iterator, bool>(iterator(insert_unique_node(bkt, code, n)), true);
+        __hash_node<pair<const K, V>>* n = new __hash_node<pair<const K, V>>(value);
+        return pair<iterator, bool>(iterator(t_.insert_unique_node(code, n)), true);
     }
     pair<iterator, bool> emplace(const K& key, const V& value) { return insert(pair<const K, V>(key, value)); }
+    pair<iterator, bool> try_emplace(const K& key, const V& value) { return insert(pair<const K, V>(key, value)); }
     pair<iterator, bool> insert_or_assign(const K& key, const V& value) {
         pair<iterator, bool> r = insert(pair<const K, V>(key, value));
         if (!r.second) r.first->second = value;
         return r;
     }
-    pair<iterator, bool> try_emplace(const K& key, const V& value) { return insert(pair<const K, V>(key, value)); }
 
     iterator erase(const_iterator pos) {
         __hash_node_base* n = pos.node_;
         __hash_node_base* next = n->next;
-        const size_t bkt = node(n)->hash % bucket_count_;
-        __hash_node_base* prev = buckets_[bkt];
-        while (prev->next != n) prev = prev->next;
-        erase_node(bkt, prev, n);
+        t_.unlink(t_.before(n), n);
+        delete node(n);
         return iterator(next);
     }
     iterator erase(iterator pos) { return erase(const_iterator(pos)); }
     size_t erase(const K& key) {
-        const size_t code = hash_(key);
-        const size_t bkt = code % bucket_count_;
-        __hash_node_base* prev = find_before(bkt, key, code);
+        __hash_node_base* prev = find_before(key, hash_(key));
         if (prev == nullptr) return 0;
-        erase_node(bkt, prev, prev->next);
+        __hash_node_base* n = prev->next;
+        t_.unlink(prev, n);
+        delete node(n);
         return 1;
     }
     void clear() {
         destroy_nodes();
-        for (size_t i = 0; i < bucket_count_; ++i) buckets_[i] = nullptr;
-        before_->next = nullptr;
-        size_ = 0;
+        t_.reset();
     }
 
-    /// As in libstdc++: at least `n` buckets and enough for the elements, maybe fewer than now.
-    void rehash(size_t n) {
-        const size_t saved = next_resize_;
-        if (n < size_ + 1) n = size_ + 1;
-        n = __hash_next_bucket_count(n, next_resize_);
-        if (n != bucket_count_)
-            rehash_to(n);
-        else
-            next_resize_ = saved;
-    }
-    void reserve(size_t n) { rehash(n); }
+    void rehash(size_t n) { t_.rehash(n); }
+    void reserve(size_t n) { t_.rehash(n); }
 
 private:
-    static __hash_node<K, V>* node(__hash_node_base* n) { return static_cast<__hash_node<K, V>*>(n); }
-    size_t bucket_of(__hash_node_base* n) const { return node(n)->hash % bucket_count_; }
+    static __hash_node<pair<const K, V>>* node(__hash_node_base* n) {
+        return static_cast<__hash_node<pair<const K, V>>*>(n);
+    }
 
-    /// The node before the one with `key` in bucket `bkt`, or null.
-    __hash_node_base* find_before(size_t bkt, const K& key, size_t code) const {
-        __hash_node_base* prev = buckets_[bkt];
+    /// The node before the one with `key` (whose hash is `code`), or null.
+    __hash_node_base* find_before(const K& key, size_t code) const {
+        const size_t bkt = code % t_.bucket_count();
+        __hash_node_base* prev = t_.bucket_before(bkt);
         if (prev == nullptr) return nullptr;
         for (__hash_node_base* p = prev->next;; p = p->next) {
-            if (node(p)->hash == code && eq_(key, node(p)->value.first)) return prev;
-            if (p->next == nullptr || bucket_of(p->next) != bkt) return nullptr;
+            if (p->hash == code && eq_(key, node(p)->value.first)) return prev;
+            if (t_.ends_bucket(p, bkt)) return nullptr;
             prev = p;
         }
     }
     __hash_node_base* find_node(const K& key) const {
-        const size_t code = hash_(key);
-        __hash_node_base* prev = find_before(code % bucket_count_, key, code);
+        __hash_node_base* prev = find_before(key, hash_(key));
         return prev != nullptr ? prev->next : nullptr;
     }
 
-    /// libstdc++'s `_M_need_rehash` for one more element: the new bucket count, or 0.
-    size_t need_rehash() {
-        const size_t wanted = size_ + 1;
-        if (wanted > next_resize_) {
-            const size_t min_buckets = next_resize_ == 0 && wanted < 11 ? 11 : wanted;
-            if (min_buckets >= bucket_count_) {
-                const size_t grown = bucket_count_ * 2;
-                return __hash_next_bucket_count(min_buckets + 1 > grown ? min_buckets + 1 : grown, next_resize_);
-            }
-            next_resize_ = bucket_count_;
-        }
-        return 0;
-    }
-
-    __hash_node_base* insert_unique_node(size_t bkt, size_t code, __hash_node<K, V>* n) {
-        const size_t grow = need_rehash();
-        if (grow != 0) {
-            rehash_to(grow);
-            bkt = code % bucket_count_;
-        }
-        n->hash = code;
-        if (buckets_[bkt] != nullptr) {
-            n->next = buckets_[bkt]->next;
-            buckets_[bkt]->next = n;
-        } else {
-            n->next = before_->next;
-            before_->next = n;
-            if (n->next != nullptr) buckets_[bucket_of(n->next)] = n;
-            buckets_[bkt] = before_;
-        }
-        ++size_;
-        return n;
-    }
-
-    void erase_node(size_t bkt, __hash_node_base* prev, __hash_node_base* n) {
-        __hash_node_base* next = n->next;
-        if (prev == buckets_[bkt]) {
-            const size_t next_bkt = next != nullptr ? bucket_of(next) : 0;
-            if (next == nullptr || next_bkt != bkt) {
-                if (next != nullptr) buckets_[next_bkt] = buckets_[bkt];
-                buckets_[bkt] = nullptr;
-            }
-        } else if (next != nullptr) {
-            const size_t next_bkt = bucket_of(next);
-            if (next_bkt != bkt) buckets_[next_bkt] = prev;
-        }
-        prev->next = next;
-        delete node(n);
-        --size_;
-    }
-
-    void rehash_to(size_t n) {
-        __hash_node_base** fresh = new __hash_node_base*[n]();
-        __hash_node_base* p = before_->next;
-        before_->next = nullptr;
-        size_t first_bkt = 0;
-        while (p != nullptr) {
-            __hash_node_base* next = p->next;
-            const size_t bkt = node(p)->hash % n;
-            if (fresh[bkt] == nullptr) {
-                p->next = before_->next;
-                before_->next = p;
-                fresh[bkt] = before_;
-                if (p->next != nullptr) fresh[first_bkt] = p;
-                first_bkt = bkt;
-            } else {
-                p->next = fresh[bkt]->next;
-                fresh[bkt]->next = p;
-            }
-            p = next;
-        }
-        delete[] buckets_;
-        buckets_ = fresh;
-        bucket_count_ = n;
-    }
-
     void destroy_nodes() {
-        __hash_node_base* p = before_->next;
+        __hash_node_base* p = t_.first();
         while (p != nullptr) {
             __hash_node_base* next = p->next;
             delete node(p);
@@ -384,42 +196,18 @@ private:
         }
     }
 
-    /// Makes this an empty table that owns nothing of before (after a move).
-    void reset_empty() {
-        before_ = new __hash_node_base;
-        before_->next = nullptr;
-        buckets_ = new __hash_node_base*[1]();
-        bucket_count_ = 1;
-        size_ = 0;
-        next_resize_ = 0;
-    }
-
     /// A copy of `other` with its bucket count and the same order of the elements.
     void assign(const unordered_map& other) {
         destroy_nodes();
-        delete[] buckets_;
-        bucket_count_ = other.bucket_count_;
-        next_resize_ = other.next_resize_;
-        buckets_ = new __hash_node_base*[bucket_count_]();
-        size_ = other.size_;
-        __hash_node_base* prev = before_;
-        for (__hash_node_base* p = other.before_->next; p != nullptr; p = p->next) {
-            __hash_node<K, V>* n = new __hash_node<K, V>(node(p)->value.first, node(p)->value.second);
-            n->hash = node(p)->hash;
-            n->next = nullptr;
-            prev->next = n;
-            const size_t bkt = bucket_of(n);
-            if (buckets_[bkt] == nullptr) buckets_[bkt] = prev;
-            prev = n;
+        t_.assign_layout(other.t_);
+        for (__hash_node_base* p = other.t_.first(); p != nullptr; p = p->next) {
+            __hash_node<pair<const K, V>>* n = new __hash_node<pair<const K, V>>(node(p)->value);
+            n->hash = p->hash;
+            t_.append(n);
         }
-        if (prev == before_) before_->next = nullptr;
     }
 
-    __hash_node_base* before_;
-    __hash_node_base** buckets_;
-    size_t bucket_count_;
-    size_t size_;
-    size_t next_resize_;
+    __hashtable t_;
     Hash hash_;
     Eq eq_;
 };

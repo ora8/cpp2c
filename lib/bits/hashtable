@@ -1,0 +1,252 @@
+// The hash table of cpp2c's <unordered_map> and <unordered_set>. It works like the one of
+// libstdc++ (GCC), so the elements come out in the same order there and here: the same
+// hash values (<bits/hash>), the same prime bucket counts, the same growth (when the
+// elements outnumber the buckets) and the same layout. All nodes form one singly linked
+// list that starts after `before_`; `buckets_[b]` points to the node *before* the first
+// node of bucket `b` (or is null), so a bucket's nodes follow each other in the list. A new
+// key goes to the front of its bucket, or to the front of the whole list if its bucket is
+// empty. The maximum load factor is always 1.
+//
+// `__hashtable` keeps the list and the buckets; the containers compare the keys and
+// create and delete the nodes (`__hash_node<T>` with their element).
+#pragma once
+
+#include <utility>
+
+struct __hash_node_base {
+    __hash_node_base* next;
+    size_t hash;  // the hash value of the key
+};
+
+template <typename T>
+struct __hash_node : public __hash_node_base {
+    T value;
+    __hash_node(const T& v) : value(v) {}
+};
+
+/// libstdc++'s `_Prime_rehash_policy::_M_next_bkt`: the bucket count for at least `n`
+/// buckets; stores the element count that makes the table grow again in `next_resize`.
+inline size_t __hash_next_bucket_count(size_t n, size_t& next_resize) {
+    static const unsigned char fast[] = {2, 2, 2, 3, 5, 5, 7, 7, 11, 11, 11, 11, 13, 13};
+    if (n < 14) {
+        if (n == 0) return 1;
+        next_resize = fast[n];
+        return fast[n];
+    }
+    static const unsigned primes[] = {
+        2u, 3u, 5u, 7u, 11u, 13u, 17u, 19u, 23u, 29u, 31u, 37u, 41u, 43u, 47u, 53u, 59u, 61u,
+        67u, 71u, 73u, 79u, 83u, 89u, 97u, 103u, 109u, 113u, 127u, 137u, 139u, 149u, 157u, 167u,
+        179u, 193u, 199u, 211u, 227u, 241u, 257u, 277u, 293u, 313u, 337u, 359u, 383u, 409u,
+        439u, 467u, 503u, 541u, 577u, 619u, 661u, 709u, 761u, 823u, 887u, 953u, 1031u, 1109u,
+        1193u, 1289u, 1381u, 1493u, 1613u, 1741u, 1879u, 2029u, 2179u, 2357u, 2549u, 2753u,
+        2971u, 3209u, 3469u, 3739u, 4027u, 4349u, 4703u, 5087u, 5503u, 5953u, 6427u, 6949u,
+        7517u, 8123u, 8783u, 9497u, 10273u, 11113u, 12011u, 12983u, 14033u, 15173u, 16411u,
+        17749u, 19183u, 20753u, 22447u, 24281u, 26267u, 28411u, 30727u, 33223u, 35933u, 38873u,
+        42043u, 45481u, 49201u, 53201u, 57557u, 62233u, 67307u, 72817u, 78779u, 85229u, 92203u,
+        99733u, 107897u, 116731u, 126271u, 136607u, 147793u, 159871u, 172933u, 187091u, 202409u,
+        218971u, 236897u, 256279u, 277261u, 299951u, 324503u, 351061u, 379787u, 410857u,
+        444487u, 480881u, 520241u, 562841u, 608903u, 658753u, 712697u, 771049u, 834181u,
+        902483u, 976369u, 1056323u, 1142821u, 1236397u, 1337629u, 1447153u, 1565659u, 1693859u,
+        1832561u, 1982627u, 2144977u, 2320627u, 2510653u, 2716249u, 2938679u, 3179303u,
+        3439651u, 3721303u, 4026031u, 4355707u, 4712381u, 5098259u, 5515729u, 5967347u,
+        6456007u, 6984629u, 7556579u, 8175383u, 8844859u, 9569143u, 10352717u, 11200489u,
+        12117689u, 13109983u, 14183539u, 15345007u, 16601593u, 17961079u, 19431899u, 21023161u,
+        22744717u, 24607243u, 26622317u, 28802401u, 31160981u, 33712729u, 36473443u, 39460231u,
+        42691603u, 46187573u, 49969847u, 54061849u, 58488943u, 63278561u, 68460391u, 74066549u,
+        80131819u, 86693767u, 93793069u, 101473717u, 109783337u, 118773397u, 128499677u,
+        139022417u, 150406843u, 162723577u, 176048909u, 190465427u, 206062531u, 222936881u,
+        241193053u, 260944219u, 282312799u, 305431229u, 330442829u, 357502601u, 386778277u,
+        418451333u, 452718089u, 489790921u, 529899637u, 573292817u, 620239453u, 671030513u,
+        725980837u, 785430967u, 849749479u, 919334987u, 994618837u, 1076067617u, 1164186217u,
+        1259520799u, 1362662261u, 1474249943u, 1594975441u, 1725587117u, 1866894511u,
+        2019773507u, 2185171673u, 2364114217u, 2557710269u, 2767159799u, 2993761039u,
+        3238918481u, 3504151727u, 3791104843u, 4101556399u, 4294967291u,
+    };
+    const size_t last = sizeof(primes) / sizeof(primes[0]) - 1;
+    size_t lo = 6;
+    size_t hi = last;
+    while (lo < hi) {  // the first prime not below `n`
+        const size_t mid = lo + (hi - lo) / 2;
+        if (primes[mid] < n)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    next_resize = lo == last ? static_cast<size_t>(-1) : primes[lo];
+    return primes[lo];
+}
+
+class __hashtable {
+public:
+    __hashtable() : before_(new __hash_node_base), buckets_(nullptr), bucket_count_(1), size_(0), next_resize_(0) {
+        before_->next = nullptr;
+        buckets_ = new __hash_node_base*[1]();
+    }
+    // the containers copy and move the table explicitly (`assign_layout`, `exchange`)
+    __hashtable(const __hashtable&) = delete;
+    __hashtable& operator=(const __hashtable&) = delete;
+    ~__hashtable() {
+        delete[] buckets_;
+        delete before_;
+    }
+
+    /// At least `n` buckets for an empty table (the constructor `unordered_map(n)`).
+    void init_buckets(size_t n) {
+        delete[] buckets_;
+        bucket_count_ = __hash_next_bucket_count(n, next_resize_);
+        buckets_ = new __hash_node_base*[bucket_count_]();
+    }
+
+    __hash_node_base* first() const { return before_->next; }
+    size_t bucket_of(__hash_node_base* n) const { return n->hash % bucket_count_; }
+
+    /// The node before the first node of bucket `bkt` (null: the bucket is empty).
+    __hash_node_base* bucket_before(size_t bkt) const { return buckets_[bkt]; }
+    /// Is `p` the last node of bucket `bkt`?
+    bool ends_bucket(__hash_node_base* p, size_t bkt) const {
+        return p->next == nullptr || bucket_of(p->next) != bkt;
+    }
+
+    /// libstdc++'s `_M_insert_unique_node`: inserts the new node `n` with the hash `code`,
+    /// after growing the table if needed.
+    __hash_node_base* insert_unique_node(size_t code, __hash_node_base* n) {
+        const size_t grow = need_rehash();
+        if (grow != 0) rehash_to(grow);
+        const size_t bkt = code % bucket_count_;
+        n->hash = code;
+        if (buckets_[bkt] != nullptr) {
+            n->next = buckets_[bkt]->next;
+            buckets_[bkt]->next = n;
+        } else {
+            n->next = before_->next;
+            before_->next = n;
+            if (n->next != nullptr) buckets_[bucket_of(n->next)] = n;
+            buckets_[bkt] = before_;
+        }
+        ++size_;
+        return n;
+    }
+
+    /// The node before `n` in the list.
+    __hash_node_base* before(__hash_node_base* n) const {
+        __hash_node_base* prev = buckets_[bucket_of(n)];
+        while (prev->next != n) prev = prev->next;
+        return prev;
+    }
+
+    /// Takes the node `n` after `prev` out of the list (libstdc++'s `_M_erase`); the caller
+    /// deletes it.
+    void unlink(__hash_node_base* prev, __hash_node_base* n) {
+        const size_t bkt = bucket_of(n);
+        __hash_node_base* next = n->next;
+        if (prev == buckets_[bkt]) {
+            const size_t next_bkt = next != nullptr ? bucket_of(next) : 0;
+            if (next == nullptr || next_bkt != bkt) {
+                if (next != nullptr) buckets_[next_bkt] = buckets_[bkt];
+                buckets_[bkt] = nullptr;
+            }
+        } else if (next != nullptr) {
+            const size_t next_bkt = bucket_of(next);
+            if (next_bkt != bkt) buckets_[next_bkt] = prev;
+        }
+        prev->next = next;
+        --size_;
+    }
+
+    /// Empties the table (the caller has deleted the nodes); the bucket count stays.
+    void reset() {
+        for (size_t i = 0; i < bucket_count_; ++i) buckets_[i] = nullptr;
+        before_->next = nullptr;
+        size_ = 0;
+    }
+
+    /// As in libstdc++: at least `n` buckets and enough for the elements, maybe fewer than now.
+    void rehash(size_t n) {
+        const size_t saved = next_resize_;
+        if (n < size_ + 1) n = size_ + 1;
+        n = __hash_next_bucket_count(n, next_resize_);
+        if (n != bucket_count_)
+            rehash_to(n);
+        else
+            next_resize_ = saved;
+    }
+
+    /// For a copy: the bucket count and growth of `other`, no nodes yet (the caller has
+    /// deleted them). Then `append` adds the copies in the order of `other`.
+    void assign_layout(const __hashtable& other) {
+        delete[] buckets_;
+        bucket_count_ = other.bucket_count_;
+        next_resize_ = other.next_resize_;
+        buckets_ = new __hash_node_base*[bucket_count_]();
+        before_->next = nullptr;
+        last_ = before_;
+        size_ = 0;
+    }
+    /// Appends the node `n` (with its `hash` set) at the end of the list.
+    void append(__hash_node_base* n) {
+        n->next = nullptr;
+        last_->next = n;
+        const size_t bkt = bucket_of(n);
+        if (buckets_[bkt] == nullptr) buckets_[bkt] = last_;
+        last_ = n;
+        ++size_;
+    }
+
+    void exchange(__hashtable& other) {
+        std::swap(before_, other.before_);
+        std::swap(buckets_, other.buckets_);
+        std::swap(bucket_count_, other.bucket_count_);
+        std::swap(size_, other.size_);
+        std::swap(next_resize_, other.next_resize_);
+    }
+
+    size_t bucket_count() const { return bucket_count_; }
+    size_t size() const { return size_; }
+
+private:
+    /// libstdc++'s `_M_need_rehash` for one more element: the new bucket count, or 0.
+    size_t need_rehash() {
+        const size_t wanted = size_ + 1;
+        if (wanted > next_resize_) {
+            const size_t min_buckets = next_resize_ == 0 && wanted < 11 ? 11 : wanted;
+            if (min_buckets >= bucket_count_) {
+                const size_t grown = bucket_count_ * 2;
+                return __hash_next_bucket_count(min_buckets + 1 > grown ? min_buckets + 1 : grown, next_resize_);
+            }
+            next_resize_ = bucket_count_;
+        }
+        return 0;
+    }
+
+    void rehash_to(size_t n) {
+        __hash_node_base** fresh = new __hash_node_base*[n]();
+        __hash_node_base* p = before_->next;
+        before_->next = nullptr;
+        size_t first_bkt = 0;
+        while (p != nullptr) {
+            __hash_node_base* next = p->next;
+            const size_t bkt = p->hash % n;
+            if (fresh[bkt] == nullptr) {
+                p->next = before_->next;
+                before_->next = p;
+                fresh[bkt] = before_;
+                if (p->next != nullptr) fresh[first_bkt] = p;
+                first_bkt = bkt;
+            } else {
+                p->next = fresh[bkt]->next;
+                fresh[bkt]->next = p;
+            }
+            p = next;
+        }
+        delete[] buckets_;
+        buckets_ = fresh;
+        bucket_count_ = n;
+    }
+
+    __hash_node_base* before_;
+    __hash_node_base** buckets_;
+    size_t bucket_count_;
+    size_t size_;
+    size_t next_resize_;
+    __hash_node_base* last_ = nullptr;  // while copying: the last node
+};

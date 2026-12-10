@@ -637,8 +637,13 @@ TEST(containers) {
            "no matching `operator<` for `S` and `S` (in the instantiation of `less<S>`)");
     expect("#include <unordered_map>\nint main() { std::unordered_map<int, int> m; m.at(1, 2); }",
            "no matching overload of `at` for (int, int)");
-    expect("#include <unordered_set>\n", "standard header <unordered_set> is not supported");
-    expect("#include <deque>\n", "<utility>, <map>, <set>, <unordered_map> and some C headers");
+    expect("#include <list>\n", "standard header <list> is not supported");
+    expect("#include <deque>\n",
+           "<utility>, <map>, <set>, <unordered_map>, <unordered_set> and some C headers");
+    expect(
+        "#include <unordered_set>\nstruct P { int x; };\nint main() { std::unordered_set<P> s; "
+        "s.insert(P{1}); }",
+        "no matching `operator==` for `P` and `P` (in the instantiation of `equal_to<P>`)");
     expect("#include <map>\nint main() { std::map<int, int> m; m[\"a\"] = 1; }",
            "no matching `operator[]` for `map<int, int, less<int>>` and `const char*`");
 }

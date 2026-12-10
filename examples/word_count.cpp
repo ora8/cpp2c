@@ -1,11 +1,12 @@
 // Counting words with `std::unordered_map`, sorting them with `std::map` and `std::set`,
-// and reading the pairs with structured bindings.
+// finding repeats with `std::unordered_set`, and reading the pairs with structured bindings.
 #include <iostream>
 #include <map>
 #include <set>
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -47,6 +48,15 @@ int main() {
     std::cout << "long words:";
     for (const auto& [w, n] : sorted) std::cout << " " << w;
     std::cout << "\n";
+
+    // the words in the order in which they are repeated for the first time
+    std::unordered_set<std::string> seen, repeated;
+    std::istringstream again(text);
+    std::cout << "repeated:";
+    while (again >> word) {
+        if (!seen.insert(word).second && repeated.insert(word).second) std::cout << " " << word;
+    }
+    std::cout << " (" << seen.size() << " seen)\n";
 
     std::set<std::pair<int, std::string>> ranking;
     for (const auto& [w, n] : count) ranking.insert(std::make_pair(-n, w));

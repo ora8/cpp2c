@@ -162,8 +162,8 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<cmath>`, …) are skipped, the library is built in. `<string>`, `<vector>`,
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<map>`,
-  `<set>` and `<unordered_map>` come from cpp2c's own library (see below). Other standard
-  headers (`<unordered_set>`, `<variant>`, …) are reported as not supported.
+  `<set>`, `<unordered_map>` and `<unordered_set>` come from cpp2c's own library (see below).
+  Other standard headers (`<list>`, `<variant>`, …) are reported as not supported.
 - `#pragma once` and classic include guards
 - `#define` / `#undef` for object-like and function-like macros, with `#` (stringizing), `##`
   (pasting) and `__VA_ARGS__`. Recursion is prevented with "hide sets" as in the standard
@@ -585,7 +585,7 @@ The library needed a few language features, which user code can use as well:
 - `explicit operator bool()`, used in conditions, with `!`, `&&` and `||`
 - operators `>>`, unnamed parameters
 
-## Containers: `<map>`, `<set>`, `<unordered_map>` and `<utility>`
+## Containers: `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>` and `<utility>`
 
 ```cpp
 std::map<std::string, int> ages{{"Ann", 31}, {"Bob", 27}};
@@ -597,9 +597,12 @@ for (const auto& w : words) ++count[w];         // same order of the elements as
 
 std::set<int, std::greater<int>> s{3, 1, 4, 1, 5};
 auto [it, inserted] = s.insert(9);
+
+std::unordered_set<std::string> seen;
+if (!seen.insert(name).second) std::cout << "again: " << name << "\n";
 ```
 
-- `pair<T1, T2>` (`first`, `second`, comparisons) and `make_pair` in `<utility>`
+- `pair<T1, T2>` (`first`, `second`, comparisons), `make_pair` and `swap` in `<utility>`
 - `map<K, V, Compare>` and `set<T, Compare>`: sorted by `Compare` (default `less`).
   Brace lists, copy and move, `[]` and `at` (map), `insert` (returns `pair<iterator, bool>`),
   `emplace`, `try_emplace`/`insert_or_assign` (map), `erase` of a key or at an iterator
@@ -610,19 +613,21 @@ auto [it, inserted] = s.insert(9);
   `upper_bound` and `--`, plus `bucket_count`, `bucket`, `load_factor`, `reserve` and `rehash`.
   `Hash` defaults to `std::hash<K>`, which exists for integers, characters, `bool`, enums,
   pointers, `float`, `double` and `std::string`; an own key type needs its own hash class.
+- `unordered_set<T, Hash, Eq>`: like `set` without `lower_bound`, `upper_bound` and `--`, plus
+  the bucket functions of `unordered_map`
 - structured bindings `auto [a, b] = x;`, `auto& [k, v] = *it;`, `for (const auto& [k, v] : m)`
   for classes without a base class (each name refers to one member, in declaration order)
 - nested brace lists: `{{"a", 1}, {"b", 2}}` initializes elements, also in `vector`
 
 Differences to the real library: `map` and `set` are treaps instead of red-black trees (a
 randomly balanced search tree with a fixed sequence of priorities, so every run is the same);
-as in C++, iterators stay valid when other elements are inserted or erased. `unordered_map`
-mirrors libstdc++: the same hash values, the same prime bucket counts and growth (more
+as in C++, iterators stay valid when other elements are inserted or erased.
+`unordered_map` and `unordered_set` share one hash table that mirrors libstdc++: the same hash values, the same prime bucket counts and growth (more
 elements than buckets), one linked list with new keys at the front of their bucket. So a
 program prints the elements in the same order as when compiled with g++ (up to about four
-billion buckets). The maximum load factor is always 1. `emplace` takes a key and a value.
-Not provided: `multimap`, `multiset`, `unordered_set`, reverse iterators, `extract`/`merge`,
-`equal_range` and heterogeneous lookup.
+billion buckets). The maximum load factor is always 1. `emplace` of a map takes a key and a
+value. Not provided: `multimap`, `multiset`, `unordered_multimap`, `unordered_multiset`,
+reverse iterators, `extract`/`merge`, `equal_range` and heterogeneous lookup.
 
 ## Lambdas and `<functional>`
 
@@ -960,7 +965,7 @@ behaving like the first error to the outside); `all()` returns all of them.
 Not supported: the standard library apart from `<string>`, `<vector>`, `<initializer_list>`,
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<map>`,
-`<set>` and `<unordered_map>` (no `<unordered_set>`, `<variant>`, `<algorithm>`, …),
+`<set>`, `<unordered_map>` and `<unordered_set>` (no `<list>`, `<variant>`, `<algorithm>`, …),
 function pointer types,
 methods of partial specializations outside the class, forward declarations of
 specializations, several packs in one function template, the general comma operator
@@ -1036,7 +1041,7 @@ dispatch instead of a virtual `accept()`. The derived visitor is found with C++2
 | `variadic.cpp`     | parameter packs, recursive `print`, fold expressions, `Tuple<Ts...>`, value packs |
 | `member_templates.cpp` | method and constructor templates, definition with two headers, `obj.template f<N>()` |
 | `containers.cpp`   | `std::string` and `std::vector` from cpp2c's own library, brace lists, range-based `for` |
-| `word_count.cpp`   | `std::unordered_map`, `std::map`, `std::set`, `std::pair`, structured bindings |
+| `word_count.cpp`   | `std::unordered_map`, `std::unordered_set`, `std::map`, `std::set`, `std::pair`, structured bindings |
 | `text.cpp`         | `std::ostringstream`/`std::istringstream`, `std::format`, `std::print`/`std::println` |
 | `lambdas.cpp`      | captures, `[=]`/`[&]`/`[this]`, `mutable`, generic lambdas, lambdas in templates |
 | `functional.cpp`   | `std::function` (callbacks, recursion, copies), `std::plus<>`, `std::invoke` |
