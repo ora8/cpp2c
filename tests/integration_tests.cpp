@@ -2876,6 +2876,123 @@ TEST(to_string_and_snprintf) {
     )cpp");
 }
 
+TEST(deque) {
+    like_gpp("deque", R"cpp(#include <iostream>
+#include <deque>
+#include <memory>
+#include <stdexcept>
+#include <string>
+
+                            template <typename T>
+                            void show(const std::deque<T>& d) {
+                                for (const auto& x : d) std::cout << x << " ";
+                                std::cout << "| " << d.size() << "\n";
+                            }
+
+                            int main() {
+                                std::deque<int> d{3, 4, 5};
+                                d.push_front(2);
+                                d.push_front(1);
+                                d.push_back(6);
+                                d.emplace_front(0);
+                                d.emplace_back(7);
+                                show(d);
+                                std::cout << d.front() << d.back() << d[3] << d.at(4) << "\n";
+                                try {
+                                    d.at(42);
+                                } catch (const std::out_of_range& e) {
+                                    std::cout << e.what() << "\n";
+                                }
+                                // references stay valid while elements are added at both ends
+                                int& first = d.front();
+                                int& last = d.back();
+                                for (int i = 0; i < 2000; ++i) {
+                                    d.push_front(-i);
+                                    d.push_back(100 + i);
+                                }
+                                first = 1000;
+                                last = 2000;
+                                std::cout << d.size() << " " << d[1999] << " " << d[2000] << " " << d[2007] << " " << d[2008] << "\n";
+                                for (int i = 0; i < 1995; ++i) {
+                                    d.pop_front();
+                                    d.pop_back();
+                                }
+                                show(d);
+                                auto it = d.begin() + 3;
+                                it = d.insert(it, 42);
+                                std::cout << *it << " " << (it - d.begin()) << "\n";
+                                d.insert(d.end() - 1, 99);
+                                show(d);
+                                it = d.erase(d.begin() + 1);
+                                std::cout << *it << "\n";
+                                d.erase(d.begin() + 2, d.begin() + 5);
+                                show(d);
+                                for (auto r = d.end(); r != d.begin();) std::cout << *--r << " ";
+                                std::cout << "\n";
+                                auto i2 = d.cbegin();
+                                i2 += 2;
+                                std::cout << i2[1] << " " << *(i2 - 1) << " " << (d.cend() - i2) << (i2 < d.cend()) << "\n";
+                                for (auto& x : d) x *= 2;
+                                show(d);
+
+                                std::deque<std::string> words(2, "hi");
+                                words.push_front("first");
+                                words.resize(5, "yo");
+                                show(words);
+                                std::deque<std::string> copy = words;
+                                copy.pop_front();
+                                std::cout << (copy == words) << (copy != words) << (words < copy) << "\n";
+                                words = copy;
+                                show(words);
+                                std::deque<std::string> moved = std::move(copy);
+                                std::cout << moved.size() << copy.size() << copy.empty() << "\n";
+                                moved.swap(copy);
+                                std::cout << moved.size() << copy.size() << "\n";
+                                copy.clear();
+                                std::cout << copy.empty() << "\n";
+
+                                std::deque<std::unique_ptr<int>> ptrs;
+                                ptrs.push_back(std::make_unique<int>(2));
+                                ptrs.push_front(std::make_unique<int>(1));
+                                ptrs.emplace_back(new int(3));
+                                int sum = 0;
+                                for (const auto& p : ptrs) sum += *p;
+                                std::cout << sum << "\n";
+                                std::deque<int> e(4);
+                                show(e);
+                                std::deque<int>::const_iterator ci = e.begin();
+                                std::cout << *ci << "\n";
+                            }
+    )cpp");
+    like_gpp("member_swap", R"cpp(#include <iostream>
+#include <string>
+#include <utility>
+
+                                  class Buffer {
+                                  public:
+                                      Buffer(std::string name, int size) : name_(name), size_(size) {}
+                                      void swap(Buffer& other) {
+                                          std::swap(name_, other.name_);
+                                          std::swap(size_, other.size_);
+                                      }
+                                      void print() const { std::cout << name_ << size_ << "\n"; }
+
+                                  private:
+                                      std::string name_;
+                                      int size_;
+                                  };
+
+                                  int main() {
+                                      Buffer a("a", 1), b("b", 2);
+                                      a.swap(b);
+                                      a.print();
+                                      b.print();
+                                      std::swap(a, b);
+                                      a.print();
+                                  }
+    )cpp");
+}
+
 TEST(list) {
     like_gpp("list", R"cpp(#include <iostream>
 #include <list>

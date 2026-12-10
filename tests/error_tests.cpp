@@ -329,7 +329,7 @@ TEST(preprocessor) {
     expect("#error This is a test\n", "#error This is a test");
     expect("#include \"doesnotexist.h\"\n", "Header \"doesnotexist.h\" not found");
     expect("#include <doesnotexist>\n", "Header <doesnotexist> not found");
-    expect("#include <deque>\n", "standard header <deque> is not supported: cpp2c's library has");
+    expect("#include <stack>\n", "standard header <stack> is not supported: cpp2c's library has");
     expect("int main() { const char* s = R\"x(abc)\"; }\n", "unterminated raw string literal");
     expect("#if 1\nint main() {}\n", "`#if` without `#endif`");
     expect("#endif\n", "`#endif` without matching `#if`");
@@ -638,8 +638,9 @@ TEST(containers) {
     expect("#include <unordered_map>\nint main() { std::unordered_map<int, int> m; m.at(1, 2); }",
            "no matching overload of `at` for (int, int)");
     expect("#include <array>\n", "standard header <array> is not supported");
-    expect("#include <deque>\n",
-           "<utility>, <list>, <map>, <set>, <unordered_map>, <unordered_set> and some C headers");
+    expect("#include <queue>\n",
+           "<utility>, <deque>, <list>, <map>, <set>, <unordered_map>, <unordered_set> and "
+           "some C headers");
     expect(
         "#include <unordered_set>\nstruct P { int x; };\nint main() { std::unordered_set<P> s; "
         "s.insert(P{1}); }",
@@ -666,6 +667,13 @@ TEST(unordered_multimap_and_multiset) {
     expect(
         "#include <unordered_set>\nint main() { std::unordered_multiset<int> s; return s.insert(1).second; }",
         "`__uset_iterator<int>` has no member `second`");
+}
+
+TEST(deque) {
+    expect("#include <deque>\nint main() { std::deque<int> d; d.push_back(1, 2); }",
+           "no matching overload of `push_back` for (int, int)");
+    expect("#include <deque>\nint main() { const std::deque<int> d{1}; d.front() = 2; }",
+           "assignment to a `const` value");
 }
 
 TEST(list) {

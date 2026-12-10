@@ -1,0 +1,390 @@
+// <deque> of cpp2c: `std::deque<T>`, written in the C++ subset that cpp2c itself translates.
+//
+// As in libstdc++, the elements live in blocks of 512 bytes (at least one element each);
+// an array of block pointers (`map_`) grows at both ends. Growing moves only block pointers,
+// so references to elements stay valid on `push_front` and `push_back`, as the standard
+// promises. Element `i` is at position `start_ + i`: in block `pos / block_`, at
+// `pos % block_`.
+//
+// Difference to the standard library: as in cpp2c's `vector`, a block comes from `new T[n]`,
+// so all its slots hold constructed objects. `T` needs a default constructor and an
+// assignment operator; removed elements are overwritten with `T()`.
+#pragma once
+
+#include <initializer_list>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+template <typename T>
+class deque;
+
+/// Random-access iterator of `deque` (an index into the deque).
+template <typename T>
+class __deque_iterator {
+public:
+    __deque_iterator() : d_(nullptr), i_(0) {}
+    __deque_iterator(deque<T>* d, size_t i) : d_(d), i_(i) {}
+
+    T& operator*() const { return (*d_)[i_]; }
+    T* operator->() const { return &(*d_)[i_]; }
+    T& operator[](long n) const { return (*d_)[i_ + n]; }
+    __deque_iterator& operator++() {
+        ++i_;
+        return *this;
+    }
+    __deque_iterator operator++(int) {
+        __deque_iterator old = *this;
+        ++i_;
+        return old;
+    }
+    __deque_iterator& operator--() {
+        --i_;
+        return *this;
+    }
+    __deque_iterator operator--(int) {
+        __deque_iterator old = *this;
+        --i_;
+        return old;
+    }
+    __deque_iterator& operator+=(long n) {
+        i_ += n;
+        return *this;
+    }
+    __deque_iterator& operator-=(long n) {
+        i_ -= n;
+        return *this;
+    }
+    __deque_iterator operator+(long n) const { return __deque_iterator(d_, i_ + n); }
+    __deque_iterator operator-(long n) const { return __deque_iterator(d_, i_ - n); }
+    long operator-(const __deque_iterator& o) const { return (long)i_ - (long)o.i_; }
+    bool operator==(const __deque_iterator& o) const { return i_ == o.i_; }
+    bool operator!=(const __deque_iterator& o) const { return i_ != o.i_; }
+    bool operator<(const __deque_iterator& o) const { return i_ < o.i_; }
+    bool operator>(const __deque_iterator& o) const { return i_ > o.i_; }
+    bool operator<=(const __deque_iterator& o) const { return i_ <= o.i_; }
+    bool operator>=(const __deque_iterator& o) const { return i_ >= o.i_; }
+
+    deque<T>* d_;
+    size_t i_;
+};
+
+template <typename T>
+class __deque_const_iterator {
+public:
+    __deque_const_iterator() : d_(nullptr), i_(0) {}
+    __deque_const_iterator(const deque<T>* d, size_t i) : d_(d), i_(i) {}
+    __deque_const_iterator(const __deque_iterator<T>& it) : d_(it.d_), i_(it.i_) {}
+
+    const T& operator*() const { return (*d_)[i_]; }
+    const T* operator->() const { return &(*d_)[i_]; }
+    const T& operator[](long n) const { return (*d_)[i_ + n]; }
+    __deque_const_iterator& operator++() {
+        ++i_;
+        return *this;
+    }
+    __deque_const_iterator operator++(int) {
+        __deque_const_iterator old = *this;
+        ++i_;
+        return old;
+    }
+    __deque_const_iterator& operator--() {
+        --i_;
+        return *this;
+    }
+    __deque_const_iterator operator--(int) {
+        __deque_const_iterator old = *this;
+        --i_;
+        return old;
+    }
+    __deque_const_iterator& operator+=(long n) {
+        i_ += n;
+        return *this;
+    }
+    __deque_const_iterator& operator-=(long n) {
+        i_ -= n;
+        return *this;
+    }
+    __deque_const_iterator operator+(long n) const { return __deque_const_iterator(d_, i_ + n); }
+    __deque_const_iterator operator-(long n) const { return __deque_const_iterator(d_, i_ - n); }
+    long operator-(const __deque_const_iterator& o) const { return (long)i_ - (long)o.i_; }
+    bool operator==(const __deque_const_iterator& o) const { return i_ == o.i_; }
+    bool operator!=(const __deque_const_iterator& o) const { return i_ != o.i_; }
+    bool operator<(const __deque_const_iterator& o) const { return i_ < o.i_; }
+    bool operator>(const __deque_const_iterator& o) const { return i_ > o.i_; }
+    bool operator<=(const __deque_const_iterator& o) const { return i_ <= o.i_; }
+    bool operator>=(const __deque_const_iterator& o) const { return i_ >= o.i_; }
+
+    const deque<T>* d_;
+    size_t i_;
+};
+
+template <typename T>
+class deque {
+public:
+    using value_type = T;
+    using iterator = __deque_iterator<T>;
+    using const_iterator = __deque_const_iterator<T>;
+
+    deque() : map_(nullptr), map_size_(0), start_(0), size_(0), block_(block_size()) {}
+    explicit deque(size_t n) : map_(nullptr), map_size_(0), start_(0), size_(0), block_(block_size()) {
+        resize(n);
+    }
+    deque(size_t n, const T& value) : map_(nullptr), map_size_(0), start_(0), size_(0), block_(block_size()) {
+        resize(n, value);
+    }
+    deque(initializer_list<T> items) : map_(nullptr), map_size_(0), start_(0), size_(0), block_(block_size()) {
+        for (const T& x : items) push_back(x);
+    }
+    deque(const deque& other) : map_(nullptr), map_size_(0), start_(0), size_(0), block_(block_size()) {
+        for (size_t i = 0; i < other.size_; ++i) push_back(other[i]);
+    }
+    deque(deque&& other)
+        : map_(other.map_), map_size_(other.map_size_), start_(other.start_), size_(other.size_), block_(other.block_) {
+        other.map_ = nullptr;
+        other.map_size_ = 0;
+        other.start_ = 0;
+        other.size_ = 0;
+    }
+    ~deque() {
+        clear();  // as in libstdc++: the elements are destroyed from the first to the last
+        free_blocks();
+    }
+
+    deque& operator=(const deque& other) {
+        if (this != &other) {
+            const size_t common = size_ < other.size_ ? size_ : other.size_;
+            for (size_t i = 0; i < common; ++i) (*this)[i] = other[i];
+            while (size_ > other.size_) pop_back();
+            for (size_t i = common; i < other.size_; ++i) push_back(other[i]);
+        }
+        return *this;
+    }
+    deque& operator=(deque&& other) {
+        if (this != &other) {
+            clear();
+            free_blocks();
+            map_ = other.map_;
+            map_size_ = other.map_size_;
+            start_ = other.start_;
+            size_ = other.size_;
+            other.map_ = nullptr;
+            other.map_size_ = 0;
+            other.start_ = 0;
+            other.size_ = 0;
+        }
+        return *this;
+    }
+
+    size_t size() const { return size_; }
+    bool empty() const { return size_ == 0; }
+
+    T& operator[](size_t i) { return slot(start_ + i); }
+    const T& operator[](size_t i) const { return slot(start_ + i); }
+    T& at(size_t i) {
+        range_check(i);
+        return slot(start_ + i);
+    }
+    const T& at(size_t i) const {
+        range_check(i);
+        return slot(start_ + i);
+    }
+    T& front() { return slot(start_); }
+    const T& front() const { return slot(start_); }
+    T& back() { return slot(start_ + size_ - 1); }
+    const T& back() const { return slot(start_ + size_ - 1); }
+
+    iterator begin() { return iterator(this, 0); }
+    iterator end() { return iterator(this, size_); }
+    const_iterator begin() const { return const_iterator(this, 0); }
+    const_iterator end() const { return const_iterator(this, size_); }
+    const_iterator cbegin() const { return const_iterator(this, 0); }
+    const_iterator cend() const { return const_iterator(this, size_); }
+
+    void push_back(const T& value) {
+        T copy = value;  // `value` may be an element of this deque
+        room_back();
+        slot(start_ + size_) = std::move(copy);
+        ++size_;
+    }
+    void push_back(T&& value) {
+        T moved = std::move(value);
+        room_back();
+        slot(start_ + size_) = std::move(moved);
+        ++size_;
+    }
+    void push_front(const T& value) {
+        T copy = value;
+        room_front();
+        --start_;
+        slot(start_) = std::move(copy);
+        ++size_;
+    }
+    void push_front(T&& value) {
+        T moved = std::move(value);
+        room_front();
+        --start_;
+        slot(start_) = std::move(moved);
+        ++size_;
+    }
+    template <typename... Args>
+    T& emplace_back(Args... args) {
+        push_back(T(args...));
+        return back();
+    }
+    template <typename... Args>
+    T& emplace_front(Args... args) {
+        push_front(T(args...));
+        return front();
+    }
+    void pop_back() {
+        --size_;
+        slot(start_ + size_) = T();
+    }
+    void pop_front() {
+        slot(start_) = T();
+        ++start_;
+        --size_;
+    }
+
+    /// Inserts `value` before `pos`, moving the shorter side; returns the new element.
+    iterator insert(const_iterator pos, const T& value) {
+        T copy = value;
+        return insert_moved(pos.i_, copy);
+    }
+    iterator insert(const_iterator pos, T&& value) {
+        T moved = std::move(value);
+        return insert_moved(pos.i_, moved);
+    }
+    template <typename... Args>
+    iterator emplace(const_iterator pos, Args... args) {
+        T made(args...);
+        return insert_moved(pos.i_, made);
+    }
+    /// Removes the element at `pos`, moving the shorter side; returns the element after it.
+    iterator erase(const_iterator pos) {
+        const size_t i = pos.i_;
+        if (i < size_ / 2) {
+            for (size_t k = i; k > 0; --k) (*this)[k] = std::move((*this)[k - 1]);
+            pop_front();
+        } else {
+            for (size_t k = i; k + 1 < size_; ++k) (*this)[k] = std::move((*this)[k + 1]);
+            pop_back();
+        }
+        return iterator(this, i);
+    }
+    iterator erase(const_iterator first, const_iterator last) {
+        size_t n = last.i_ - first.i_;
+        for (size_t k = 0; k < n; ++k) erase(const_iterator(this, first.i_));
+        return iterator(this, first.i_);
+    }
+    void clear() {
+        for (size_t i = 0; i < size_; ++i) slot(start_ + i) = T();
+        size_ = 0;
+    }
+
+    void resize(size_t n) { resize(n, T()); }
+    void resize(size_t n, const T& value) {
+        while (size_ > n) pop_back();
+        while (size_ < n) push_back(value);
+    }
+    void shrink_to_fit() {}
+
+    void swap(deque& other) {
+        std::swap(map_, other.map_);
+        std::swap(map_size_, other.map_size_);
+        std::swap(start_, other.start_);
+        std::swap(size_, other.size_);
+    }
+
+private:
+    static size_t block_size() { return sizeof(T) < 512 ? 512 / sizeof(T) : 1; }
+
+    T& slot(size_t pos) const { return map_[pos / block_][pos % block_]; }
+
+    void range_check(size_t i) const {
+        if (i >= size_) {
+            throw out_of_range("deque::_M_range_check: __n (which is " + to_string(i) +
+                               ")>= this->size() (which is " + to_string(size_) + ")");
+        }
+    }
+
+    /// A map with `n` block slots; the old blocks start at slot `at`.
+    void new_map(size_t n, size_t at) {
+        T** map = new T*[n]();
+        for (size_t b = 0; b < map_size_; ++b) map[at + b] = map_[b];
+        delete[] map_;
+        map_ = map;
+        map_size_ = n;
+        start_ += at * block_;
+    }
+    /// The first map: 8 block slots, the elements start in the middle (both ends can grow).
+    void first_map() {
+        new_map(8, 0);
+        start_ = 4 * block_;
+    }
+    void ensure_block(size_t b) {
+        if (map_[b] == nullptr) map_[b] = new T[block_]();
+    }
+    /// A slot for one more element at the back.
+    void room_back() {
+        if (map_ == nullptr) first_map();
+        size_t b = (start_ + size_) / block_;
+        if (b >= map_size_) {
+            new_map(map_size_ * 2, 0);
+            b = (start_ + size_) / block_;
+        }
+        ensure_block(b);
+    }
+    /// A slot for one more element at the front.
+    void room_front() {
+        if (map_ == nullptr) first_map();
+        if (start_ == 0) new_map(map_size_ * 2, map_size_);  // the new block slots in front
+        ensure_block((start_ - 1) / block_);
+    }
+
+    iterator insert_moved(size_t i, T& value) {
+        if (i < size_ / 2) {
+            push_front(std::move(front()));
+            for (size_t k = 1; k < i; ++k) (*this)[k] = std::move((*this)[k + 1]);
+        } else {
+            push_back(size_ > 0 ? std::move(back()) : T());
+            for (size_t k = size_ - 2; k > i; --k) (*this)[k] = std::move((*this)[k - 1]);
+        }
+        (*this)[i] = std::move(value);
+        return iterator(this, i);
+    }
+
+    void free_blocks() {
+        for (size_t b = 0; b < map_size_; ++b) delete[] map_[b];
+        delete[] map_;
+        map_ = nullptr;
+        map_size_ = 0;
+    }
+
+    T** map_;
+    size_t map_size_;
+    size_t start_;
+    size_t size_;
+    size_t block_;
+};
+
+template <typename T>
+bool operator==(const deque<T>& a, const deque<T>& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+        if (!(a[i] == b[i])) return false;
+    return true;
+}
+template <typename T>
+bool operator!=(const deque<T>& a, const deque<T>& b) {
+    return !(a == b);
+}
+template <typename T>
+bool operator<(const deque<T>& a, const deque<T>& b) {
+    for (size_t i = 0; i < a.size() && i < b.size(); ++i) {
+        if (a[i] < b[i]) return true;
+        if (b[i] < a[i]) return false;
+    }
+    return a.size() < b.size();
+}

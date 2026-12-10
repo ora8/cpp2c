@@ -746,6 +746,8 @@ private:
     std::optional<ClassId> destroy_of(const Type& ty) const;
     void var_decl(const ast::VarDecl& d, std::vector<TStmt>& out);
     void var_decl_one(const ast::VarDecl& d, std::vector<TStmt>& out);
+    bool free_call_instead(const std::vector<FnId>& methods, const std::string& name,
+                           const std::vector<TExprP>& args);
     TExprP brace_range(const ast::Expr& list, const std::string& name, std::vector<TStmt>& out);
     void bind_members(const ast::VarDecl& d, std::vector<TStmt>& out);
     void no_array_binding(const TExprP& v, Span span);

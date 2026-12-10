@@ -767,6 +767,26 @@ FnId Sema::pick(const std::vector<Scored>& cands, const std::string& what, const
     fail("call of `" + what + "` is ambiguous", span);
 }
 
+/// `std::swap(a, b)` in a class with a method `swap(other)`: cpp2c does not keep the `std::`
+/// (or `::`) qualifier, so a call that no method of that name can take, but a free function
+/// of that name exists, goes to the free functions.
+bool Sema::free_call_instead(const std::vector<FnId>& methods, const std::string& name,
+                             const std::vector<TExprP>& args) {
+    const std::string q = find_ns(name);
+    if (!free_fns_.count(q) && !fn_templates_.count(q)) return false;
+    TExprP obj = cx_.has_this ? this_obj() : nullptr;
+    if (obj && obj->konst) {  // calling a non-const method on a const object is an error, not a miss
+        auto m = make_arena_ptr<TExpr>(*obj);
+        m->konst = false;
+        obj = m;
+    }
+    std::string failure = constraint_failure_;
+    bool viable = std::ranges::any_of(
+        methods, [&](FnId f) { return score(f, obj ? &obj : nullptr, args).has_value(); });
+    constraint_failure_ = failure;
+    return !viable;
+}
+
 FnId Sema::resolve(const std::vector<FnId>& cands, const TExprP* obj, const std::vector<TExprP>& args,
                    const std::string& what, Span span) const {
     std::vector<Scored> scored;
@@ -1642,7 +1662,8 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
             }
             std::vector<TExprP> args = exprs(args_ast);
             if (cx_.cls) {
-                if (auto ms = method_candidates(*cx_.cls, n, args, callee.has_targs, callee.targs, span)) {
+                auto ms = method_candidates(*cx_.cls, n, args, callee.has_targs, callee.targs, span);
+                if (ms && !free_call_instead(*ms, n, args)) {
                     TExprP obj = cx_.has_this ? this_obj() : nullptr;
                     FnId f = resolve(*ms, obj ? &obj : nullptr, args, n, span);
                     return make_call(f, obj, args, false, span);

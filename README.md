@@ -161,9 +161,10 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `#include <file>` searches in the `-I` paths. Known standard headers (`<iostream>`,
   `<cmath>`, …) are skipped, the library is built in. `<string>`, `<vector>`,
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
-  `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<list>`,
-  `<map>`, `<set>`, `<unordered_map>` and `<unordered_set>` come from cpp2c's own library (see
-  below). Other standard headers (`<array>`, `<variant>`, …) are reported as not supported.
+  `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<deque>`,
+  `<list>`, `<map>`, `<set>`, `<unordered_map>` and `<unordered_set>` come from cpp2c's own
+  library (see below). Other standard headers (`<array>`, `<variant>`, …) are reported as not
+  supported.
 - `#pragma once` and classic include guards
 - `#define` / `#undef` for object-like and function-like macros, with `#` (stringizing), `##`
   (pasting) and `__VA_ARGS__`. Recursion is prevented with "hide sets" as in the standard
@@ -589,7 +590,7 @@ The library needed a few language features, which user code can use as well:
 - `explicit operator bool()`, used in conditions, with `!`, `&&` and `||`
 - operators `>>`, unnamed parameters
 
-## Containers: `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>` and `<utility>`
+## Containers: `<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>` and `<utility>`
 
 ```cpp
 std::map<std::string, int> ages{{"Ann", 31}, {"Bob", 27}};
@@ -607,6 +608,13 @@ if (!seen.insert(name).second) std::cout << "again: " << name << "\n";
 ```
 
 - `pair<T1, T2>` (`first`, `second`, comparisons), `make_pair` and `swap` in `<utility>`
+- `deque<T>`: blocks of 512 bytes as in libstdc++, so references to elements stay valid when
+  elements are added at either end. `deque(n)`, `deque(n, value)`, brace lists, copy and move,
+  `[]`, `at` (throws `out_of_range` with libstdc++'s message), `front`/`back`,
+  `push_back`/`push_front`, `emplace_back`/`emplace_front`/`emplace`, `pop_back`/`pop_front`,
+  `insert`/`erase` (also ranges; the shorter side moves), `clear`, `resize`, `swap`, random
+  access iterators (`it + n`, `it - it`, `it[n]`, `<`), `==`/`!=`/`<`. As with `vector`, a block
+  holds constructed objects, so `T` needs a default constructor and an assignment operator.
 - `list<T>`: a doubly linked list as in libstdc++. `list(n)`, `list(n, value)`, brace lists,
   copy and move, `push_back`/`push_front`, `emplace_back`/`emplace_front`/`emplace`,
   `pop_back`/`pop_front`, `front`/`back`, `insert` and `erase` at an iterator (also ranges),
@@ -984,9 +992,9 @@ behaving like the first error to the outside); `all()` returns all of them.
 
 Not supported: the standard library apart from `<string>`, `<vector>`, `<initializer_list>`,
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
-`<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<list>`,
-`<map>`, `<set>`, `<unordered_map>` and `<unordered_set>` (no `<array>`, `<deque>`, `<variant>`,
-`<algorithm>`, …),
+`<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<deque>`,
+`<list>`, `<map>`, `<set>`, `<unordered_map>` and `<unordered_set>` (no `<array>`, `<queue>`,
+`<stack>`, `<variant>`, `<algorithm>`, …),
 function pointer types,
 methods of partial specializations outside the class, forward declarations of
 specializations, several packs in one function template, the general comma operator
@@ -998,6 +1006,10 @@ class templates, forward-declared enums, the limits of exceptions and move seman
 conversion operators other than `operator bool`, structured bindings of arrays, tuples
 and derived classes,
 `alignas` with a pack, methods run at compile time, floating point template parameters.
+
+cpp2c drops the qualifiers `std::` and `::` from names. So that `std::swap(a, b)` works in a class
+with a method `swap(other)`, a call inside a class that no method of that name accepts goes to
+the free functions of that name (C++ would report the hidden name for an unqualified call).
 
 The order in which function arguments are evaluated is unspecified in C++.
 cpp2c works from left to right, g++ often from right to left. With arguments that have
