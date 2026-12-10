@@ -695,10 +695,12 @@ std::optional<std::vector<int>> Sema::score(FnId f, const TExprP* obj, const std
             auto r = rank(args[i], pt);
             if (!r) return std::nullopt;
             // Tie-breaker of C++: with otherwise equal conversions, a temporary or `std::move(x)`
-            // prefers `T&&` to `const T&` (rank × 2, + 1 for the worse binding).
+            // prefers `T&&` to `const T&`, and a non-const lvalue `T&` to `const T&`
+            // (rank × 2, + 1 for the worse binding).
             bool movable = !args[i]->lvalue || args[i]->xvalue;
             bool lref = pt.is(TypeKind::Ref) && !pt.rvalue && !pt.elem().is(TypeKind::Ostream);
-            ranks.push_back(2 * *r + (movable && lref ? 1 : 0));
+            bool added_const = lref && !movable && pt.konst && !args[i]->konst;
+            ranks.push_back(2 * *r + ((movable && lref) || added_const ? 1 : 0));
         } else if (args[i]->ty.is_scalar() || args[i]->ty.is(TypeKind::Array)) {
             ranks.push_back(0);
         } else {
@@ -1044,36 +1046,121 @@ VarInitP Sema::ctor_init(ClassId c, std::vector<TExprP> args, bool brace, Span s
 }
 
 VarInitP Sema::aggregate_init(ClassId c, const std::vector<TExprP>& args, Span span) {
+    size_t k = 0;
+    VarInitP out = aggregate_from(c, args, k, span);
+    if (k < args.size()) fail("too many initializers for `" + classes_[c].name + "`", span);
+    return out;
+}
+
+/// The members of the aggregate `c` from `args[k]`, `args[k + 1]`, …; `k` then is behind the
+/// last value used.
+VarInitP Sema::aggregate_from(ClassId c, const std::vector<TExprP>& args, size_t& k, Span span) {
     std::vector<FieldInfo> fields = classes_[c].fields;
     if (classes_[c].is_union) {  // initializes the first member
         if (args.size() > 1) fail("a union is initialized by at most one value (its first member)", span);
         if (fields.size() > 1) fields.resize(1);
     }
-    if (args.size() > fields.size()) fail("too many initializers for `" + classes_[c].name + "`", span);
     auto out = vi(VIK::Aggregate);
     for (size_t i = 0; i < fields.size(); ++i) {
         const FieldInfo& f = fields[i];
         VarInitP init;
-        if (i < args.size()) {
-            if (f.ty.is(TypeKind::Array)) fail("nested initializers are not supported", span);
-            init = f.is_ref ? ref_field_init(f, args[i], span)
-                   : f.ty.is_class()
-                       ? (args[i]->ty.is_class() && base_path(args[i]->ty.cls, f.ty.cls)
-                              ? copy_or_move(args[i], f.ty.cls, span)
-                              : ctor_init(f.ty.cls, {args[i]}, false, span))  // converting constructor
-                       : vi_expr(convert(args[i], f.ty, span));
+        if (k < args.size()) {
+            if (f.ty.is(TypeKind::Array) || elided_aggregate(f.ty, args[k])) {
+                init = element_init(f.ty, args, k, span);  // `{1, 2, 3}` or, without braces, the next values
+            } else {
+                const TExprP& a = args[k++];
+                init = f.is_ref                      ? ref_field_init(f, a, span)
+                       : a->kind == TKind::BraceArgs ? brace_member(f.ty, a, span)
+                       : f.ty.is_class()
+                           ? (a->ty.is_class() && base_path(a->ty.cls, f.ty.cls)
+                                  ? copy_or_move(a, f.ty.cls, span)
+                                  : ctor_init(f.ty.cls, {a}, false, span))  // converting constructor
+                           : vi_expr(convert(a, f.ty, span));
+            }
         } else if (f.is_ref) {
             fail("reference field `" + f.name + "` is not initialized", span);
         } else if (f.init) {
             init = init_for(f.ty, *f.init, f.span);
-        } else if (f.ty.is_class()) {
-            init = ctor_init(f.ty.cls, {}, true, span);
+        } else if (f.ty.is_class() || (f.ty.is(TypeKind::Array) && f.ty.elem().is_class())) {
+            std::vector<TExprP> none;
+            size_t j = 0;
+            init = element_init(f.ty, none, j, span);  // `{}` for each object
         } else {
             init = vi(VIK::Zero);
         }
         out->fields.push_back(AggField{f.c_name, f.ty, init});
     }
     return out;
+}
+
+/// A value for an aggregate class without braces of its own (`Line l{1, 2, 3, 4};` for
+/// `struct Line { Point a, b; };`): it initializes the members of that class one by one.
+bool Sema::elided_aggregate(const Type& ty, const TExprP& a) const {
+    return ty.is_class() && classes_[ty.cls].aggregate && !classes_[ty.cls].is_union &&
+           a->kind != TKind::BraceArgs && !a->ty.is_class();
+}
+
+/// A member initialized by its own `{...}`: `{{1, 2}, 3}`.
+VarInitP Sema::brace_member(const Type& ty, const TExprP& brace, Span span) {
+    size_t k = 0;
+    return element_init(ty, {brace}, k, span);
+}
+
+/// Initializer of an object of type `ty` (an array member or an element) from `args[k]`,
+/// which `k` then passes: `{...}` gives the initializers of the object; without braces, an
+/// array takes as many of the following values as it has elements ("brace elision", as in
+/// `std::array<int, 3> a{1, 2, 3};` for its member `int elems_[3]`).
+VarInitP Sema::element_init(const Type& ty, const std::vector<TExprP>& args, size_t& k, Span span) {
+    auto items_of = [](const TExprP& b) {
+        std::vector<TExprP> v;
+        for (const TArg& a : b->args) v.push_back(a.e);
+        return v;
+    };
+    auto missing = [&](const Type& t) -> VarInitP {
+        if (t.is_class()) return ctor_init(t.cls, {}, true, span);
+        if (t.is(TypeKind::Array) && t.elem().is_class()) {
+            std::vector<TExprP> none;
+            size_t j = 0;
+            return element_init(t, none, j, span);
+        }
+        return vi(VIK::Zero);
+    };
+    if (ty.is(TypeKind::Array)) {
+        std::vector<TExprP> own;
+        const std::vector<TExprP>* list = &args;
+        size_t local = 0;
+        size_t* at = &k;
+        if (k < args.size() && args[k]->kind == TKind::BraceArgs) {  // `{...}` of its own
+            own = items_of(args[k]);
+            ++k;
+            list = &own;
+            at = &local;
+        }
+        auto v = vi(VIK::Elements);
+        for (size_t e = 0; e < ty.len; ++e) {
+            if (*at < list->size())
+                v->seq.push_back(element_init(ty.elem(), *list, *at, span));
+            else
+                v->seq.push_back(missing(ty.elem()));
+        }
+        if (list == &own && local < own.size()) fail("too many initializers for the array", span);
+        return v;
+    }
+    if (k >= args.size()) return missing(ty);  // no value left: `{}`
+    if (elided_aggregate(ty, args[k])) return aggregate_from(ty.cls, args, k, span);
+    const TExprP& a = args[k++];
+    if (a->kind == TKind::BraceArgs) {
+        std::vector<TExprP> inner = items_of(a);
+        if (ty.is_class()) return ctor_init(ty.cls, inner, true, span);
+        if (inner.empty()) return vi(VIK::Zero);
+        if (inner.size() > 1) fail("too many initializers for `" + type_name(ty) + "`", span);
+        return vi_expr(convert(inner[0], ty, span));
+    }
+    if (ty.is_class()) {
+        if (a->ty.is_class() && base_path(a->ty.cls, ty.cls)) return copy_or_move(a, ty.cls, span);
+        return ctor_init(ty.cls, {a}, false, span);
+    }
+    return vi_expr(convert(a, ty, span));
 }
 
 std::vector<TExprP> Sema::exprs(const std::vector<ast::ExprP>& list) {

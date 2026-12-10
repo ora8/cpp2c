@@ -591,6 +591,8 @@ private:
     VarInitP default_init(ClassId c, Span span);
     VarInitP ctor_init(ClassId c, std::vector<TExprP> args, bool brace, Span span);
     VarInitP aggregate_init(ClassId c, const std::vector<TExprP>& args, Span span);
+    VarInitP aggregate_from(ClassId c, const std::vector<TExprP>& args, size_t& k, Span span);
+    bool elided_aggregate(const Type& ty, const TExprP& a) const;
     std::vector<TExprP> exprs(const std::vector<ast::ExprP>& list);
     VarInitP class_init(ClassId c, const ast::Init& init, Span span);
     VarInitP init_for(const Type& ty, const ast::Init& init, Span span);
@@ -746,6 +748,8 @@ private:
     std::optional<ClassId> destroy_of(const Type& ty) const;
     void var_decl(const ast::VarDecl& d, std::vector<TStmt>& out);
     void var_decl_one(const ast::VarDecl& d, std::vector<TStmt>& out);
+    VarInitP element_init(const Type& ty, const std::vector<TExprP>& args, size_t& k, Span span);
+    VarInitP brace_member(const Type& ty, const TExprP& brace, Span span);
     bool free_call_instead(const std::vector<FnId>& methods, const std::string& name,
                            const std::vector<TExprP>& args);
     TExprP brace_range(const ast::Expr& list, const std::string& name, std::vector<TStmt>& out);

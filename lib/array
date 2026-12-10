@@ -1,0 +1,95 @@
+// <array> of cpp2c: `std::array<T, N>`, written in the C++ subset that cpp2c itself
+// translates. As in C++, an aggregate around a plain array `elems_[N]`: it lives where the
+// object lives (no heap), is copied element by element, and is initialized by a brace list
+// (`array<int, 3> a{1, 2, 3};`). Iterators are pointers.
+#pragma once
+
+#include <stdexcept>
+#include <string>
+
+template <typename T, size_t N>
+struct array {
+    using value_type = T;
+    using iterator = T*;
+    using const_iterator = const T*;
+
+    T elems_[N];
+
+    constexpr size_t size() const { return N; }
+    constexpr size_t max_size() const { return N; }
+    constexpr bool empty() const { return N == 0; }
+
+    T& operator[](size_t i) { return elems_[i]; }
+    const T& operator[](size_t i) const { return elems_[i]; }
+    T& at(size_t i) {
+        range_check(i);
+        return elems_[i];
+    }
+    const T& at(size_t i) const {
+        range_check(i);
+        return elems_[i];
+    }
+    T& front() { return elems_[0]; }
+    const T& front() const { return elems_[0]; }
+    T& back() { return elems_[N - 1]; }
+    const T& back() const { return elems_[N - 1]; }
+    T* data() { return elems_; }
+    const T* data() const { return elems_; }
+
+    T* begin() { return elems_; }
+    T* end() { return elems_ + N; }
+    const T* begin() const { return elems_; }
+    const T* end() const { return elems_ + N; }
+    const T* cbegin() const { return elems_; }
+    const T* cend() const { return elems_ + N; }
+
+    void fill(const T& value) {
+        const T copy = value;  // `value` may be an element of this array
+        for (size_t i = 0; i < N; ++i) elems_[i] = copy;
+    }
+    void swap(array& other) {
+        for (size_t i = 0; i < N; ++i) {
+            T tmp = std::move(elems_[i]);
+            elems_[i] = std::move(other.elems_[i]);
+            other.elems_[i] = std::move(tmp);
+        }
+    }
+
+    void range_check(size_t i) const {
+        if (i >= N) {
+            throw out_of_range("array::at: __n (which is " + to_string(i) + ") >= _Nm (which is " +
+                               to_string(N) + ")");
+        }
+    }
+};
+
+template <typename T, size_t N>
+bool operator==(const array<T, N>& a, const array<T, N>& b) {
+    for (size_t i = 0; i < N; ++i)
+        if (!(a[i] == b[i])) return false;
+    return true;
+}
+template <typename T, size_t N>
+bool operator!=(const array<T, N>& a, const array<T, N>& b) {
+    return !(a == b);
+}
+template <typename T, size_t N>
+bool operator<(const array<T, N>& a, const array<T, N>& b) {
+    for (size_t i = 0; i < N; ++i) {
+        if (a[i] < b[i]) return true;
+        if (b[i] < a[i]) return false;
+    }
+    return false;
+}
+
+/// `std::get<1>(a)`: the element at a constant index.
+template <size_t I, typename T, size_t N>
+T& get(array<T, N>& a) {
+    static_assert(I < N, "array index is within bounds");
+    return a.elems_[I];
+}
+template <size_t I, typename T, size_t N>
+const T& get(const array<T, N>& a) {
+    static_assert(I < N, "array index is within bounds");
+    return a.elems_[I];
+}

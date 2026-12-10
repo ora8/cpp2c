@@ -2876,6 +2876,97 @@ TEST(to_string_and_snprintf) {
     )cpp");
 }
 
+TEST(array) {
+    like_gpp("array",
+             R"cpp(#include <array>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+                   struct Point {
+                       int x, y;
+                   };
+
+                   struct Rec {
+                       int id[3];
+                       Point at;
+                       std::string names[2];
+                       double w;
+                   };
+
+                   template <typename T, size_t N>
+                   void show(const std::array<T, N>& a) {
+                       for (const auto& x : a) std::cout << x << " ";
+                       std::cout << "| " << a.size() << "\n";
+                   }
+
+                   int sum(const std::array<int, 4>& a) {
+                       int s = 0;
+                       for (int x : a) s += x;
+                       return s;
+                   }
+
+                   std::array<int, 3> make() {
+                       return {7, 8, 9};
+                   }
+
+                   int main() {
+                       std::array<int, 4> a{3, 1, 4, 1};
+                       std::array<int, 4> b = {5, 9, 2, 6};
+                       std::array<int, 4> z{};
+                       std::array<int, 4> partial{1, 2};
+                       show(a);
+                       show(z);
+                       show(partial);
+                       std::cout << a[2] << a.at(3) << a.front() << a.back() << *a.data() << a.empty() << a.max_size() << "\n";
+                       try {
+                           a.at(4);
+                       } catch (const std::out_of_range& e) {
+                           std::cout << e.what() << "\n";
+                       }
+                       a[0] = 30;
+                       std::get<1>(a) = 10;
+                       std::cout << std::get<0>(a) << " " << sum(a) << " " << sum(b) << "\n";
+                       std::array<int, 4> c = a;
+                       c.back() = 0;
+                       std::cout << (c == a) << (c != a) << (c < a) << (a < c) << "\n";
+                       a.swap(b);
+                       show(a);
+                       show(b);
+                       a = b;
+                       show(a);
+                       a.fill(a[1]);
+                       show(a);
+                       for (auto it = b.begin(); it != b.end(); ++it) *it *= 2;
+                       show(b);
+                       for (auto it = b.cend(); it != b.cbegin();) std::cout << *--it;
+                       std::cout << "\n";
+                       show(make());
+                       std::array<std::string, 3> words{"one", "two", "three"};
+                       words[1] += "!";
+                       show(words);
+                       std::array<Point, 2> pts{{{1, 2}, {3, 4}}};
+                       std::cout << pts[1].x << pts[0].y << "\n";
+                       std::array<std::array<int, 3>, 2> grid{{{1, 2, 3}, {4, 5, 6}}};
+                       int total = 0;
+                       for (const auto& row : grid)
+                           for (int v : row) total += v;
+                       std::cout << total << " " << grid[1][2] << " " << sizeof(grid) << " "
+                                 << sizeof(std::array<char, 5>) << "\n";
+                       constexpr std::array<int, 3> k{1, 2, 3};
+                       static_assert(k.size() == 3);
+                       Rec r1{1, 2, 3, 4, 5, "a", "b", 1.5};
+                       Rec r2{{7, 8}, {9, 10}, {"c"}, 2.5};
+                       Rec r3{};
+                       std::cout << r1.id[2] << r1.at.y << r1.names[1] << r1.w << " " << r2.id[1] << r2.id[2]
+                                 << r2.at.x << r2.names[0] << r2.names[1].size() << r2.w << " " << r3.id[0]
+                                 << r3.at.x << r3.names[0].size() << r3.w << "\n";
+                       auto [p, q, r] = make();
+                       std::cout << p + q + r << "\n";
+                   }
+             )cpp");
+}
+
 TEST(stack_and_queue) {
     like_gpp("stack_queue",
              R"cpp(#include <iostream>

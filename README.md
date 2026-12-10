@@ -161,10 +161,10 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `#include <file>` searches in the `-I` paths. Known standard headers (`<iostream>`,
   `<cmath>`, …) are skipped, the library is built in. `<string>`, `<vector>`,
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
-  `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<deque>`,
-  `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>` and `<stack>` come
-  from cpp2c's own library (see below). Other standard headers (`<array>`, `<variant>`, …) are
-  reported as not supported.
+  `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<array>`,
+  `<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>` and
+  `<stack>` come from cpp2c's own library (see below). Other standard headers (`<span>`,
+  `<variant>`, …) are reported as not supported.
 - `#pragma once` and classic include guards
 - `#define` / `#undef` for object-like and function-like macros, with `#` (stringizing), `##`
   (pasting) and `__VA_ARGS__`. Recursion is prevented with "hide sets" as in the standard
@@ -477,7 +477,8 @@ static_assert(alignof(double) == 8);
 Where a constant is needed (`static_assert`, array lengths, template arguments, `case` labels,
 constant variables, global initializers), cpp2c runs called functions at compile time: their
 body is interpreted, with recursion, loops, `if`, `switch`, local variables and calls of other
-functions, also of function templates and static methods. Overloads are chosen as at run time.
+functions, also of function templates, static methods and methods that do not use the object
+(`static_assert(a.size() == 3)` for a `std::array`). Overloads are chosen as at run time.
 Parameters, local variables and the result must be numbers: integers (also `bool`, `char` and
 enums) or floating point numbers.
 An endless loop or recursion ends with an error. The function is translated as usual, too,
@@ -591,7 +592,7 @@ The library needed a few language features, which user code can use as well:
 - `explicit operator bool()`, used in conditions, with `!`, `&&` and `||`
 - operators `>>`, unnamed parameters
 
-## Containers: `<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<stack>` and `<utility>`
+## Containers: `<array>`, `<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<stack>` and `<utility>`
 
 ```cpp
 std::map<std::string, int> ages{{"Ann", 31}, {"Bob", 27}};
@@ -616,6 +617,12 @@ if (!seen.insert(name).second) std::cout << "again: " << name << "\n";
   `insert`/`erase` (also ranges; the shorter side moves), `clear`, `resize`, `swap`, random
   access iterators (`it + n`, `it - it`, `it[n]`, `<`), `==`/`!=`/`<`. As with `vector`, a block
   holds constructed objects, so `T` needs a default constructor and an assignment operator.
+- `array<T, N>`: an aggregate around `T elems_[N]` as in libstdc++, without heap memory and
+  copied element by element. Brace lists with or without inner braces (`array<int, 3> a{1, 2, 3}`,
+  `array<Point, 2> p{{{1, 2}, {3, 4}}}`; missing elements are value-initialized), `[]`, `at`
+  (throws `out_of_range` with libstdc++'s message), `front`/`back`, `data`, `size`/`empty`/
+  `max_size`, iterators (pointers), `fill`, `swap`, `get<I>(a)` (checked at compile time),
+  structured bindings (`auto [x, y, z] = a;`) and `==`/`!=`/`<`.
 - container adaptors: `stack<T, Container>` (default `deque`; `push`, `emplace`, `pop`, `top`),
   `queue<T, Container>` (default `deque`; `push`, `emplace`, `pop`, `front`, `back`) and
   `priority_queue<T, Container, Compare>` (default `vector` and `less`; also from a comparator
@@ -890,7 +897,8 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
   lifetime extension for `const T& r = f();`
 - copy constructor and assignment operator: user-defined or implicit (member-wise)
 - implicit default constructors and `= default`
-- aggregates: `Vector v{1, 2};`, `Vector w = {3, 4};`
+- aggregates: `Vector v{1, 2};`, `Vector w = {3, 4};`; members that are arrays or aggregates take
+  their own `{...}` or, without inner braces, the next values (`Line l{1, 2, 3, 4};`)
 - arrays of objects (`Point p[3];`, `Point q[2] = {Point(1, 2)};`, also as fields):
   elements are constructed, copied and assigned in order and destroyed in reverse
 - `new`/`delete`
@@ -999,9 +1007,9 @@ behaving like the first error to the outside); `all()` returns all of them.
 
 Not supported: the standard library apart from `<string>`, `<vector>`, `<initializer_list>`,
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
-`<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<deque>`,
-`<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>` and `<stack>` (no
-`<array>`, `<variant>`, `<algorithm>`, …),
+`<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
+`<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>` and
+`<stack>` (no `<span>`, `<variant>`, `<algorithm>`, …),
 function pointer types,
 methods of partial specializations outside the class, forward declarations of
 specializations, several packs in one function template, the general comma operator
@@ -1011,8 +1019,8 @@ multiple and virtual inheritance, `inline namespace`,
 `decltype(auto)`, function pointer typedefs, enums inside functions or
 class templates, forward-declared enums, the limits of exceptions and move semantics listed above,
 conversion operators other than `operator bool`, structured bindings of arrays, tuples
-and derived classes,
-`alignas` with a pack, methods run at compile time, floating point template parameters.
+and derived classes, methods run at compile time that use the object,
+`alignas` with a pack, floating point template parameters.
 
 cpp2c drops the qualifiers `std::` and `::` from names. So that `std::swap(a, b)` works in a class
 with a method `swap(other)`, a call inside a class that no method of that name accepts goes to

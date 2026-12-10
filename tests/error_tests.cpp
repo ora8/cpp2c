@@ -568,9 +568,13 @@ TEST(constexpr_calls_and_alignof) {
         "{}",
         "`k` is constant");
     expect(
+        "struct S { int v = 1; constexpr int get() const { return v; } };\nint main() { S s; "
+        "static_assert(s.get() "
+        "== 1); }",
+        "a constant expression is required here (in the evaluation of `get` at compile time)");
+    CHECK(ok(
         "struct S { constexpr int get() const { return 1; } };\nint main() { S s; static_assert(s.get() == "
-        "1); }",
-        "only calls of functions and static methods can be evaluated at compile time");
+        "1); }"));
     expect("int main() { int x = 1; return alignof(x); }", "`alignof` needs a type");
     expect("int main() { return alignof(void); }", "`alignof` cannot be applied to `void`");
     CHECK(
@@ -637,9 +641,9 @@ TEST(containers) {
            "no matching `operator<` for `S` and `S` (in the instantiation of `less<S>`)");
     expect("#include <unordered_map>\nint main() { std::unordered_map<int, int> m; m.at(1, 2); }",
            "no matching overload of `at` for (int, int)");
-    expect("#include <array>\n", "standard header <array> is not supported");
+    expect("#include <span>\n", "standard header <span> is not supported");
     expect("#include <variant>\n",
-           "<utility>, <deque>, <list>, <map>, <set>, <unordered_map>, <unordered_set>, "
+           "<utility>, <array>, <deque>, <list>, <map>, <set>, <unordered_map>, <unordered_set>, "
            "<queue>, <stack> and some C headers");
     expect(
         "#include <unordered_set>\nstruct P { int x; };\nint main() { std::unordered_set<P> s; "
@@ -667,6 +671,23 @@ TEST(unordered_multimap_and_multiset) {
     expect(
         "#include <unordered_set>\nint main() { std::unordered_multiset<int> s; return s.insert(1).second; }",
         "`__uset_iterator<int>` has no member `second`");
+}
+
+TEST(array) {
+    expect("#include <array>\nint main() { std::array<int, 2> a{1, 2, 3}; }",
+           "too many initializers for `array<int, 2>`");
+    expect("#include <array>\nint main() { std::array<int, 2> a{{1, 2, 3}}; }",
+           "too many initializers for the array");
+    expect("#include <array>\nint main() { std::array<int, 2> a{1, 2}; std::get<2>(a); }",
+           "static assertion failed: array index is within bounds");
+    expect("#include <array>\nint main() { const std::array<int, 2> a{1, 2}; a[0] = 3; }",
+           "assignment to a `const` value");
+    expect("#include <array>\nint main() { std::array<int, 2> a{1, 2}; auto [x] = a; }",
+           "the structured binding has 1 name, but `array<int, 2>` has 2 elements");
+    expect("struct P { int x, y; };\nstruct L { P a; int n; };\nint main() { L l{1, 2, 3, 4}; }",
+           "too many initializers for `L`");
+    CHECK(
+        ok("struct P { int x, y; };\nstruct L { P a, b; int n[2]; };\nint main() { L l{1, 2, {3, 4}, 5}; }"));
 }
 
 TEST(stack_and_queue) {

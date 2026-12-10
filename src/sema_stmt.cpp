@@ -693,7 +693,12 @@ void Sema::bind_members(const ast::VarDecl& d, std::vector<TStmt>& out) {
     const Type& ty = hidden->ty;
     std::vector<std::string> fields;
     size_t len = 0;
-    if (ty.is_class()) {
+    size_t elems = 0;  // `std::array<T, N>`: binds its N elements
+    if (ty.is_class() && classes_[ty.cls].name.starts_with("array<") && classes_[ty.cls].fields.size() == 1 &&
+        classes_[ty.cls].fields[0].name == "elems_") {
+        elems = classes_[ty.cls].fields[0].ty.len;
+        len = elems;
+    } else if (ty.is_class()) {
         const Class& k = classes_[ty.cls];
         if (k.base || k.is_union || k.is_closure)
             fail("structured bindings of `" + type_name(ty) +
@@ -713,7 +718,7 @@ void Sema::bind_members(const ast::VarDecl& d, std::vector<TStmt>& out) {
             return std::to_string(n) + " " + what + (n == 1 ? "" : "s");
         };
         fail("the structured binding has " + count(d.bindings.size(), "name") + ", but `" + type_name(ty) +
-                 "` has " + count(len, "member"),
+                 "` has " + count(len, elems ? "element" : "member"),
              d.span);
     }
     for (size_t i = 0; i < len; ++i) {
@@ -722,9 +727,20 @@ void Sema::bind_members(const ast::VarDecl& d, std::vector<TStmt>& out) {
         r.span = d.bindings[i].second;
         r.ty = ast::AType::wrap(ast::AType::Ref, ast::AType::simple(ast::AType::Auto), false);
         r.init.kind = ast::Init::Assign;
-        r.init.expr = ast_node(ast::EK::Member, r.span);
-        r.init.expr->a = ast_name(d.name, r.span);
-        r.init.expr->s1 = fields[i];
+        if (elems) {  // `__bind1.elems_[i]`
+            auto m = ast_node(ast::EK::Member, r.span);
+            m->a = ast_name(d.name, r.span);
+            m->s1 = "elems_";
+            auto idx = ast_node(ast::EK::Int, r.span);
+            idx->ival = static_cast<int64_t>(i);
+            r.init.expr = ast_node(ast::EK::Index, r.span);
+            r.init.expr->a = std::move(m);
+            r.init.expr->b = std::move(idx);
+        } else {
+            r.init.expr = ast_node(ast::EK::Member, r.span);
+            r.init.expr->a = ast_name(d.name, r.span);
+            r.init.expr->s1 = fields[i];
+        }
         var_decl_one(r, out);
         out.back().maybe_unused = true;  // as in C++, an unused name is no warning
     }

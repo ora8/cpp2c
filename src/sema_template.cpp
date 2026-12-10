@@ -917,8 +917,8 @@ private:
         while (t && (t->kind == TKind::Cast || t->kind == TKind::Deref)) t = t->a;
         std::optional<FnId> fid;
         if (t && t->kind == TKind::Call) fid = t->fid;
-        if (!fid || (s_.funcs_[*fid].cls && !s_.funcs_[*fid].is_static))
-            fail("only calls of functions and static methods can be evaluated at compile time", e.span);
+        // also methods whose body does not use the object (`std::array::size()` returns `N`)
+        if (!fid) fail("only function calls can be evaluated at compile time", e.span);
         if (s_.const_frame_) s_.const_callees_[&e] = *fid;
         return *fid;
     }
