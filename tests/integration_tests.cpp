@@ -2664,6 +2664,96 @@ TEST(alignas) {
     )cpp");
 }
 
+TEST(constexpr_floating_point) {
+    like_gpp("constexpr_float", R"cpp(#include <iostream>
+
+                                      constexpr double pi = 3.14159265358979;
+                                      constexpr float third = 1.0f / 3;
+
+                                      constexpr double square(double x) {
+                                          return x * x;
+                                      }
+
+                                      constexpr double circle_area(double r) {
+                                          return pi * square(r);
+                                      }
+
+                                      // Newton's method, run at compile time
+                                      constexpr double root(double x) {
+                                          double r = x > 1 ? x / 2 : 1.0;
+                                          for (int i = 0; i < 40; ++i) r = (r + x / r) / 2;
+                                          return r;
+                                      }
+
+                                      constexpr double power(double base, int exp) {
+                                          double result = 1;
+                                          while (exp-- > 0) result *= base;
+                                          return result;
+                                      }
+
+                                      constexpr double absolute(double x) {
+                                          return x < 0 ? -x : x;
+                                      }
+
+                                      constexpr bool close(double a, double b, double eps = 1e-9) {
+                                          return absolute(a - b) < eps;
+                                      }
+
+                                      template <class T>
+                                      constexpr T half(T x) {
+                                          return x / 2;
+                                      }
+
+                                      template <class T>
+                                      constexpr T golden = T(1.6180339887498949);
+
+                                      struct Units {
+                                          static constexpr double inch = 2.54;
+                                          static constexpr double foot = 12 * inch;
+                                      };
+
+                                      constexpr int truncated = 7.9;      // converts like at run time: 7
+                                      constexpr double from_int = 7 / 2;  // integer division first: 3.0
+
+                                      static_assert(pi > 3.14 && pi < 3.15, "pi is about 3.14");
+                                      static_assert(square(1.5) == 2.25);
+                                      static_assert(close(root(2.0) * root(2.0), 2.0),
+                                                    "sqrt(2) squared is "
+                                                    "2");
+                                      static_assert(close(circle_area(2.0), 4 * pi));
+                                      static_assert(power(0.5, 3) == 0.125);
+                                      static_assert(third * 3 == 1.0f);
+                                      static_assert(0.1f + 0.2f == 0.3f, "float arithmetic is done in float");
+                                      static_assert(0.1 + 0.2 != 0.3, "but not in double");
+                                      static_assert(half(5.0) == 2.5 && half(5) == 2);
+                                      static_assert(golden<float> != golden<double> && (int)golden<double> == 1);
+                                      static_assert(Units::foot == 30.48 || close(Units::foot, 30.48));
+                                      static_assert(truncated == 7 && from_int == 3.0);
+                                      static_assert(1.5);  // a nonzero number is true
+                                      static_assert(!0.0);
+                                      static_assert(static_cast<int>(-2.5) == -2 && int(3.99) == 3);
+                                      static_assert(double(1) / 4 == 0.25);
+
+                                      constexpr double sqrt2 = root(2.0);
+                                      constexpr float area = circle_area(1.0);
+                                      constexpr double small = -1e-300;
+                                      int digits[(int)(root(81.0)) + 1];
+
+                                      int main() {
+                                          static_assert(square(-3.0) == 9);
+                                          constexpr double local = half(7.0) + 0.25;
+                                          static_assert(local == 3.75);
+                                          std::cout << pi << " " << third << " " << sqrt2 << " " << area << " " << small << "\n";
+                                          std::cout << circle_area(1.0) << " " << root(10.0) << " "
+                                                    << golden<double> << " " << golden<float> << "\n";
+                                          std::cout << Units::foot << " " << truncated << " " << from_int
+                                                    << " " << local << " " << sizeof(digits) / sizeof(int)
+                                                    << "\n";
+                                          return 0;
+                                      }
+    )cpp");
+}
+
 TEST(multiple_files) {
     like_gpp_files("multi", {{"main.cpp", R"cpp(#include <iostream>
 #include "shape.hpp"

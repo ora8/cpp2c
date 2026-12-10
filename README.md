@@ -435,9 +435,25 @@ struct Buffer {
 classes and functions. It is checked once all declarations are known. In a class template or
 a function template it is checked for each instance, and the error names it
 (`... (in the instantiation of Buffer<int, 0>)`); in a discarded `if constexpr` branch it is
-not checked. The condition is a constant integer expression: literals, `sizeof`, enumerators,
-constant variables, static constants of classes, template arguments, traits, concepts,
-`alignof` and calls of functions (below). It generates no C code.
+not checked. The condition is a constant expression that converts to `bool`: literals (also
+floating point numbers), `sizeof`, enumerators, constant variables, static constants of
+classes, template arguments, traits, concepts, `alignof` and calls of functions (below). It
+generates no C code.
+
+```cpp
+constexpr double pi = 3.14159265358979;
+constexpr double square(double x) { return x * x; }
+
+static_assert(pi > 3.14 && square(1.5) == 2.25);
+static_assert(0.1f + 0.2f == 0.3f, "float arithmetic is done in float");
+static_assert(0.1 + 0.2 != 0.3, "but not in double");
+```
+
+Floating point constants are computed as at run time: `float` with the precision of `float`,
+`double` with that of `double`, and conversions as with casts (`constexpr int n = 7.9;` is 7).
+`%`, bit operations, `switch` and array lengths need integers. A `constexpr double` global
+whose value comes from a function call becomes a literal in C (`static double r = 1.414213562373095;`).
+Unlike g++, cpp2c also accepts a plain `const double` in constant expressions.
 
 ### Function calls at compile time and `alignof`
 
@@ -461,7 +477,8 @@ Where a constant is needed (`static_assert`, array lengths, template arguments, 
 constant variables, global initializers), cpp2c runs called functions at compile time: their
 body is interpreted, with recursion, loops, `if`, `switch`, local variables and calls of other
 functions, also of function templates and static methods. Overloads are chosen as at run time.
-Parameters, local variables and the result must be integers (also `bool`, `char` and enums).
+Parameters, local variables and the result must be numbers: integers (also `bool`, `char` and
+enums) or floating point numbers.
 An endless loop or recursion ends with an error. The function is translated as usual, too,
 so it can still be called at run time.
 
@@ -912,7 +929,7 @@ multiple and virtual inheritance, `inline namespace`,
 `decltype(auto)`, function pointer typedefs, enums inside functions or
 class templates, forward-declared enums, the limits of exceptions and move semantics listed above,
 `++`/`--` as overloaded operators, conversion operators other than `operator bool`, nested brace lists,
-`alignas` with a pack, and methods and floating point numbers in functions run at compile time.
+`alignas` with a pack, methods run at compile time, floating point template parameters.
 
 The order in which function arguments are evaluated is unspecified in C++.
 cpp2c works from left to right, g++ often from right to left. With arguments that have

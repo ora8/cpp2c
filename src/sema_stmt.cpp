@@ -169,7 +169,7 @@ void Sema::stmt_static_assert(const ast::Stmt& s, std::vector<TStmt>&) {
 }
 
 void Sema::check_static_assert(const ast::Expr& cond, const std::string& msg, Span sp) {
-    if (const_value(cond) == 0)
+    if (!const_num(cond).truthy())
         fail(msg.empty() ? "static assertion failed" : "static assertion failed: " + msg, sp);
 }
 
@@ -668,7 +668,7 @@ void Sema::var_decl(const ast::VarDecl& d, std::vector<TStmt>& out) {
         auto destroy = destroy_of(ty);
         std::string name = declare_local(d.name, ty, d.konst, LocalMode::Direct, span);
         // `constexpr auto n = sizeof(T);` can be used in constant expressions
-        bool constant = d.konst && ty.is_integer();
+        bool constant = d.konst && ty.is_arith();
         if (constant) cx_.scopes.back()[d.name].const_init = &d.init;
         out.push_back(decl_stmt(name, ty, init, destroy));
         out.back().maybe_unused = constant;
@@ -712,7 +712,7 @@ void Sema::var_decl(const ast::VarDecl& d, std::vector<TStmt>& out) {
     VarInitP init = init_for(ty, d.init, span);
     auto destroy = destroy_of(ty);
     if (!ty.is_class()) name = declare_local(d.name, ty, d.konst, LocalMode::Direct, span);
-    bool constant = d.konst && ty.is_integer() && d.init.kind != ast::Init::None;
+    bool constant = d.konst && ty.is_arith() && d.init.kind != ast::Init::None;
     if (constant) cx_.scopes.back()[d.name].const_init = &d.init;
     out.push_back(decl_stmt(name, ty, init, destroy));
     out.back().vol = d.ty.vol;

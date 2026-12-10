@@ -157,7 +157,8 @@ TEST(switch_and_goto) {
     expect("int main() { switch (1) { default: default: break; } }", "more than one `default`");
     expect("int main() { case 3: ; }", "`case` outside of a `switch`");
     expect("int main() { double d = 1; switch (d) { default: break; } }", "`switch` needs an integer value");
-    expect("int main() { int n = 2; switch (1) { case n: break; } }", "constant integer expression");
+    expect("int main() { int n = 2; switch (1) { case n: break; } }",
+           "a constant expression is required here");
     expect("int main() { goto nowhere; }", "label `nowhere` is not defined");
     expect("int main() { a: ; a: ; }", "label `a` is defined more than once");
 }
@@ -522,8 +523,7 @@ TEST(static_assert) {
         "    static_assert(std::is_floating_point_v<T>, \"floats only\");\n    return x / 2;\n}\n"
         "int main() { return half(4); }",
         "static assertion failed: floats only (in the instantiation of `half<int>`)");
-    expect("int main() { int n = 3; static_assert(n > 1); }",
-           "a constant integer expression is required here");
+    expect("int main() { int n = 3; static_assert(n > 1); }", "a constant expression is required here");
     expect("static_assert(true, 42);\nint main() {}",
            "the message of `static_assert` must be a string literal");
     expect("struct S { static constexpr int k = 0; static_assert(k, \"k is zero\"); };\nint main() {}",
@@ -539,8 +539,8 @@ TEST(constexpr_calls_and_alignof) {
            "calls at compile time are nested too deeply (endless recursion?)");
     expect("constexpr int d(int n) { return 10 / n; }\nstatic_assert(d(0) == 0);\nint main() {}",
            "division by zero in a constant expression (in the evaluation of `d` at compile time)");
-    expect("constexpr double h(double x) { return x / 2; }\nint a[(int)h(4.0)];\nint main() {}",
-           "`h` cannot be evaluated at compile time: only functions that return integers are supported");
+    expect("constexpr const char* h() { return \"a\"; }\nstatic_assert(h() != nullptr);\nint main() {}",
+           "`h` cannot be evaluated at compile time: only functions that return numbers are supported");
     expect("constexpr int f(int n) { if (n > 0) return 1; }\nstatic_assert(f(0) == 1);\nint main() {}",
            "`f` ends without `return`");
     expect(
@@ -567,11 +567,32 @@ TEST(alignas) {
     expect("int main() { int y = 1; alignas(8) int& r = y; return r; }",
            "`alignas` cannot be applied to a reference");
     expect("int main() { int n = 8; alignas(n) int x = 1; return x; }",
-           "a constant integer expression is required here");
+           "a constant expression is required here");
     expect("template <class... Ts> struct P { alignas(Ts...) char c; };\nint main() {}",
            "`alignas` with a pack is not supported");
     CHECK(
         ok("struct alignas(16) V { float x; };\nint main() { alignas(V) char buf[4] = {}; return buf[0]; }"));
+}
+
+TEST(constexpr_floating_point) {
+    expect("static_assert(5.0 % 2 == 1);\nint main() {}",
+           "`%` needs integer operands, not floating point numbers");
+    expect("static_assert((1.5 & 1) == 1);\nint main() {}",
+           "`&` needs integer operands, not floating point numbers");
+    expect("constexpr double d = 1.0 / 0.0;\nint main() { return d > 0; }",
+           "division by zero in a constant expression");
+    expect("constexpr double big = 1e308 * 10;\nint main() { return big > 0; }",
+           "the constant is not a finite number");
+    expect("constexpr double x = 2.0;\nint a[x];\nint main() {}",
+           "a constant integer expression is required here, not a floating point number");
+    expect(
+        "constexpr int f(double x) { switch (x) { default: return 1; } }\nstatic_assert(f(1.0) == 1);\nint "
+        "main() {}",
+        "an integer is required here, not a floating point number");
+    expect("static_assert(0.5 > 1.0, \"too small\");\nint main() {}", "static assertion failed: too small");
+    CHECK(
+        ok("constexpr double half(double x) { return x / 2; }\nstatic_assert(half(3.0) == 1.5);\nint main() "
+           "{}"));
 }
 
 TEST_MAIN

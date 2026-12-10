@@ -643,19 +643,19 @@ CompileError with_context(const CompileError& e, const std::string& ctx) {
 /// Evaluates integer constant expressions (template arguments, array lengths,
 /// `static const` initializers). A visitor over the AST: every kind without a
 /// handler is not a constant expression.
-class Sema::ConstEval : public ast::ExprVisitor<int64_t> {
+class Sema::ConstEval : public ast::ExprVisitor<ConstNum> {
 public:
     explicit ConstEval(Sema& s) : s_(s) {}
 
-    int64_t expr_concept_id(const Expr& e) { return s_.concept_satisfied(e.s1, e.targs, e.span) ? 1 : 0; }
-    int64_t expr_requires(const Expr& e) { return s_.requires_satisfied(*e.req) ? 1 : 0; }
-    int64_t expr_trait(const Expr& e) { return s_.trait_value(e) ? 1 : 0; }
-    int64_t expr_var_template_id(const Expr& e) {
+    ConstNum expr_concept_id(const Expr& e) { return s_.concept_satisfied(e.s1, e.targs, e.span) ? 1 : 0; }
+    ConstNum expr_requires(const Expr& e) { return s_.requires_satisfied(*e.req) ? 1 : 0; }
+    ConstNum expr_trait(const Expr& e) { return s_.trait_value(e) ? 1 : 0; }
+    ConstNum expr_var_template_id(const Expr& e) {
         return s_.var_template_value(e.s1, e.targs, e.span).second;
     }
 
     // `K<N - 1>::value` – static constant, also of a template instance
-    int64_t expr_scoped(const Expr& e) {
+    ConstNum expr_scoped(const Expr& e) {
         if (e.type().kind != AType::TemplateId)
             if (auto c = s_.class_ids_.find(e.s1); c != s_.class_ids_.end())
                 for (std::optional<ClassId> k = c->second; k; k = s_.classes_[*k].base)
@@ -678,12 +678,12 @@ public:
     }
 
     /// The value of the static constant `name` of `cid` (declared in `owner`).
-    int64_t static_value(ClassId cid, ClassId owner, const StaticInfo& st, const std::string& name,
-                         Span span) {
+    ConstNum static_value(ClassId cid, ClassId owner, const StaticInfo& st, const std::string& name,
+                          Span span) {
         auto key = std::make_pair(owner, name);
         if (auto c = s_.static_values_.find(key); c != s_.static_values_.end()) return c->second;
         const ast::Init* in = st.init;
-        if (!st.konst || !st.ty.is_integer() || !in || in->kind == ast::Init::None) {
+        if (!st.konst || !st.ty.is_arith() || !in || in->kind == ast::Init::None) {
             fail("`" + s_.classes_[cid].name + "::" + name + "` is not a compile-time constant", span);
         }
         const Expr& x = in->kind == ast::Init::Assign ? *in->expr : *in->list.at(0);
@@ -699,20 +699,20 @@ public:
         } restore{s_.cx_, s_.cx_.cls, s_.cx_.ns};
         s_.cx_.cls = owner;
         s_.cx_.ns = s_.classes_[owner].ns;
-        int64_t v = visit_expr(x);
+        ConstNum v = convert(visit_expr(x), st.ty);
         s_.static_values_.emplace(std::move(key), v);  // only after success: errors are not cached
         return v;
     }
 
-    // local or global `const int` / `constexpr int`
-    int64_t expr_name(const Expr& e) {
+    // local or global `const int` / `constexpr double`
+    ConstNum expr_name(const Expr& e) {
         if (const Local* l = s_.lookup_local(e.s1)) {
             if (s_.const_frame_)
                 if (auto it = s_.const_frame_->find(l->c_name); it != s_.const_frame_->end())
                     return it->second;
             if (!l->const_init) return expr_default(e);
             const ast::Init& in = *l->const_init;
-            return visit_expr(in.kind == ast::Init::Assign ? *in.expr : *in.list.at(0));
+            return convert(visit_expr(in.kind == ast::Init::Assign ? *in.expr : *in.list.at(0)), l->ty);
         }
         if (const EnumConst* c = s_.find_enum_const(e.s1)) return c->value;
         if (s_.cx_.cls) {  // a static constant of the enclosing class
@@ -722,101 +722,138 @@ public:
                 return static_value(*s_.cx_.cls, owner, st, e.s1, e.span);
         }
         auto g = s_.globals_.find(s_.find_ns(e.s1));
-        if (g != s_.globals_.end() && g->second.konst && g->second.ty.is_integer() && g->second.init &&
+        if (g != s_.globals_.end() && g->second.konst && g->second.ty.is_arith() && g->second.init &&
             g->second.init->kind != ast::Init::None) {
             const ast::Init& in = *g->second.init;
-            return visit_expr(in.kind == ast::Init::Assign ? *in.expr : *in.list.at(0));
+            return convert(visit_expr(in.kind == ast::Init::Assign ? *in.expr : *in.list.at(0)),
+                           g->second.ty);
         }
         return expr_default(e);
     }
 
-    // `(int)x`, `int(x)`, `int{}`
-    int64_t expr_cast(const Expr& e) {
-        if (integer_type(e)) return visit_expr(*e.a);
+    // `(int)x`, `int(x)`, `double{}`
+    ConstNum expr_cast(const Expr& e) {
+        if (auto t = arith_type(e)) return convert(visit_expr(*e.a), *t);
         return expr_default(e);
     }
 
-    int64_t expr_construct(const Expr& e) {
-        if (integer_type(e) && e.args.size() == 1) return visit_expr(*e.args[0]);
-        if (integer_type(e) && e.args.empty()) return 0;
+    ConstNum expr_construct(const Expr& e) {
+        if (auto t = arith_type(e)) {
+            if (e.args.size() == 1) return convert(visit_expr(*e.args[0]), *t);
+            if (e.args.empty()) return convert(0, *t);
+        }
         return expr_default(e);
     }
 
-    int64_t expr_sizeof(const Expr& e) {
+    ConstNum expr_sizeof(const Expr& e) {
         auto [size, align] = s_.size_align(s_.sizeof_type(e));
         return static_cast<int64_t>(e.ival == 1 ? align : size);
     }
 
-    int64_t expr_int(const Expr& e) { return static_cast<int64_t>(e.ival); }
-    int64_t expr_char(const Expr& e) { return static_cast<int64_t>(e.ival); }
-    int64_t expr_bool(const Expr& e) { return e.flag ? 1 : 0; }
+    ConstNum expr_int(const Expr& e) { return static_cast<int64_t>(e.ival); }
+    ConstNum expr_char(const Expr& e) { return static_cast<int64_t>(e.ival); }
+    ConstNum expr_bool(const Expr& e) { return e.flag ? 1 : 0; }
+    // `2.5` (double) or `2.5f` (float: computed with float precision)
+    ConstNum expr_float(const Expr& e) {
+        return e.flag ? ConstNum::real(static_cast<float>(e.fval), true) : ConstNum::real(e.fval);
+    }
 
-    int64_t expr_unary(const Expr& e) {
+    ConstNum expr_unary(const Expr& e) {
         if (e.uop == UnOp::PreInc || e.uop == UnOp::PreDec || e.uop == UnOp::PostInc ||
             e.uop == UnOp::PostDec)
             return inc(e);
-        int64_t v = visit_expr(*e.a);
+        ConstNum v = visit_expr(*e.a);
         switch (e.uop) {
-            case UnOp::Neg: return -v;
+            case UnOp::Neg: return v.is_float ? ConstNum::real(-v.d, v.single) : ConstNum(-v.i);
             case UnOp::Plus: return v;
-            case UnOp::Not: return !v;
-            case UnOp::BitNot: return ~v;
+            case UnOp::Not: return !v.truthy();
+            case UnOp::BitNot: return ~integer(v, e);
             default: return expr_default(e);
         }
     }
 
-    int64_t expr_binary(const Expr& e) {
-        int64_t l = visit_expr(*e.a);
-        if (e.bop == BinOp::And && !l) return 0;  // short-circuit, as at run time
-        if (e.bop == BinOp::Or && l) return 1;
+    ConstNum expr_binary(const Expr& e) {
+        ConstNum l = visit_expr(*e.a);
+        if (e.bop == BinOp::And && !l.truthy()) return 0;  // short-circuit, as at run time
+        if (e.bop == BinOp::Or && l.truthy()) return 1;
         return binop(e.bop, l, visit_expr(*e.b), e);
     }
 
-    int64_t binop(BinOp op, int64_t l, int64_t r, const Expr& e) {
+    ConstNum binop(BinOp op, const ConstNum& l, const ConstNum& r, const Expr& e) {
+        if (op == BinOp::And) return l.truthy() && r.truthy();
+        if (op == BinOp::Or) return l.truthy() || r.truthy();
+        if (l.is_float || r.is_float) {
+            // `float` with `float` stays `float`; otherwise as `double` (the usual conversions)
+            bool single = (!l.is_float || l.single) && (!r.is_float || r.single);
+            double a = l.as_double(), b = r.as_double();
+            auto num = [&](double v) {
+                return single ? ConstNum::real(static_cast<float>(v), true) : ConstNum::real(v);
+            };
+            switch (op) {
+                case BinOp::Add: return num(a + b);
+                case BinOp::Sub: return num(a - b);
+                case BinOp::Mul: return num(a * b);
+                case BinOp::Div:
+                    if (b == 0) fail("division by zero in a constant expression", e.span);
+                    return num(a / b);
+                case BinOp::Lt: return a < b;
+                case BinOp::Le: return a <= b;
+                case BinOp::Gt: return a > b;
+                case BinOp::Ge: return a >= b;
+                case BinOp::Eq: return a == b;
+                case BinOp::Ne: return a != b;
+                default:
+                    fail(std::string("`") + binop_symbol(op) +
+                             "` needs integer operands, not floating point numbers",
+                         e.span);
+            }
+        }
+        int64_t a = l.i, b = r.i;
         switch (op) {
-            case BinOp::Add: return l + r;
-            case BinOp::Sub: return l - r;
-            case BinOp::Mul: return l * r;
+            case BinOp::Add: return a + b;
+            case BinOp::Sub: return a - b;
+            case BinOp::Mul: return a * b;
             case BinOp::Div:
             case BinOp::Rem:
-                if (r == 0) fail("division by zero in a constant expression", e.span);
-                return op == BinOp::Div ? l / r : l % r;
-            case BinOp::Shl: return l << (r & 63);
-            case BinOp::Shr: return l >> (r & 63);
-            case BinOp::Lt: return l < r;
-            case BinOp::Le: return l <= r;
-            case BinOp::Gt: return l > r;
-            case BinOp::Ge: return l >= r;
-            case BinOp::Eq: return l == r;
-            case BinOp::Ne: return l != r;
-            case BinOp::BitAnd: return l & r;
-            case BinOp::BitOr: return l | r;
-            case BinOp::BitXor: return l ^ r;
-            case BinOp::And: return l && r;
-            case BinOp::Or: return l || r;
+                if (b == 0) fail("division by zero in a constant expression", e.span);
+                return op == BinOp::Div ? a / b : a % b;
+            case BinOp::Shl: return a << (b & 63);
+            case BinOp::Shr: return a >> (b & 63);
+            case BinOp::Lt: return a < b;
+            case BinOp::Le: return a <= b;
+            case BinOp::Gt: return a > b;
+            case BinOp::Ge: return a >= b;
+            case BinOp::Eq: return a == b;
+            case BinOp::Ne: return a != b;
+            case BinOp::BitAnd: return a & b;
+            case BinOp::BitOr: return a | b;
+            case BinOp::BitXor: return a ^ b;
+            default: break;
         }
         return expr_default(e);
     }
 
-    int64_t expr_cond(const Expr& e) { return visit_expr(*e.a) ? visit_expr(*e.b) : visit_expr(*e.c); }
-    int64_t expr_comma(const Expr& e) {
+    ConstNum expr_cond(const Expr& e) {
+        return visit_expr(*e.a).truthy() ? visit_expr(*e.b) : visit_expr(*e.c);
+    }
+    ConstNum expr_comma(const Expr& e) {
         visit_expr(*e.a);
         return visit_expr(*e.b);
     }
 
     // ----- Function calls: the body runs at compile time --------------------------
 
-    /// `f(args)`: free functions and static methods on integers.
-    int64_t expr_call(const Expr& e) {
+    /// `f(args)`: free functions and static methods on numbers.
+    ConstNum expr_call(const Expr& e) {
         FnId fid = callee(e);
         const Func f = s_.funcs_[fid];
         const Type ret_ty = f.ret.is(TypeKind::Ref) ? f.ret.elem() : f.ret;
-        if (!ret_ty.is_integer())
-            fail("`" + f.name +
-                     "` cannot be evaluated at compile time: only functions that return integers are "
-                     "supported",
-                 e.span);
-        std::vector<int64_t> vals;
+        if (!ret_ty.is_arith())
+            fail(
+                "`" + f.name +
+                    "` cannot be evaluated at compile time: only functions that return numbers are supported",
+                e.span);
+        std::vector<ConstNum> vals;
         for (const auto& a : e.args) vals.push_back(visit_expr(*a));
         for (size_t i = vals.size(); i < f.params.size() && f.params[i].def; ++i)
             vals.push_back(visit_expr(*f.params[i].def));
@@ -828,25 +865,48 @@ public:
     }
 
     // `x = v`, `x += v`
-    int64_t expr_assign(const Expr& e) {
-        int64_t r = visit_expr(*e.b);
+    ConstNum expr_assign(const Expr& e) {
+        ConstNum r = visit_expr(*e.b);
         Type ty;
-        int64_t& v = frame_var(*e.a, ty);
+        ConstNum& v = frame_var(*e.a, ty);
         if (e.has_bop) r = binop(e.bop, v, r, e);
-        return v = wrap(r, ty);
+        return v = convert(r, ty);
     }
 
     // `++x`, `x--`
-    int64_t inc(const Expr& e) {
+    ConstNum inc(const Expr& e) {
         Type ty;
-        int64_t& v = frame_var(*e.a, ty);
-        int64_t old = v;
-        v = wrap(v + (e.uop == UnOp::PreInc || e.uop == UnOp::PostInc ? 1 : -1), ty);
+        ConstNum& v = frame_var(*e.a, ty);
+        ConstNum old = v;
+        v = convert(binop(e.uop == UnOp::PreInc || e.uop == UnOp::PostInc ? BinOp::Add : BinOp::Sub, v, 1, e),
+                    ty);
         return e.uop == UnOp::PostInc || e.uop == UnOp::PostDec ? old : v;
+    }
+
+    /// `v` as a value of type `t`: cut to the width of an integer type, rounded to `float`, ...
+    ConstNum convert(const ConstNum& v, const Type& t) const {
+        if (!t.is_arith()) return v;
+        if (is_floating(t.prim)) {
+            if (t.prim == Prim::Float) return ConstNum::real(static_cast<float>(v.as_double()), true);
+            return ConstNum::real(v.as_double());
+        }
+        if (t.is_prim(Prim::Bool)) return v.truthy();
+        int64_t i = v.as_int();
+        uint64_t bits = s_.size_align(t).first * 8;
+        if (bits == 0 || bits >= 64) return i;
+        uint64_t mask = (uint64_t{1} << bits) - 1, u = static_cast<uint64_t>(i) & mask;
+        if (!is_unsigned(t.prim) && ((u >> (bits - 1)) & 1)) u |= ~mask;
+        return static_cast<int64_t>(u);
     }
 
 private:
     enum class Flow { Next, Break, Continue, Return };
+
+    /// An integer operand (`~x`, `switch (x)`).
+    int64_t integer(const ConstNum& v, const Expr& e) {
+        if (v.is_float) fail("an integer is required here, not a floating point number", e.span);
+        return v.i;
+    }
 
     /// The function a call goes to: found like at run time (overloads, templates).
     FnId callee(const Expr& e) {
@@ -863,13 +923,12 @@ private:
     }
 
     /// Runs the body of `fid` with the parameter values `vals`.
-    int64_t run(FnId fid, const std::vector<int64_t>& vals, Span span) {
+    ConstNum run(FnId fid, const std::vector<ConstNum>& vals, Span span) {
         const Func f = s_.funcs_[fid];
         const std::string what = "`" + f.name + "` cannot be evaluated at compile time";
         if (!f.body || !f.body->block || f.implicit || f.builtin) fail(what + " (it has no body)", span);
         if (vals.size() != f.params.size()) fail(what, span);
         const Type ret_ty = f.ret.is(TypeKind::Ref) ? f.ret.elem() : f.ret;
-        if (!ret_ty.is_integer()) fail(what + ": only functions that return integers are supported", span);
         if (s_.const_call_depth_ == 0) s_.const_steps_ = 0;  // each evaluation has the full budget
         if (s_.const_call_depth_ > 512)
             fail("calls at compile time are nested too deeply (endless recursion?)", span);
@@ -879,7 +938,7 @@ private:
         struct Restore {
             Sema& s;
             Ctx cx;
-            std::unordered_map<std::string, int64_t>* frame;
+            std::unordered_map<std::string, ConstNum>* frame;
             ~Restore() {
                 std::swap(s.cx_, cx);
                 s.const_frame_ = frame;
@@ -888,7 +947,7 @@ private:
         } restore{s_, Ctx{}, s_.const_frame_};
         std::swap(s_.cx_, restore.cx);
         ++s_.const_call_depth_;
-        std::unordered_map<std::string, int64_t> frame;
+        std::unordered_map<std::string, ConstNum> frame;
         s_.const_frame_ = &frame;
         s_.cx_.fid = fid;
         s_.cx_.cls = f.cls;
@@ -898,16 +957,16 @@ private:
         for (size_t i = 0; i < f.params.size(); ++i) {
             const Param& p = f.params[i];
             Type t = p.ty.is(TypeKind::Ref) ? p.ty.elem() : p.ty;
-            if (!t.is_integer()) fail(what + ": only integer parameters are supported", span);
-            if (p.name) declare(*p.name, t, p.konst, wrap(vals[i], t), p.span);
+            if (!t.is_arith()) fail(what + ": only parameters that are numbers are supported", span);
+            if (p.name) declare(*p.name, t, p.konst, convert(vals[i], t), p.span);
         }
-        std::optional<int64_t> ret;
+        std::optional<ConstNum> ret;
         exec_block(f.body->block->stmts, ret);
         if (!ret) fail("`" + f.name + "` ends without `return`", span);
-        return wrap(*ret, ret_ty);
+        return convert(*ret, ret_ty);
     }
 
-    void declare(const std::string& name, const Type& t, bool konst, int64_t v, Span span) {
+    void declare(const std::string& name, const Type& t, bool konst, const ConstNum& v, Span span) {
         s_.declare_local(name, t, konst, LocalMode::Direct, span);
         std::string key = "#" + std::to_string(++s_.const_locals_);  // shadowed names get keys of their own
         s_.cx_.scopes.back().at(name).c_name = key;
@@ -915,7 +974,7 @@ private:
     }
 
     /// The local `x` of the running call, for `x = ...` and `++x`.
-    int64_t& frame_var(const Expr& target, Type& ty) {
+    ConstNum& frame_var(const Expr& target, Type& ty) {
         if (target.kind == EK::Name && s_.const_frame_)
             if (const Local* l = s_.lookup_local(target.s1))
                 if (auto it = s_.const_frame_->find(l->c_name); it != s_.const_frame_->end()) {
@@ -926,17 +985,7 @@ private:
         fail("only local variables can be changed in a constant expression", target.span);
     }
 
-    /// `v` as a value of type `t` (cut to its width).
-    int64_t wrap(int64_t v, const Type& t) const {
-        if (t.is_prim(Prim::Bool)) return v != 0;
-        uint64_t bits = s_.size_align(t).first * 8;
-        if (bits == 0 || bits >= 64) return v;
-        uint64_t mask = (uint64_t{1} << bits) - 1, u = static_cast<uint64_t>(v) & mask;
-        if (!is_unsigned(t.prim) && ((u >> (bits - 1)) & 1)) u |= ~mask;
-        return static_cast<int64_t>(u);
-    }
-
-    Flow exec_block(const std::vector<ast::StmtP>& stmts, std::optional<int64_t>& ret) {
+    Flow exec_block(const std::vector<ast::StmtP>& stmts, std::optional<ConstNum>& ret) {
         s_.cx_.scopes.emplace_back();
         struct Pop {
             Ctx& cx;
@@ -948,7 +997,7 @@ private:
     }
 
     /// A statement in its own scope (body of `if`, `while`, ...).
-    Flow exec_sub(const Stmt& s, std::optional<int64_t>& ret) {
+    Flow exec_sub(const Stmt& s, std::optional<ConstNum>& ret) {
         if (s.kind == SK::Block) return exec_block(s.block.stmts, ret);
         s_.cx_.scopes.emplace_back();
         struct Pop {
@@ -964,7 +1013,9 @@ private:
             fail("the evaluation at compile time takes too long (endless loop?)", span);
     }
 
-    Flow exec(const Stmt& s, std::optional<int64_t>& ret) {
+    bool test(const Expr& e) { return visit_expr(e).truthy(); }
+
+    Flow exec(const Stmt& s, std::optional<ConstNum>& ret) {
         tick(s.span);
         switch (s.kind) {
             case SK::Empty: return Flow::Next;
@@ -978,20 +1029,22 @@ private:
                                                                              : d.init.list[0].get();
                     Type t = d.ty.kind == AType::Auto && init ? s_.expr(*init)->ty.unref()
                                                               : s_.resolve_type(d.ty, d.span);
-                    if (!t.is_integer())
-                        fail("only integer variables are supported in a function evaluated at compile time",
-                             d.span);
+                    if (!t.is_arith())
+                        fail(
+                            "only variables that are numbers are supported in a function evaluated at "
+                            "compile time",
+                            d.span);
                     if (!init && d.init.kind == ast::Init::None)
                         fail("`" + d.name + "` needs an initial value at compile time", d.span);
-                    declare(d.name, t, d.konst, init ? wrap(visit_expr(*init), t) : 0, d.span);
+                    declare(d.name, t, d.konst, convert(init ? visit_expr(*init) : ConstNum(0), t), d.span);
                 }
                 return Flow::Next;
             case SK::Block: return exec_block(s.block.stmts, ret);
             case SK::If:
-                if (visit_expr(*s.e)) return exec_sub(*s.s1, ret);
+                if (test(*s.e)) return exec_sub(*s.s1, ret);
                 return s.s2 ? exec_sub(*s.s2, ret) : Flow::Next;
             case SK::While:
-                while (visit_expr(*s.e)) {
+                while (test(*s.e)) {
                     tick(s.span);
                     Flow fl = exec_sub(*s.s1, ret);
                     if (fl == Flow::Break) break;
@@ -1004,7 +1057,7 @@ private:
                     Flow fl = exec_sub(*s.s1, ret);
                     if (fl == Flow::Break) break;
                     if (fl == Flow::Return) return fl;
-                } while (visit_expr(*s.e));
+                } while (test(*s.e));
                 return Flow::Next;
             case SK::For: {
                 s_.cx_.scopes.emplace_back();
@@ -1013,7 +1066,7 @@ private:
                     ~Pop() { cx.scopes.pop_back(); }
                 } pop{s_.cx_};
                 if (s.s1) exec(*s.s1, ret);
-                for (; !s.e || visit_expr(*s.e); s.step ? visit_expr(*s.step) : 0) {
+                for (; !s.e || test(*s.e); s.step ? visit_expr(*s.step) : ConstNum()) {
                     tick(s.span);
                     Flow fl = exec_sub(*s.s2, ret);
                     if (fl == Flow::Break) break;
@@ -1022,12 +1075,13 @@ private:
                 return Flow::Next;
             }
             case SK::Switch: {
-                int64_t v = visit_expr(*s.e);
+                int64_t v = integer(visit_expr(*s.e), *s.e);
                 if (s.s1->kind != SK::Block) return Flow::Next;
                 const auto& body = s.s1->block.stmts;
                 std::optional<size_t> start;
                 for (size_t i = 0; i < body.size() && !start; ++i)
-                    if (body[i]->kind == SK::Case && !body[i]->flag && visit_expr(*body[i]->e) == v)
+                    if (body[i]->kind == SK::Case && !body[i]->flag &&
+                        integer(visit_expr(*body[i]->e), *body[i]->e) == v)
                         start = i;
                 for (size_t i = 0; i < body.size() && !start; ++i)
                     if (body[i]->kind == SK::Case && body[i]->flag) start = i;
@@ -1053,26 +1107,44 @@ private:
                 else if (!s.decls.empty() && !s.decls[0].init.list.empty())
                     ret = visit_expr(*s.decls[0].init.list[0]);
                 else
-                    ret = 0;
+                    ret = ConstNum(0);
                 return Flow::Return;
             default: fail("this statement cannot be run at compile time", s.span);
         }
     }
 
 public:
-    [[noreturn]] int64_t expr_default(const Expr& e) {
-        fail("a constant integer expression is required here", e.span);
+    [[noreturn]] ConstNum expr_default(const Expr& e) {
+        fail("a constant expression is required here", e.span);
     }
 
 private:
-    static bool integer_type(const Expr& e) {
-        return (e.type().kind == AType::PrimT && is_integer(e.type().prim)) || e.type().kind == AType::Enum;
+    /// The type of `(T)x` / `T(x)` if it is a number type (integer, enum, floating point).
+    std::optional<Type> arith_type(const Expr& e) {
+        const AType& t = e.type();
+        if (t.kind != AType::PrimT && t.kind != AType::Enum && t.kind != AType::Resolved) return std::nullopt;
+        Type r = s_.resolve_type(t, e.span);
+        if (!r.is_arith()) return std::nullopt;
+        return r;
     }
 
     Sema& s_;
 };
 
-int64_t Sema::const_value(const Expr& e) { return ConstEval(*this).visit_expr(e); }
+int64_t Sema::const_value(const Expr& e) {
+    ConstNum v = ConstEval(*this).visit_expr(e);
+    if (v.is_float)
+        fail("a constant integer expression is required here, not a floating point number", e.span);
+    return v.i;
+}
+
+ConstNum Sema::const_num(const Expr& e) {
+    return ConstEval(*this).visit_expr(e);
+}
+
+ConstNum Sema::const_convert(const ConstNum& v, const Type& t) {
+    return ConstEval(*this).convert(v, t);
+}
 
 std::vector<TemplateValue> Sema::template_values(const std::vector<TemplateParam>& params,
                                                  const std::vector<TemplateArg>& args, Span span,
@@ -1744,8 +1816,8 @@ Type Sema::member_type(ClassId c, const std::string& name, Span span) {
     return resolve_type(bind_params(*ct.params, k.targs).type(it->second), span);
 }
 
-std::pair<Type, int64_t> Sema::var_template_value(const std::string& name,
-                                                  const std::vector<TemplateArg>& targs, Span span) {
+std::pair<Type, ConstNum> Sema::var_template_value(const std::string& name,
+                                                   const std::vector<TemplateArg>& targs, Span span) {
     auto it = var_templates_.find(name);
     if (it == var_templates_.end()) fail("unknown variable template `" + name + "`", span);
     const Item& item = *it->second.item;
@@ -1756,17 +1828,15 @@ std::pair<Type, int64_t> Sema::var_template_value(const std::string& name,
     cx_ = Ctx{};
     enter_ns(it->second.ns, item.span);
     Subst s = bind_params(item.tparams, vals);
-    std::pair<Type, int64_t> r;
+    std::pair<Type, ConstNum> r;
     try {
         r.first = resolve_type(s.type(item.ty), item.span);
-        if (!r.first.is_integer())
-            fail("variable templates must have an integral type (or `bool`)", item.span);
+        if (!r.first.is_arith()) fail("variable templates must have a number type (or `bool`)", item.span);
         const ast::Expr* init = item.init.expr               ? item.init.expr.get()
                                 : item.init.list.size() == 1 ? item.init.list[0].get()
                                                              : nullptr;
         if (!init) fail("a variable template needs one initial value", item.span);
-        r.second = const_value(*s.expr(*init));
-        if (r.first.is_prim(Prim::Bool)) r.second = r.second != 0;
+        r.second = const_convert(const_num(*s.expr(*init)), r.first);
     } catch (const CompileError& e) {
         throw with_context(e, "in `" + template_display(name, vals) + "`");
     }

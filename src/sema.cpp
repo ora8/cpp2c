@@ -1601,36 +1601,23 @@ TExprP Sema::constant_init(const Type& ty, const ast::Init* init, bool konst, Sp
     else if (init->list.size() == 1) e = init->list[0].get();
     else fail("global variables need a single constant value", span);
     if (ty.is(TypeKind::Array)) fail("global arrays cannot be initialized", span);
-    if (ty.is_integer()) {
-        // compile-time constant, e.g. `static const int value = N * Factorial<N - 1>::value;`
-        // or `int size = fib(7);` (a function call cannot initialize a global in C)
+    if (ty.is_integer() || (ty.is_arith() && konst)) {
+        // compile-time constant, e.g. `static const int value = N * Factorial<N - 1>::value;`,
+        // `int size = fib(7);` or `constexpr double r = root(2.0);` (a function call cannot
+        // initialize a global in C)
         bool constant = true;
-        int64_t v = 0;
+        ConstNum v;
         try {
-            v = const_value(*e);
+            v = const_convert(const_num(*e), ty);
         } catch (const CompileError& err) {
             const std::string& m = err.msg();
             if (m.find("nested too deeply") != std::string::npos ||
-                m.find("at compile time") != std::string::npos)
+                m.find("at compile time") != std::string::npos ||
+                m.find("division by zero") != std::string::npos)
                 throw;
             constant = false;
         }
-        if (constant) {
-            std::string text;
-            if (ty.is_prim(Prim::Bool)) {
-                text = v ? "true" : "false";
-            } else if (ty.is_arith() && is_unsigned(ty.prim)) {
-                // as an unsigned literal: `(-9223372036854775808)` would not even be valid C
-                uint64_t u = static_cast<uint64_t>(v);
-                if (prim_bits(ty.prim) < 64) u &= (uint64_t{1} << prim_bits(ty.prim)) - 1;
-                text = std::to_string(u) + "ul";
-            } else if (v == INT64_MIN) {
-                text = "(-9223372036854775807l - 1)";
-            } else {
-                text = v < 0 ? "(" + std::to_string(v) + ")" : std::to_string(v);
-            }
-            return mk_text(TKind::Lit, text, ty);
-        }
+        if (constant) return mk_text(TKind::Lit, const_text(v, ty, span), ty);
     }
     TExprP te = convert(expr(*e), ty, e->span);
     /// Is the (converted) initializer made of literals and arithmetic only?

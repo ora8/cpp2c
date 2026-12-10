@@ -264,6 +264,26 @@ struct GlobalVar {
     bool prepared = false;  // objects: initialization already translated
 };
 
+/// A value computed at compile time: an integer or a floating point number.
+struct ConstNum {
+    bool is_float = false;
+    bool single = false;  // floating point: `float` (computed with its precision), else `double`
+    int64_t i = 0;
+    double d = 0;
+    ConstNum() = default;
+    ConstNum(int64_t v) : i(v) {}  // NOLINT: integers are the common case
+    static ConstNum real(double v, bool single = false) {
+        ConstNum n;
+        n.is_float = true;
+        n.single = single;
+        n.d = v;
+        return n;
+    }
+    double as_double() const { return is_float ? d : static_cast<double>(i); }
+    int64_t as_int() const { return is_float ? static_cast<int64_t>(d) : i; }  // truncates, as a cast
+    bool truthy() const { return is_float ? d != 0 : i != 0; }
+};
+
 /// Context of the function currently being checked.
 struct Ctx {
     std::optional<size_t> fid;  // function being checked
@@ -368,15 +388,19 @@ private:
     int const_depth_ = 0;
     /// Already computed static constants `K::value`, key (owner, field name).
     /// Without the cache `Fib<N - 1>::value + Fib<N - 2>::value` is evaluated exponentially often.
-    std::map<std::pair<ClassId, std::string>, int64_t> static_values_;
+    std::map<std::pair<ClassId, std::string>, ConstNum> static_values_;
     class ConstEval;  // visitor that evaluates constant expressions (sema_template.cpp)
     // Function calls in constant expressions: the body is run at compile time.
-    std::unordered_map<std::string, int64_t>* const_frame_ = nullptr;  // values of the running call's locals
+    std::unordered_map<std::string, ConstNum>* const_frame_ = nullptr;  // values of the running call's locals
     std::unordered_map<const ast::Expr*, FnId> const_callees_;         // calls in bodies run so far
     size_t const_steps_ = 0;    // statements run at compile time (limit against endless loops)
     int const_call_depth_ = 0;  // nesting of the running calls
     size_t const_locals_ = 0;   // gives each local of a call its own key in `const_frame_`
-    int64_t const_value(const ast::Expr& e);
+    int64_t const_value(const ast::Expr& e);                   // an integer
+    ConstNum const_num(const ast::Expr& e);                    // an integer or a floating point number
+    ConstNum const_convert(const ConstNum& v, const Type& t);  // as a value of type `t` (`(T)v`)
+    /// `v` as a C literal of type `t` (fails for infinite and NaN values).
+    std::string const_text(const ConstNum& v, const Type& t, Span span) const;
     /// Type of a value template parameter if it is an enum (its values keep that type), else void.
     Type value_type(const ast::TemplateParam& p) {
         return p.value_type.kind == ast::AType::Enum ? resolve_type(p.value_type, p.span) : Type{};
@@ -610,10 +634,10 @@ private:
         std::string ns;
     };
     std::map<std::string, VarTemplateInfo> var_templates_;
-    std::map<std::string, std::pair<Type, int64_t>> var_template_cache_;
+    std::map<std::string, std::pair<Type, ConstNum>> var_template_cache_;
     /// The value (and type) of `name<targs>`, a constant variable template.
-    std::pair<Type, int64_t> var_template_value(const std::string& name,
-                                                const std::vector<ast::TemplateArg>& targs, Span span);
+    std::pair<Type, ConstNum> var_template_value(const std::string& name,
+                                                 const std::vector<ast::TemplateArg>& targs, Span span);
 
     // ----- Concepts and constraints (sema_template.cpp) -----
     struct ConceptInfo {

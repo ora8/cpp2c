@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 
 #include "codegen.hpp"
 #include "sema.hpp"
@@ -49,7 +50,9 @@ TExprP int_literal(uint64_t v, IntSuffix s, Span span) {
     fail("number is too large for every suitable type", span);
 }
 
-std::string float_text(double v) {
+/// The shortest text that reads back as `v` (`float` values with the precision of `float`).
+template <class F>
+std::string float_text(F v) {
     char buf[64];
     auto res = std::to_chars(buf, buf + sizeof buf, v);
     std::string s(buf, res.ptr);
@@ -1125,11 +1128,26 @@ TExprP Sema::expr_requires(const ast::Expr& e) {
 }
 TExprP Sema::expr_var_template_id(const ast::Expr& e) {
     auto [ty, v] = var_template_value(e.s1, e.targs, e.span);
-    if (ty.is_prim(Prim::Bool)) return mk_text(TKind::Lit, v ? "true" : "false", ty);
-    auto c = mk(TKind::Cast, ty);
-    c->a = mk_text(TKind::Lit, std::to_string(v) + (ty.is_integer() && v > 2147483647 ? "LL" : ""),
-                   Type::of(Prim::LLong));
-    return c;
+    return mk_text(TKind::Lit, const_text(v, ty, e.span), ty);
+}
+
+std::string Sema::const_text(const ConstNum& v, const Type& ty, Span span) const {
+    if (ty.is_prim(Prim::Bool)) return v.truthy() ? "true" : "false";
+    if (ty.is_arith() && is_floating(ty.prim)) {
+        double d = v.as_double();
+        if (!std::isfinite(d)) fail("the constant is not a finite number", span);
+        std::string s = ty.prim == Prim::Float ? float_text(static_cast<float>(d)) + "f" : float_text(d);
+        return s[0] == '-' ? "(" + s + ")" : s;
+    }
+    int64_t i = v.as_int();
+    if (ty.is_arith() && is_unsigned(ty.prim)) {
+        // as an unsigned literal: `(-9223372036854775808)` would not even be valid C
+        uint64_t u = static_cast<uint64_t>(i);
+        if (prim_bits(ty.prim) < 64) u &= (uint64_t{1} << prim_bits(ty.prim)) - 1;
+        return std::to_string(u) + "ul";
+    }
+    if (i == INT64_MIN) return "(-9223372036854775807l - 1)";
+    return i < 0 ? "(" + std::to_string(i) + ")" : std::to_string(i);
 }
 
 TExprP Sema::expr_trait(const ast::Expr& e) {
