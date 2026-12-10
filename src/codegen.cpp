@@ -830,6 +830,11 @@ private:
     /// C declaration of `name` with type `t`, e.g. `struct K *p[3]`. Pointers and
     /// arrays form the declarator: one `*` in front or `[n]` behind each. The
     /// string is built in one piece instead of through intermediate results.
+    /// `_Alignas(16) ` for `alignas(16)` (empty for 0: no alignment of its own).
+    static std::string alignas_c(uint64_t align) {
+        return align ? "_Alignas(" + std::to_string(align) + ") " : "";
+    }
+
     std::string decl(const Type& t, const std::string& name) const {
         const Type* b = &t;
         size_t stars = 0;
@@ -900,12 +905,14 @@ private:
             line("struct " + c.name + " {");
             ++indent_;
             bool empty = true;
+            // `struct alignas(16) S`: the first member carries the alignment of the whole struct
+            std::string first = alignas_c(c.align);
             if (c.base) {
-                line("struct " + class_name(*c.base) + " _base;");
+                line(std::exchange(first, "") + "struct " + class_name(*c.base) + " _base;");
                 empty = false;
             }
             if (c.owns_vptr) {
-                line("struct " + c.name + "_vt *_vptr;");
+                line(std::exchange(first, "") + "struct " + c.name + "_vt *_vptr;");
                 empty = false;
             }
             for (size_t i = 0; i < c.fields.size(); ++i) {
@@ -915,14 +922,16 @@ private:
                     line("union {");
                     ++indent_;
                 }
-                line(decl(t, n) + ";");
+                std::string a = alignas_c(std::max(c.field_aligns[i], first.empty() ? 0 : c.align));
+                first.clear();
+                line(a + decl(t, n) + ";");
                 if (g && (i + 1 == c.fields.size() || c.union_groups[i + 1] != g)) {
                     --indent_;
                     line("};");
                 }
                 empty = false;
             }
-            if (empty) line("char _empty;");
+            if (empty) line(first + "char _empty;");
             --indent_;
             line("};");
             if (c.vtable) {
@@ -942,7 +951,7 @@ private:
         if (!p_.globals.empty()) {
             out_ += "\n/* ---- Global and static variables ---- */\n";
             for (const auto& g : p_.globals) {
-                std::string d = decl(g.ty, (g.vol ? "volatile " : "") + g.c_name);
+                std::string d = alignas_c(g.align) + decl(g.ty, (g.vol ? "volatile " : "") + g.c_name);
                 if (g.init) line("static CPP_UNUSED " + d + " = " + expr(g.init) + ";");
                 else line("static CPP_UNUSED " + d + ";");
             }
@@ -1290,7 +1299,7 @@ private:
     }
 
     void tstmt_decl(const TStmt& s) {
-        decl_stmt(s.name, s.ty, *s.init, s.vol, s.maybe_unused);
+        decl_stmt(s.name, s.ty, *s.init, s.vol, s.maybe_unused, s.align);
         end_full_expr();
         locals_.emplace_back(s.name, s.ty);
         if (s.destroy) {
@@ -1666,8 +1675,9 @@ private:
     }
 
     void decl_stmt(const std::string& name, const Type& ty, const VarInit& init, bool vol = false,
-                   bool maybe_unused = false) {
-        std::string d = (maybe_unused ? "CPP_UNUSED " : "") + decl(ty, (vol ? "volatile " : "") + name);
+                   bool maybe_unused = false, uint64_t align = 0) {
+        std::string d = (maybe_unused ? "CPP_UNUSED " : "") + alignas_c(align) +
+                        decl(ty, (vol ? "volatile " : "") + name);
         if (ty.is_class() || (ty.is(TypeKind::Array) && init.kind == VIK::Expr)) {
             line(d + ";");
             apply_init(name, ty, init);

@@ -53,6 +53,7 @@ struct FieldInfo {
     bool konst = false;
     bool is_mutable = false;  // `mutable`: modifiable through a `const` object
     bool vol = false;         // `volatile`
+    uint64_t align = 0;       // `alignas`: stricter than the natural alignment (0: none)
     Access access = Access::Public;
     const ast::Init* init = nullptr;  // default member initializer in the class body
     Span span;
@@ -65,6 +66,7 @@ struct StaticInfo {
     Access access = Access::Public;
     const ast::Init* init = nullptr;
     bool defined = false;
+    uint64_t align = 0;  // `alignas` (0: none)
     Span span;
 };
 
@@ -160,6 +162,7 @@ struct Class {
     Access member_access = Access::Public;
     std::optional<std::string> tmpl;   // instance of this class template
     std::vector<TemplateValue> targs;
+    uint64_t align = 0;                // `struct alignas(16) S` (0: none)
     bool from_primary = true;          // from the primary template (not from a specialization)
     bool explicit_spec = false;        // from an explicit specialization
     bool defined = false;
@@ -256,6 +259,7 @@ struct GlobalVar {
     Span span;
     size_t order = 0;       // position in the program (initialization order)
     bool vol = false;       // `volatile`
+    uint64_t align = 0;     // `alignas` (0: none)
     bool used = false;      // objects: only used ones are created
     bool prepared = false;  // objects: initialization already translated
 };
@@ -355,6 +359,10 @@ private:
     size_t static_asserts_done_ = 0;
     /// Fails unless `cond` is a constant that is not 0.
     void check_static_assert(const ast::Expr& cond, const std::string& msg, Span sp);
+    /// The alignment that `alignas(...)` asks for if it is stricter than `natural`, else 0
+    /// (a weaker one is ignored, as g++ does).
+    uint64_t explicit_align(const std::vector<ref_count_ptr<const ast::Expr>>& aligns, uint64_t natural,
+                            Span span);
 
     // ----- sema_template.cpp: templates --------------------------------------
     int const_depth_ = 0;

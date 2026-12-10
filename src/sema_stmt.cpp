@@ -622,10 +622,12 @@ void Sema::static_local(const ast::VarDecl& d, std::vector<TStmt>& out) {
     var->s = c;
     bool literal = init->kind == VIK::None || (init->kind == VIK::Expr && init->e->kind == TKind::Lit);
     if (!ty.is_class() && literal) {
-        static_globals_.push_back(TGlobal{c, ty, init->kind == VIK::None ? nullptr : init->e, d.ty.vol});
+        static_globals_.push_back(TGlobal{c, ty, init->kind == VIK::None ? nullptr : init->e, d.ty.vol,
+                                          explicit_align(d.aligns, size_align(ty).second, d.span)});
         return;
     }
-    static_globals_.push_back(TGlobal{c, ty, nullptr, d.ty.vol});
+    static_globals_.push_back(
+        TGlobal{c, ty, nullptr, d.ty.vol, explicit_align(d.aligns, size_align(ty).second, d.span)});
     static_globals_.push_back(TGlobal{c + "_done", Type::of(Prim::Bool), nullptr});
     TStmt first = stmt_of(TSK::If);
     first.e = mk_text(TKind::Lit, "!" + c + "_done", Type::of(Prim::Bool));
@@ -670,10 +672,12 @@ void Sema::var_decl(const ast::VarDecl& d, std::vector<TStmt>& out) {
         if (constant) cx_.scopes.back()[d.name].const_init = &d.init;
         out.push_back(decl_stmt(name, ty, init, destroy));
         out.back().maybe_unused = constant;
+        out.back().align = explicit_align(d.aligns, size_align(ty).second, span);
         return;
     }
     if (d.ty.kind == ast::AType::Ref && d.ty.inner && d.ty.inner->kind == ast::AType::Auto) {
         // `auto& r = x;` / `const auto& r = f();`: the type comes from the initializer
+        if (!d.aligns.empty()) fail("`alignas` cannot be applied to a reference", span);
         TExprP v = expr(single("a reference"));
         if (!v->ty.is_scalar() && !v->ty.is_class()) fail("type cannot be deduced here", span);
         bind_ref(d.name, v->ty, d.ty.konst || v->konst, v, span, span, out);
@@ -681,6 +685,7 @@ void Sema::var_decl(const ast::VarDecl& d, std::vector<TStmt>& out) {
     }
     Type ty = object_type(resolve_type(d.ty, span), span);
     if (ty.is(TypeKind::Ref)) {
+        if (!d.aligns.empty()) fail("`alignas` cannot be applied to a reference", span);
         ref_decl(d, ty.elem(), ty.konst, out, ty.rvalue);
         return;
     }
@@ -712,6 +717,7 @@ void Sema::var_decl(const ast::VarDecl& d, std::vector<TStmt>& out) {
     out.push_back(decl_stmt(name, ty, init, destroy));
     out.back().vol = d.ty.vol;
     out.back().maybe_unused = constant;
+    out.back().align = explicit_align(d.aligns, size_align(ty).second, span);
 }
 
 /// `T& r = x;` becomes `T* r = &x;` – for `const T&` to a temporary

@@ -1,5 +1,6 @@
 [main.cpp] table has 30 entries
 [main.cpp] Sample: size 24, alignment 8
+[main.cpp] Bucket: size 64, alignment 64, two buckets take 128 bytes, buffer: 8 bytes
 [stats.cpp] report 1: temperatures
   values: 4, mean: 13.3125, largest: 17.25, spread: 7.75
 [stats.cpp] report 2: prices

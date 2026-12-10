@@ -127,6 +127,7 @@ struct Specifiers {
     bool is_extern = false;
     bool is_constexpr = false;  // `constexpr` (and `consteval`, `constinit`): `const` for variables
     bool is_mutable = false;
+    std::vector<ref_count_ptr<const Expr>> aligns;  // `alignas(...)`
 };
 
 class Parser {
@@ -1171,9 +1172,30 @@ private:
                 s.is_constexpr = true;
             else if (eat_word("mutable"))
                 s.is_mutable = true;
+            else if (peek().is_ident("alignas"))
+                s.aligns.push_back(alignas_spec());
             else if (!eat_kw(Kw::Inline))
                 return s;
         }
+    }
+
+    /// `alignas(16)`, `alignas(N)` or `alignas(T)`; the type form becomes `alignof(T)`.
+    ref_count_ptr<const Expr> alignas_spec() {
+        Span sp = span();
+        bump();
+        expect(P::LParen);
+        ExprP e;
+        if (looks_like_type()) {
+            e = mk(EK::Sizeof, sp);
+            e->ival = 1;
+            e->flag = true;
+            e->set_type(array_suffix(cast_type()));
+        } else {
+            e = cond();
+        }
+        if (at(P::Ellipsis)) error("`alignas` with a pack is not supported");
+        expect(P::RParen);
+        return share(std::move(e));
     }
 
     /// Contextual keyword spelled as an identifier (`extern`, `final`, ...).
@@ -1312,6 +1334,7 @@ private:
             it.func.spec_args = std::move(spec_args);
             it.func.is_static = spec.is_static;
             it.func.ns = cur_ns();
+            if (!spec.aligns.empty()) fail("`alignas` is not allowed for functions", sp);
             if (it.func.is_const || it.func.is_override || it.func.is_pure || it.func.is_final) {
                 fail("`const`, `override`, `final` and `= 0` are only allowed for methods", sp);
             }
@@ -1328,6 +1351,7 @@ private:
             d.is_extern = spec.is_extern && d.init.kind == Init::None;
             if (spec.is_extern) extern_names_.insert(d.name);
             d.is_static = false;
+            d.aligns = spec.aligns;
         }
         return it;
     }
@@ -1820,6 +1844,7 @@ private:
         const Token& head = bump();
         c.is_struct = head.is_kw(Kw::Struct);
         c.is_union = head.is_ident("union");
+        while (peek().is_ident("alignas")) c.aligns.push_back(alignas_spec());
         c.name = ident();
         if (!outer.empty()) {
             c.name = outer + "::" + c.name;
@@ -2112,6 +2137,7 @@ private:
             m.func.is_virtual = spec.is_virtual;
             m.func.is_static = spec.is_static;
             if (spec.is_mutable || spec.is_extern) fail("methods cannot be `mutable` or `extern`", sp);
+            if (!spec.aligns.empty()) fail("`alignas` is not allowed for functions", sp);
             if (m.func.is_pure && !m.func.is_virtual) fail("`= 0` only for virtual methods", sp);
             out.push_back(std::move(m));
             return;
@@ -2129,6 +2155,7 @@ private:
             m.span = d.span;
             m.is_static = spec.is_static;
             d.is_mutable = spec.is_mutable;
+            d.aligns = spec.aligns;
             m.decl = std::move(d);
             out.push_back(std::move(m));
         }
@@ -2250,7 +2277,8 @@ private:
                    t.kw == Kw::Typename;
         }
         if (t.is_ident("constexpr") || t.is_ident("constinit") || t.is_ident("volatile") ||
-            t.is_ident("extern") || (t.is_ident("decltype") && peek(1).is_p(P::LParen)) || constrained_auto())
+            t.is_ident("alignas") || t.is_ident("extern") ||
+            (t.is_ident("decltype") && peek(1).is_p(P::LParen)) || constrained_auto())
             return true;
         auto decl_follows = [](const Token& n) {
             return n.is_ident() || n.is_p(P::Star) || n.is_p(P::Amp) || n.is_p(P::AndAnd) ||
@@ -2301,6 +2329,7 @@ private:
         std::string name = ident();
         if (at(P::Colon)) {
             if (!for_init) error("`:` is only allowed in a range-based `for`");
+            if (!spec.aligns.empty()) fail("`alignas` is not allowed here", ssp);
             auto s = make_arena_unique<Stmt>();
             s->kind = SK::ForRange;
             s->span = sp;
@@ -2324,7 +2353,10 @@ private:
             s->kind = SK::Empty;
             return s;
         }
-        for (auto& d : s->decls) d.is_static = is_static;
+        for (auto& d : s->decls) {
+            d.is_static = is_static;
+            d.aligns = spec.aligns;
+        }
         return s;
     }
 

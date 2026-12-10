@@ -558,4 +558,20 @@ TEST(constexpr_calls_and_alignof) {
            ": 1; }"));
 }
 
+TEST(alignas) {
+    expect("int main() { alignas(3) int x = 1; return x; }", "requested alignment `3` is not a power of 2");
+    expect("struct alignas(12) S { int x; };\nint main() {}", "requested alignment `12` is not a power of 2");
+    expect("alignas(16) int f() { return 1; }\nint main() { return f(); }",
+           "`alignas` is not allowed for functions");
+    expect("struct S { alignas(16) void f() {} };\nint main() {}", "`alignas` is not allowed for functions");
+    expect("int main() { int y = 1; alignas(8) int& r = y; return r; }",
+           "`alignas` cannot be applied to a reference");
+    expect("int main() { int n = 8; alignas(n) int x = 1; return x; }",
+           "a constant integer expression is required here");
+    expect("template <class... Ts> struct P { alignas(Ts...) char c; };\nint main() {}",
+           "`alignas` with a pack is not supported");
+    CHECK(
+        ok("struct alignas(16) V { float x; };\nint main() { alignas(V) char buf[4] = {}; return buf[0]; }"));
+}
+
 TEST_MAIN

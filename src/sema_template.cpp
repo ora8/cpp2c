@@ -425,6 +425,7 @@ struct Subst {
         r.is_static = d.is_static;
         r.is_extern = d.is_extern;
         r.is_mutable = d.is_mutable;
+        for (const auto& a : d.aligns) r.aligns.push_back(share(expr(*a)));
         r.init = init(d.init);
         r.span = d.span;
         return r;
@@ -569,6 +570,7 @@ struct Subst {
         r.is_union = c.is_union;
         r.is_final = c.is_final;
         r.forward = c.forward;
+        for (const auto& a : c.aligns) r.aligns.push_back(share(expr(*a)));
         if (c.base) {
             BaseSpec bs = *c.base;
             bs.type = type(c.base->type);

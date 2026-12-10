@@ -467,6 +467,29 @@ so it can still be called at run time.
 
 `alignof(T)` gives the alignment of a type, as `sizeof(T)` its size.
 
+### `alignas`
+
+```cpp
+struct alignas(64) Bucket {   // a cache line of its own
+    double sum;
+    int count;
+};
+
+struct Packet {
+    char kind;
+    alignas(8) int id;
+};
+
+alignas(32) char buffer[16];
+```
+
+`alignas(N)` or `alignas(T)` (as `alignas(alignof(T))`) is allowed for classes, fields, global,
+local and static variables, also in templates (`alignas(A) T value;`). The alignment must be a
+power of 2, and `N` a constant (also a call of a function run at compile time). Several
+`alignas` add up to the strictest one; an alignment weaker than the type's own is ignored, as
+g++ does, and `alignas(0)` too. In C this becomes `_Alignas(N)`; for a class it goes on the
+first member, so the C struct has the same size and alignment as the C++ class.
+
 ## Standard library: strings, vectors, string streams, `std::format` and `std::print`
 
 ```cpp
@@ -889,7 +912,7 @@ multiple and virtual inheritance, `inline namespace`,
 `decltype(auto)`, function pointer typedefs, enums inside functions or
 class templates, forward-declared enums, the limits of exceptions and move semantics listed above,
 `++`/`--` as overloaded operators, conversion operators other than `operator bool`, nested brace lists,
-`alignas`, methods and floating point numbers in functions run at compile time.
+`alignas` with a pack, and methods and floating point numbers in functions run at compile time.
 
 The order in which function arguments are evaluated is unspecified in C++.
 cpp2c works from left to right, g++ often from right to left. With arguments that have
@@ -963,7 +986,7 @@ dispatch instead of a virtual `accept()`. The derived visitor is found with C++2
 | `optional.cpp`     | `std::optional`, `std::nullopt`, `value_or`, `emplace`, `std::bad_optional_access` |
 | `exceptions.cpp`   | `throw`/`try`/`catch`, unwinding with destructors, `throw;`, `<stdexcept>`, a small test runner |
 | `namespaces.cpp`   | namespaces, aliases, `using`, a static local registry, functions as callbacks, `{...}` arguments |
-| `two_files/`       | a program of two files (`main.cpp`, `stats.cpp`, shared `stats.hpp`) that both print with `std::cout`; `constexpr` functions, `static_assert`, `alignof`, file-private names |
+| `two_files/`       | a program of two files (`main.cpp`, `stats.cpp`, shared `stats.hpp`) that both print with `std::cout`; `constexpr` functions, `static_assert`, `alignof`, `alignas`, file-private names |
 | `semantic_errors.cpp` | intentionally faulty: six semantic errors in one pass, follow-up errors suppressed (output in `semantic_errors.errors`) |
 | `syntax_errors.cpp` | intentionally faulty: six syntax errors, the parser continues after each (output in `syntax_errors.errors`) |
 | `preprocessor_errors.cpp` | intentionally faulty: 13 errors in directives, macro calls and literals (output in `preprocessor_errors.errors`) |

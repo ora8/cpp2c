@@ -165,6 +165,7 @@ struct TStmt {
     std::vector<TCatch> catches;  // Try
     bool has_else = false;
     bool vol = false;           // Decl: `volatile` variable
+    uint64_t align = 0;         // Decl: `alignas` (`_Alignas` in C; 0: none)
     bool maybe_unused = false;  // Decl: a constant that may only be used in constant expressions
 };
 
@@ -196,6 +197,8 @@ struct ClassLayout {
     bool owns_vptr = false;
     std::vector<std::pair<std::string, Type>> fields;
     std::vector<int> union_groups;  // per field: > 0 = member of an anonymous union
+    std::vector<uint64_t> field_aligns;  // per field: `alignas` (0: none)
+    uint64_t align = 0;                  // `struct alignas(16) S` (0: none)
     std::optional<std::vector<VSlot>> vtable;
     std::optional<std::string> copy;    // missing = trivial (struct assignment)
     std::optional<std::string> assign;  // implicit assignment; missing = trivial
@@ -208,6 +211,7 @@ struct TGlobal {
     Type ty;
     TExprP init;  // may be missing
     bool vol = false;  // `volatile`
+    uint64_t align = 0;  // `alignas` (0: none)
 };
 
 struct TFunction {

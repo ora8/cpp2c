@@ -31,6 +31,12 @@ struct Sample {
     int count;
 };
 
+// a cache line of its own: no two buckets share one
+struct alignas(64) Bucket {
+    double sum;
+    int count;
+};
+
 double mean(const std::vector<double>& values);
 double spread(const std::vector<double>& values);
 void report(const std::string& title, const std::vector<double>& values);

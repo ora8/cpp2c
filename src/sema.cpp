@@ -645,6 +645,7 @@ void Sema::declare_item(const ast::Item& item) {
                 auto file = static_cast<size_t>(d.span.file);
                 globals_[d.name].used = !(file < library_files.size() && library_files[file]);
                 globals_[d.name].vol = d.ty.vol;
+                globals_[d.name].align = explicit_align(d.aligns, size_align(ty).second, d.span);
                 global_order_.push_back(d.name);
             }
             return;
@@ -746,6 +747,20 @@ bool Sema::is_nested_in(std::optional<ClassId> inner, ClassId outer) const {
     return false;
 }
 
+uint64_t Sema::explicit_align(const std::vector<ref_count_ptr<const ast::Expr>>& aligns, uint64_t natural,
+                              Span span) {
+    uint64_t a = 0;
+    for (const auto& e : aligns) {
+        int64_t v = const_value(*e);
+        if (v == 0) continue;  // `alignas(0)` is ignored
+        if (v < 0 || (v & (v - 1)) != 0)
+            fail("requested alignment `" + std::to_string(v) + "` is not a power of 2", e->span);
+        a = std::max(a, static_cast<uint64_t>(v));
+    }
+    (void)span;
+    return a > natural ? a : 0;
+}
+
 void Sema::declare_class(const ast::ClassDecl& decl) {
     ClassId id = class_ids_.at(decl.name);
     if (decl.forward) return;
@@ -837,6 +852,7 @@ void Sema::declare_class(const ast::ClassDecl& decl) {
     }
     add_implicit_members(id);
     build_vtable(id);
+    classes_[id].align = explicit_align(decl.aligns, size_align(Type::class_(id)).second, decl.span);
     compute_traits(id);
     classes_[id].defined = true;
     class_order_.push_back(id);
@@ -895,6 +911,7 @@ void Sema::declare_field(ClassId id, const ast::VarDecl& v, bool is_static, Acce
         s.init = init;
         s.defined = init != nullptr;
         s.span = v.span;
+        s.align = explicit_align(v.aligns, size_align(ty).second, v.span);
         c.statics.push_back(std::move(s));
         return;
     }
@@ -912,6 +929,7 @@ void Sema::declare_field(ClassId id, const ast::VarDecl& v, bool is_static, Acce
     f.init = init;
     f.span = v.span;
     f.vol = v.ty.vol;
+    f.align = explicit_align(v.aligns, size_align(ty).second, v.span);
     c.fields.push_back(std::move(f));
 }
 
@@ -1503,8 +1521,8 @@ TProgram Sema::check_all() {
                 if (g.ty.is_class()) continue;  // objects: below, once they are used
                 enter_ns(ns_of(name), g.span);
                 guarded([&] {
-                    prog.globals.push_back(
-                        TGlobal{g.c_name, g.ty, constant_init(g.ty, g.init, g.konst, g.span), g.vol});
+                    prog.globals.push_back(TGlobal{
+                        g.c_name, g.ty, constant_init(g.ty, g.init, g.konst, g.span), g.vol, g.align});
                 });
             }
         }
@@ -1517,7 +1535,7 @@ TProgram Sema::check_all() {
                 enter_ns(classes_[classes_done].ns, st.span);
                 guarded([&] {
                     TExprP init = st.init ? constant_init(st.ty, st.init, st.konst, st.span) : nullptr;
-                    prog.globals.push_back(TGlobal{st.c_name, st.ty, init});
+                    prog.globals.push_back(TGlobal{st.c_name, st.ty, init, false, st.align});
                 });
             }
         }
@@ -1533,7 +1551,7 @@ TProgram Sema::check_all() {
                 std::vector<TStmt> init, destroy;
                 global_object(name, init, destroy);
                 global_objects_.emplace_back(g.order, std::move(init), std::move(destroy));
-                prog.globals.push_back(TGlobal{g.c_name, g.ty, nullptr, g.vol});
+                prog.globals.push_back(TGlobal{g.c_name, g.ty, nullptr, g.vol, g.align});
             });
         }
     }
@@ -1654,7 +1672,9 @@ ClassLayout Sema::layout(ClassId id) const {
     for (const auto& f : c.fields) {
         l.fields.emplace_back(f.vol ? "volatile " + f.c_name : f.c_name, f.ty);
         l.union_groups.push_back(f.union_group);
+        l.field_aligns.push_back(f.align);
     }
+    l.align = c.align;
     if (c.polymorphic) {
         std::vector<VSlot> slots;
         for (const auto& s : c.vtable) {

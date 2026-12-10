@@ -232,6 +232,7 @@ struct VarDecl {
     bool is_static = false;  // static local variable
     bool is_extern = false;  // `extern T x;`: declaration only
     bool is_mutable = false;  // `mutable` field: can be modified through a `const` object
+    std::vector<ref_count_ptr<const Expr>> aligns;  // `alignas(16)`, `alignas(T)` (as `alignof(T)`)
     Init init;
     Span span;
 };
@@ -414,6 +415,7 @@ struct ClassDecl {
     std::optional<BaseSpec> base;
     std::vector<Member> members;
     ExprP constraint;  // class template: its constraints
+    std::vector<ref_count_ptr<const Expr>> aligns;  // `struct alignas(16) S`
     Span span;
 };
 

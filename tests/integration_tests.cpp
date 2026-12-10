@@ -2585,6 +2585,85 @@ TEST(alignof) {
     )cpp");
 }
 
+TEST(alignas) {
+    like_gpp("alignas", R"cpp(#include <iostream>
+
+                              struct alignas(16) Vec4 {
+                                  float x, y, z, w;
+                              };
+
+                              struct alignas(32) Small {
+                                  char c;
+                              };
+
+                              struct Packet {
+                                  char kind;
+                                  alignas(8) int id;
+                                  alignas(double) char payload[3];
+                                  short tail;
+                              };
+
+                              struct Derived : Vec4 {
+                                  char extra;
+                              };
+
+                              struct alignas(64) Empty {};
+
+                              template <class T, int A>
+                              struct Aligned {
+                                  alignas(A) T value;
+                              };
+
+                              template <class T>
+                              struct alignas(T) As {
+                                  char bytes[sizeof(T)];
+                              };
+
+                              struct Weak {
+                                  alignas(1) int x;  // weaker than int: ignored (as by g++)
+                              };
+
+                              alignas(64) int global_buffer[4];
+                              alignas(16) static double global_value = 1.5;
+
+                              constexpr int cache_line() {
+                                  return 64;
+                              }
+
+                              bool aligned_to(const void* p, unsigned long a) {
+                                  return reinterpret_cast<unsigned long>(p) % a == 0;
+                              }
+
+                              int main() {
+                                  std::cout << alignof(Vec4) << " " << sizeof(Vec4) << "\n";
+                                  std::cout << alignof(Small) << " " << sizeof(Small) << "\n";
+                                  std::cout << alignof(Packet) << " " << sizeof(Packet) << "\n";
+                                  std::cout << alignof(Derived) << " " << sizeof(Derived) << "\n";
+                                  std::cout << alignof(Empty) << " " << sizeof(Empty) << "\n";
+                                  std::cout << alignof(Aligned<char, 16>) << " " << sizeof(Aligned<char, 16>)
+                                            << " " << alignof(Aligned<int, 2>) << "\n";
+                                  std::cout << alignof(As<double>) << " " << sizeof(As<double>) << " " << alignof(Weak) << "\n";
+
+                                  alignas(32) char local[10] = {};
+                                  alignas(cache_line()) int counter = 0;
+                                  alignas(Vec4) short s = 3;
+                                  alignas(0) int plain = 4;
+                                  alignas(128) static int lonely = 5;
+                                  Vec4 v{1, 2, 3, 4};
+                                  Small arr[2]{};
+                                  Packet p{};
+                                  std::cout << aligned_to(&local[0], 32) << aligned_to(&counter, 64)
+                                            << aligned_to(&s, 16) << aligned_to(&lonely, 128)
+                                            << aligned_to(&v, 16) << aligned_to(&arr[1], 32)
+                                            << aligned_to(&p.id, 8) << aligned_to(&p.payload[0], 8)
+                                            << aligned_to(&global_buffer[0], 64)
+                                            << aligned_to(&global_value, 16) << "\n";
+                                  std::cout << local[0] + counter + s + plain + lonely << " " << v.w << " " << global_value << "\n";
+                                  return 0;
+                              }
+    )cpp");
+}
+
 TEST(multiple_files) {
     like_gpp_files("multi", {{"main.cpp", R"cpp(#include <iostream>
 #include "shape.hpp"

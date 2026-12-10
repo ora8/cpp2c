@@ -373,17 +373,19 @@ std::pair<uint64_t, uint64_t> Sema::size_align(const Type& t) const {
             if (c.owns_vptr) add(8, 8);
             for (size_t i = 0; i < c.fields.size();) {
                 auto [n, a] = size_align(c.fields[i].ty);
+                a = std::max(a, c.fields[i].align);
                 int g = c.fields[i].union_group;
                 size_t j = i + 1;
                 for (; g && j < c.fields.size() && c.fields[j].union_group == g; ++j) {  // a union
                     auto [n2, a2] = size_align(c.fields[j].ty);
-                    a = std::max(a, a2);
+                    a = std::max({a, a2, c.fields[j].align});
                     n = std::max(n, n2);
                 }
                 add((n + a - 1) / a * a, a);
                 i = j;
             }
             if (off == 0) add(1, 1);  // `char _empty;`
+            al = std::max(al, c.align);
             return {(off + al - 1) / al * al, al};
         }
         default: return {1, 1};
