@@ -383,13 +383,47 @@ ast::ExprP ast_name(const std::string& name, Span span) {
 ///
 /// An lvalue range is referenced, a temporary one lives as long as the loop. For an array,
 /// `__begin`/`__end` are pointers to the first element and past the last one.
+/// `for (x : {a, b, c})`: as in C++, the loop runs over an `initializer_list<E>`, whose
+/// elements are copies of `a`, `b` and `c` with the same type `E`, constant, alive until the
+/// end of the loop. Here they are the hidden array `const E name[] = {a, b, c};`.
+TExprP Sema::brace_range(const ast::Expr& list, const std::string& name, std::vector<TStmt>& out) {
+    if (list.args.empty()) fail("the element type of an empty brace list cannot be deduced", list.span);
+    std::optional<Type> elem;
+    for (const auto& a : list.args) {
+        if (a->kind == ast::EK::BraceList || a->kind == ast::EK::PackExpand)
+            fail("the element type of this brace list cannot be deduced", a->span);
+        TExprP v = expr(*a);
+        Type ty = v->ty.is(TypeKind::Array) ? Type::ptr(v->ty.elem(), v->konst) : v->ty;
+        if (ty.is_void() || ty.is(TypeKind::NullPtr) || ty.is(TypeKind::Ostream))
+            fail("the element type of this brace list cannot be deduced", a->span);
+        if (elem && !(*elem == ty)) {
+            fail("the elements of the brace list have different types (`" + type_name(*elem) + "` and `" +
+                     type_name(ty) + "`)",
+                 a->span);
+        }
+        elem = ty;
+    }
+    ast::VarDecl d;
+    d.name = name;
+    d.ty = ast::AType::simple(ast::AType::Resolved);
+    d.ty.resolved = make_ref_count_ptr<const Type>(Type::array(*elem, list.args.size()));
+    d.konst = true;
+    d.span = list.span;
+    d.init.kind = ast::Init::Brace;
+    // the nodes belong to the arena: `d` only refers to them
+    for (const auto& a : list.args) d.init.list.push_back(ast::ExprP(const_cast<ast::Expr*>(a.get())));
+    var_decl(d, out);
+    for (auto& a : d.init.list) (void)a.release();
+    return expr(*ast_name(name, list.span));
+}
+
 void Sema::stmt_for_range(const ast::Stmt& s, std::vector<TStmt>& out) {
     Span span = s.span;
     ScopeGuard g(cx_);
     TStmt t = stmt_of(TSK::For);
     const std::string n = std::to_string(++tmp_counter_);
     const std::string range = "__range" + n, begin = "__begin" + n, end = "__end" + n;
-    TExprP v = expr(*s.e);
+    TExprP v = s.e->kind == ast::EK::BraceList ? brace_range(*s.e, "__list" + n, t.init_stmts) : expr(*s.e);
     auto auto_decl = [&](const std::string& name, ast::ExprP init) {
         ast::VarDecl d;
         d.name = name;

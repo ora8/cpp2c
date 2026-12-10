@@ -568,7 +568,9 @@ The library needed a few language features, which user code can use as well:
 - `new T[n]`, `new T[n]()` and `delete[] p`: objects are constructed in order and destroyed in
   reverse order. As in C++, the element count is stored in front of the array ("array cookie").
 - range-based `for` over arrays and classes with `begin()`/`end()`:
-  `for (const auto& x : v)`, `for (int& x : a)`; a temporary range lives as long as the loop
+  `for (const auto& x : v)`, `for (int& x : a)`; a temporary range lives as long as the loop.
+  Also over a brace list, `for (const char* w : {"a", "b"})`: as in C++, the elements must
+  have one type and are constant copies that live until the end of the loop
 - `auto&` and `const auto&`
 - `size_t` (as `unsigned long`)
 - implicit conversion through a constructor (`f("text")` for `f(const string&)`), unless

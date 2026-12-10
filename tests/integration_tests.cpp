@@ -2976,6 +2976,48 @@ TEST(unordered_map) {
     )cpp");
 }
 
+TEST(range_for_over_brace_list) {
+    like_gpp("range_for_brace_list", R"cpp(#include <iostream>
+#include <string>
+#include <vector>
+                                           struct Noisy {
+                                               int id;
+                                               Noisy(int i) : id(i) { std::cout << "make " << id << "\n"; }
+                                               Noisy(const Noisy& o) : id(o.id + 10) { std::cout << "copy " << id << "\n"; }
+                                               ~Noisy() { std::cout << "drop " << id << "\n"; }
+                                           };
+                                           int twice(int x) {
+                                               return 2 * x;
+                                           }
+                                           int main() {
+                                               for (int x : {3, 1, 4}) std::cout << x;
+                                               std::cout << "\n";
+                                               for (const char* w : {"to", "be", "or"}) std::cout << w << " ";
+                                               std::cout << "\n";
+                                               for (const auto& s : {std::string("a"), std::string("bc")}) std::cout << s.size();
+                                               std::cout << "\n";
+                                               int a = 5, b = 7;
+                                               for (auto& v : {a, b, twice(a)}) std::cout << v << " ";
+                                               std::cout << "\n";
+                                               for (auto v : {1.5, 2.5}) std::cout << v * 2 << " ";
+                                               std::cout << "\n";
+                                               std::cout << "loop\n";
+                                               for (const Noisy& n : {Noisy(1), Noisy(2)}) std::cout << "see " << n.id << "\n";
+                                               std::cout << "after\n";
+                                               std::vector<int> sums;
+                                               for (int i : {1, 2})
+                                                   for (int j : {10, 20}) sums.push_back(i + j);
+                                               for (int x : sums) std::cout << x << " ";
+                                               std::cout << "\n";
+                                               for (char c : {'x', 'y'}) {
+                                                   if (c == 'y') break;
+                                                   std::cout << c;
+                                               }
+                                               std::cout << "\n";
+                                           }
+    )cpp");
+}
+
 TEST(unordered_set) {
     like_gpp("unordered_set", R"cpp(#include <iostream>
 #include <string>

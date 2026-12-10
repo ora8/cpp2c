@@ -2578,7 +2578,12 @@ private:
                     if (s->s1->kind == SK::ForRange) {  // `for (T x : range) body`
                         StmtP r = std::move(s->s1);
                         expect(P::Colon);
-                        r->e = expr();
+                        if (at(P::LBrace)) {  // `for (int x : {1, 2, 3})`
+                            r->e = mk(EK::BraceList, span());
+                            r->e->args = brace_list();
+                        } else {
+                            r->e = expr();
+                        }
                         expect(P::RParen);
                         r->s2 = stmt();
                         return r;

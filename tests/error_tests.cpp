@@ -648,4 +648,16 @@ TEST(containers) {
            "no matching `operator[]` for `map<int, int, less<int>>` and `const char*`");
 }
 
+TEST(range_for_over_brace_list) {
+    expect("int main() { for (auto x : {1, 2.0}) {} }",
+           "the elements of the brace list have different types (`int` and `double`)");
+    expect("int main() { for (int x : {}) {} }", "the element type of an empty brace list cannot be deduced");
+    expect("int main() { for (int x : {{1}, {2}}) {} }",
+           "the element type of this brace list cannot be deduced");
+    expect("void f() {}\nint main() { for (auto x : {f(), f()}) {} }",
+           "the element type of this brace list cannot be deduced");
+    expect("int main() { for (int& x : {1, 2}) x = 3; }", "cannot be bound to `int&`");
+    CHECK(ok("int main() { int n = 0; for (const char* s : {\"a\", \"b\"}) n += s[0]; return n; }"));
+}
+
 TEST_MAIN
