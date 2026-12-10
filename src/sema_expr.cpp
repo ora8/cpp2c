@@ -842,9 +842,23 @@ std::vector<TArg> Sema::build_args(FnId f, const std::vector<TExprP>& args, Span
             out.push_back(a);
         }
     }
+    // Default arguments are evaluated in the scope of the function, as in C++: they see the
+    // static members of its class (`size_t n = npos`), not the local variables of the caller.
     for (size_t i = args.size(); i < func.params.size(); ++i) {
         const ast::Expr& d = *func.params[i].def;
-        out.push_back(convert_arg(expr(d), func.params[i].ty, d.span));
+        Ctx own;
+        own.fid = cx_.fid;
+        own.tu = cx_.tu;
+        own.cls = func.cls;
+        own.ns = func.cls ? classes_[*func.cls].ns : func.ns;
+        std::swap(cx_, own);
+        struct Back {
+            Ctx& a;
+            Ctx& b;
+            ~Back() { std::swap(a, b); }
+        } back{cx_, own};
+        TExprP v = expr(d);
+        out.push_back(convert_arg(v, func.params[i].ty, d.span));
     }
     return out;
 }
@@ -1025,7 +1039,8 @@ VarInitP Sema::default_init(ClassId c, Span span) {
     return ctor_call(*classes_[c].default_ctor, {}, span);
 }
 
-VarInitP Sema::ctor_init(ClassId c, std::vector<TExprP> args, bool brace, Span span) {
+/// `copy_init`: `T x = v;` – as in C++, `explicit` constructors do not take part.
+VarInitP Sema::ctor_init(ClassId c, std::vector<TExprP> args, bool brace, Span span, bool copy_init) {
     if (args.size() == 1 && args[0]->ty.is_class() && is_derived(args[0]->ty.cls, c))
         return copy_or_move(args[0], c, span);
     if (brace && !args.empty()) {
@@ -1065,6 +1080,26 @@ VarInitP Sema::ctor_init(ClassId c, std::vector<TExprP> args, bool brace, Span s
     }
     std::vector<FnId> ctors = classes_[c].ctors;
     for (FnId t : ctor_template_candidates(c, args, span)) ctors.push_back(t);
+    if (copy_init) {
+        std::vector<FnId> implicit;
+        for (FnId f : ctors)
+            if (!funcs_[f].is_explicit) implicit.push_back(f);
+        if (implicit.size() != ctors.size()) {
+            std::vector<Scored> viable;
+            for (FnId f : implicit)
+                if (auto r = score(f, nullptr, args)) viable.push_back({f, *r});
+            if (viable.empty()) {
+                for (FnId f : ctors)
+                    if (funcs_[f].is_explicit && score(f, nullptr, args)) {
+                        fail("the constructor of `" + classes_[c].name + "` for `" + type_name(args[0]->ty) +
+                                 "` is `explicit`: write `" + classes_[c].name + " x(v)` or `" +
+                                 classes_[c].name + " x{v}` instead of `= v`",
+                             span);
+                    }
+            }
+            ctors = std::move(implicit);
+        }
+    }
     FnId f = resolve(ctors, nullptr, args, classes_[c].name, span);
     return ctor_call(f, args, span);
 }
@@ -1196,7 +1231,7 @@ std::vector<TExprP> Sema::exprs(const std::vector<ast::ExprP>& list) {
 VarInitP Sema::class_init(ClassId c, const ast::Init& init, Span span) {
     switch (init.kind) {
         case ast::Init::None: return default_init(c, span);
-        case ast::Init::Assign: return ctor_init(c, {expr(*init.expr)}, false, init.expr->span);
+        case ast::Init::Assign: return ctor_init(c, {expr(*init.expr)}, false, init.expr->span, true);
         case ast::Init::Paren: return ctor_init(c, exprs(init.list), false, span);
         case ast::Init::Brace: return ctor_init(c, exprs(init.list), true, span);
     }

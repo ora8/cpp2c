@@ -2876,6 +2876,135 @@ TEST(to_string_and_snprintf) {
     )cpp");
 }
 
+TEST(string_view) {
+    like_gpp("string_view",
+             R"cpp(#include <format>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+                   size_t count_vowels(std::string_view s) {
+                       size_t n = 0;
+                       for (char c : s)
+                           if (std::string_view("aeiou").find(c) != std::string_view::npos) ++n;
+                       return n;
+                   }
+
+                   std::vector<std::string_view> split(std::string_view s, char sep) {
+                       std::vector<std::string_view> parts;
+                       for (;;) {
+                           size_t at = s.find(sep);
+                           parts.push_back(s.substr(0, at));
+                           if (at == std::string_view::npos) break;
+                           s.remove_prefix(at + 1);
+                       }
+                       return parts;
+                   }
+
+                   std::string_view trim(std::string_view s) {
+                       size_t first = s.find_first_not_of(" \t");
+                       if (first == std::string_view::npos) return {};
+                       size_t last = s.find_last_not_of(" \t");
+                       return s.substr(first, last - first + 1);
+                   }
+
+                   int sign(int v) {
+                       return v < 0 ? -1 : v > 0 ? 1 : 0;
+                   }
+
+                   int main() {
+                       std::string text = "hello, wonderful world";
+                       std::string_view all = text;
+                       std::string_view lit = "literal";
+                       std::string_view part(text.data() + 7, 9);
+                       std::cout << all << " | " << lit << " | " << part << " | " << part.size()
+                                 << part.length() << part.empty() << std::string_view().empty() << "\n";
+                       std::cout << count_vowels(text) << count_vowels("queue") << count_vowels(part) << "\n";
+                       for (std::string_view w : split("a,bb,,ccc", ',')) std::cout << "[" << w << "]";
+                       std::cout << "\n";
+                       std::cout << "[" << trim("  padded text \t") << "][" << trim("   ") << "]\n";
+                       std::cout << all.front() << all.back() << all[4] << all.at(1) << " " << *all.data() << "\n";
+                       try {
+                           all.at(100);
+                       } catch (const std::out_of_range& e) {
+                           std::cout << e.what() << "\n";
+                       }
+                       try {
+                           all.substr(30);
+                       } catch (const std::out_of_range& e) {
+                           std::cout << e.what() << "\n";
+                       }
+                       std::cout << all.find("wo") << " " << all.find('o') << " " << all.find('o', 5) << " "
+                                 << all.rfind('o') << " " << all.rfind("o", 10) << " "
+                                 << (all.find("xyz") == std::string_view::npos) << " " << all.find("") << " "
+                                 << all.rfind("") << "\n";
+                       std::cout << all.find_first_of("lw") << " " << all.find_last_of("lw") << " "
+                                 << all.find_first_not_of("hel") << " " << all.find_last_not_of('d') << " "
+                                 << all.find_first_of('z') << "\n";
+                       std::cout << all.starts_with("hello") << all.starts_with('h') << all.ends_with("world")
+                                 << all.ends_with('x') << all.contains("wonder") << all.contains('z') << "\n";
+                       std::cout << sign(std::string_view("abc").compare("abd"))
+                                 << sign(std::string_view("abc").compare("ab"))
+                                 << sign(std::string_view("abc").compare("abc"))
+                                 << sign(all.compare(0, 5, "hello")) << "\n";
+                       std::string_view a = "apple", b = "banana";
+                       std::cout << (a == b) << (a != b) << (a < b) << (a <= b) << (a > b) << (a >= b)
+                                 << (a == "apple") << ("apple" == a) << (text == all) << (all == text)
+                                 << (text != a) << "\n";
+                       std::string copy(part);
+                       copy += "!";
+                       copy += part.substr(0, 3);
+                       copy.append(std::string_view("?"));
+                       std::cout << copy << " " << copy.size() << "\n";
+                       char buf[8] = {};
+                       size_t n = all.copy(buf, 5, 7);
+                       std::cout << n << buf << "\n";
+                       std::string_view r = all;
+                       r.remove_prefix(7);
+                       r.remove_suffix(6);
+                       std::cout << r << "|" << r.size() << "\n";
+                       a.swap(b);
+                       std::cout << a << b << "\n";
+                       for (auto it = part.end(); it != part.begin();) std::cout << *--it;
+                       std::cout << "\n";
+                       std::unordered_map<std::string_view, int> counts;
+                       for (std::string_view w : split("x y x z x y", ' ')) ++counts[w];
+                       std::cout << counts["x"] << counts["y"] << counts["z"] << " " << counts.size() << "\n";
+                       std::cout << (std::hash<std::string_view>{}("key") == std::hash<std::string>{}("key")) << "\n";
+                       std::cout << std::format("<{}> <{:>8}> <{:-<6}>", lit, part.substr(0, 4), std::string_view("ab")) << "\n";
+                   }
+             )cpp");
+}
+
+TEST(default_arguments_in_function_scope) {
+    like_gpp("default_scope",
+             R"cpp(#include <iostream>
+                   namespace ns {
+                   const int base = 10;
+                   struct S {
+                       int f(int x = k + base) const { return x; }
+                       static const int k = 7;
+                   };
+                   }  // namespace ns
+                   struct A {
+                       static const int value = 3;
+                   };
+                   template <typename T>
+                   constexpr int get() {
+                       return T::value;
+                   }
+                   static_assert(get<A>() == 3);
+                   int main() {
+                       int k = 100;  // not seen by the default argument
+                       ns::S s;
+                       std::cout << s.f() << " " << s.f(1) << " " << k << " " << get<A>() << "\n";
+                   }
+             )cpp");
+}
+
 TEST(span) {
     like_gpp("span",
              R"cpp(#include <array>

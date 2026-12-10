@@ -2297,6 +2297,7 @@ FnId Sema::instantiate_member_template(ClassId c, size_t k, const std::vector<Te
             if (!src.body) fail("constructor template `" + mt.name + "` is declared but not defined", span);
             item->ctor = s.ctor(src);
             f.kind = FnKind::Ctor;
+            f.is_explicit = mt.ctor->is_explicit;  // the declaration in the class carries `explicit`
             f.params = resolve_params(item->ctor.params);
             f.body = Body{&item->ctor.inits, item->ctor.body.get()};
         } else {
@@ -2798,7 +2799,15 @@ void Sema::check_class_complete(ClassId id) const {
 
 ClassId Sema::scoped_class(const Expr& e) {
     if (e.type().kind == AType::TemplateId) return resolve_type(e.type(), e.span).cls;
-    return class_ids_.at(e.s1);
+    if (e.type().kind == AType::TParam || e.type().kind == AType::Resolved) {  // `T::value`
+        Type t = resolve_type(e.type(), e.span);
+        if (!t.is_class())
+            fail("`" + type_name(t) + "` is not a class: it has no member `" + e.s2 + "`", e.span);
+        return t.cls;
+    }
+    auto it = class_ids_.find(e.s1);
+    if (it == class_ids_.end()) fail("`" + e.s1 + "` is not a class", e.span);
+    return it->second;
 }
 
 }  // namespace cpp2c::sema

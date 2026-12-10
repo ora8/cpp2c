@@ -604,7 +604,7 @@ private:
     void require_concrete(ClassId c, Span span) const;
     VarInitP ctor_call(FnId f, const std::vector<TExprP>& args, Span span);
     VarInitP default_init(ClassId c, Span span);
-    VarInitP ctor_init(ClassId c, std::vector<TExprP> args, bool brace, Span span);
+    VarInitP ctor_init(ClassId c, std::vector<TExprP> args, bool brace, Span span, bool copy_init = false);
     VarInitP aggregate_init(ClassId c, const std::vector<TExprP>& args, Span span);
     VarInitP aggregate_from(ClassId c, const std::vector<TExprP>& args, size_t& k, Span span);
     bool elided_aggregate(const Type& ty, const TExprP& a) const;

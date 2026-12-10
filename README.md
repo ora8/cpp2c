@@ -163,8 +163,8 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<cmath>`, …) are skipped, the library is built in. `<string>`, `<vector>`,
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<array>`,
-  `<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>` and
-  `<stack>` and `<span>` come from cpp2c's own library (see below). Other standard headers (`<any>`,
+  `<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`,
+  `<stack>`, `<span>` and `<string_view>` come from cpp2c's own library (see below). Other standard headers (`<any>`,
   `<variant>`, …) are reported as not supported.
 - `#pragma once` and classic include guards
 - `#define` / `#undef` for object-like and function-like macros, with `#` (stringizing), `##`
@@ -512,7 +512,7 @@ power of 2, and `N` a constant (also a call of a function run at compile time). 
 g++ does, and `alignas(0)` too. In C this becomes `_Alignas(N)`; for a class it goes on the
 first member, so the C struct has the same size and alignment as the C++ class.
 
-## Standard library: strings, vectors, string streams, `std::format` and `std::print`
+## Standard library: strings, string views, vectors, string streams, `std::format` and `std::print`
 
 ```cpp
 #include <string>
@@ -546,6 +546,15 @@ like user code: `vector<int>` becomes `struct vector_i` with functions such as
   in 32 bytes). The last byte holds `23 - length`, which is the terminating `'\0'` of a full
   small string; the top bit of `cap_` (the same byte on x86-64) marks a heap string. Longer
   strings grow geometrically on the heap, so `capacity()` differs from g++.
+- `string_view` (`<string_view>`): a pointer and a length as in libstdc++, from a `string`, a
+  `const char*`, a pointer and a length, or two pointers. `[]`, `at` and `substr` (both throw
+  `out_of_range` with libstdc++'s messages), `front`/`back`, `data`, `size`/`length`/`empty`,
+  iterators (pointers), `remove_prefix`/`remove_suffix`, `copy`, `swap`, `compare`,
+  `starts_with`/`ends_with`/`contains`, `find`/`rfind`, `find_first_of`/`find_last_of`/
+  `find_first_not_of`/`find_last_not_of`, `string_view::npos`, `==`/`!=`/`<`/… (also with a
+  `string` or `const char*` on either side), `<<`, `std::format`, and `hash` (the same value as
+  for the equal `string`, so `unordered_map<string_view, int>` works). `std::string(sv)` is
+  explicit, as in C++; `s += sv` and `s.append(sv)` append a view. No `""sv` literals.
 - `vector<T>`: `vector()`, `vector(n)`, `vector(n, value)`, brace lists (`{1, 2, 3}`), copy,
   `push_back`/`pop_back`, `[]`, `front`/`back`, `size`/`empty`/`capacity`,
   `reserve`/`resize`/`clear`, `begin`/`end` (pointers), `insert`/`erase` at a position, `swap`,
@@ -901,7 +910,9 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
 
 **Construction and destruction (RAII)**
 - constructors (overloadable, default arguments) with initializer lists; initialization in
-  declaration order, as C++ requires
+  declaration order, as C++ requires; `explicit` constructors are not used for `T x = v;`
+- default arguments are evaluated in the scope of the function (`size_t n = npos` sees the
+  static members of its class, not the local variables of the caller)
 - destructors: in reverse order at the end of a block, on `return`, `break` and `continue`;
   fields and base class after the destructor body
 - temporary objects, destroyed at the end of the full expression;
@@ -1046,8 +1057,8 @@ UndefinedBehaviorSanitizer.
 Not supported: the standard library apart from `<string>`, `<vector>`, `<initializer_list>`,
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
-`<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>` and
-`<stack>` and `<span>` (no `<any>`, `<variant>`, `<algorithm>`, …),
+`<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`,
+`<stack>`, `<span>` and `<string_view>` (no `<any>`, `<variant>`, `<algorithm>`, …),
 function pointer types,
 methods of partial specializations outside the class, forward declarations of
 specializations, several packs in one function template, the general comma operator

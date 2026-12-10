@@ -644,7 +644,7 @@ TEST(containers) {
     expect("#include <any>\n", "standard header <any> is not supported");
     expect("#include <variant>\n",
            "<utility>, <array>, <deque>, <list>, <map>, <set>, <unordered_map>, <unordered_set>, "
-           "<queue>, <stack>, <span> and some C headers");
+           "<queue>, <stack>, <span>, <string_view> and some C headers");
     expect(
         "#include <unordered_set>\nstruct P { int x; };\nint main() { std::unordered_set<P> s; "
         "s.insert(P{1}); }",
@@ -671,6 +671,22 @@ TEST(unordered_multimap_and_multiset) {
     expect(
         "#include <unordered_set>\nint main() { std::unordered_multiset<int> s; return s.insert(1).second; }",
         "`__uset_iterator<int>` has no member `second`");
+}
+
+TEST(string_view) {
+    const std::string h = "#include <string>\n#include <string_view>\n";
+    expect(h + "int main() { std::string_view sv = \"abc\"; sv[0] = 1; }", "assignment to a `const` value");
+    expect(h + "int main() { std::string_view sv = \"abc\"; sv.push_back(1); }",
+           "`string_view` has no method `push_back`");
+    expect(h + "int main() { int x = 1; std::string_view sv = x; }",
+           "no matching overload of `string_view` for (int)");
+    expect(h + "int main() { std::string_view sv = \"abc\"; std::string s = sv; }",
+           "the constructor of `string` for `string_view` is `explicit`");
+    CHECK(ok(h + "int main() { std::string_view sv = \"abc\"; std::string s(sv); std::string t{sv}; }"));
+    expect("struct A { explicit A(int) {} };\nint main() { A a = 1; }",
+           "the constructor of `A` for `int` is `explicit`: write `A x(v)` or `A x{v}` instead of `= v`");
+    expect("template <typename T> int get() { return T::value; }\nint main() { return get<int>(); }",
+           "`int` is not a class: it has no member `value`");
 }
 
 TEST(span) {

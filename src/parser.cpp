@@ -3252,6 +3252,16 @@ private:
             }
             return e;
         }
+        if (is_type_param(peek()) && peek(1).is_p(P::ColonColon)) {  // `T::value`: a static member of `T`
+            ExprP e = mk(EK::Scoped, sp);
+            AType tp = AType::simple(AType::TParam);
+            tp.name = bump().text;
+            e->s1 = tp.name;
+            e->set_type(tp);
+            bump();  // ::
+            e->s2 = fn_name().display();
+            return e;
+        }
         if (is_type_param(peek()) || (peek().is_kw(Kw::Typename) && is_type_param(peek(1)))) {
             // `T(x)` or `T{}`, `typename T::value_type{}`
             ExprP e = mk(EK::Construct, sp);
