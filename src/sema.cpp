@@ -258,6 +258,11 @@ void Sema::add_builtins() {
          Type::of(Prim::Bool),
          false},
         {"__builtin_nansf", {cstr}, Type::of(Prim::Float), false},
+        // std::exception_ptr (EXCEPTIONS in codegen.cpp)
+        {"cpp_eptr_current", {}, Type::ptr(Type::void_(), false), false},
+        {"cpp_eptr_ref", {Type::ptr(Type::void_(), false)}, Type::void_(), false},
+        {"cpp_eptr_unref", {Type::ptr(Type::void_(), false)}, Type::void_(), false},
+        {"cpp_eptr_rethrow", {Type::ptr(Type::void_(), false)}, Type::void_(), false},
     };
     // runtime of the string streams (lib/sstream), see the C prelude in codegen.cpp
     Type vp = Type::ptr(Type::void_(), false);

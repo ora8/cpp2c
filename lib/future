@@ -1,0 +1,401 @@
+// <future> of cpp2c: `std::future`, `std::shared_future`, `std::promise`, `std::packaged_task`
+// and `std::async`, written in the C++ subset that cpp2c itself translates.
+//
+// A promise (or packaged task, or `async`) and its future share one `__future_state<T>` on
+// the heap (a `shared_ptr`): a mutex, a condition variable, the value (`optional`) or the
+// exception (`exception_ptr`), which `get()` throws again in the waiting thread. `async`
+// with `launch::async` runs the function in a new thread, which `get()`, `wait()` and the
+// destructor of the future join (the destructor blocks, as in C++); with `launch::deferred`
+// the function runs in the first `wait()` or `get()`.
+#pragma once
+
+#include <chrono>
+#include <condition_variable>
+#include <exception>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <stdexcept>
+#include <thread>
+#include <tuple>
+#include <type_traits>
+
+enum class future_errc { future_already_retrieved = 1, promise_already_satisfied, no_state, broken_promise };
+enum class future_status { ready, timeout, deferred };
+enum class launch { async = 1, deferred = 2 };
+
+inline launch operator|(launch a, launch b) {
+    return static_cast<launch>(static_cast<int>(a) | static_cast<int>(b));
+}
+inline launch operator&(launch a, launch b) {
+    return static_cast<launch>(static_cast<int>(a) & static_cast<int>(b));
+}
+
+/// libstdc++'s texts
+inline const char* __future_message(future_errc e) {
+    switch (e) {
+        case future_errc::future_already_retrieved: return "std::future_error: Future already retrieved";
+        case future_errc::promise_already_satisfied: return "std::future_error: Promise already satisfied";
+        case future_errc::no_state: return "std::future_error: No associated state";
+        case future_errc::broken_promise: return "std::future_error: Broken promise";
+    }
+    return "std::future_error";
+}
+
+class future_error : public logic_error {
+public:
+    explicit future_error(future_errc e) : logic_error(__future_message(e)), code_(e) {}
+    future_errc code() const { return code_; }
+
+private:
+    future_errc code_;
+};
+
+/// the stored value (`future<void>`: a `bool`)
+template <typename T>
+struct __future_value {
+    using type = T;
+    using get_type = const T&;
+};
+template <>
+struct __future_value<void> {
+    using type = bool;
+    using get_type = void;
+};
+
+template <typename T>
+struct __future_state {
+    using result_type = T;
+    using V = typename __future_value<T>::type;
+
+    __future_state() : ready(false), retrieved(false), has_deferred(false) {}
+
+    bool is_ready() {
+        lock_guard<mutex> g(m);
+        return ready;
+    }
+    template <typename... U>
+    void set_value(U... v) {
+        lock_guard<mutex> g(m);
+        if (ready) throw future_error(future_errc::promise_already_satisfied);
+        value = V(v...);
+        ready = true;
+        cv.notify_all();
+    }
+    void set_exception(exception_ptr e) {
+        lock_guard<mutex> g(m);
+        if (ready) throw future_error(future_errc::promise_already_satisfied);
+        error = e;
+        ready = true;
+        cv.notify_all();
+    }
+    /// runs a deferred function, waits for the value, joins the thread of `async`
+    void wait() {
+        unique_lock<mutex> l(m);
+        if (has_deferred) {
+            has_deferred = false;
+            l.unlock();
+            deferred(this);
+            l.lock();
+        }
+        while (!ready) cv.wait(l);
+        l.unlock();
+        join();
+    }
+    template <typename Rep, typename Period>
+    future_status wait_for(const chrono::duration<Rep, Period>& d) {
+        unique_lock<mutex> l(m);
+        if (has_deferred) return future_status::deferred;
+        if (!ready) cv.wait_for(l, d, [this] { return ready; });
+        return ready ? future_status::ready : future_status::timeout;
+    }
+    template <typename Clock, typename Dur>
+    future_status wait_until(const chrono::time_point<Clock, Dur>& t) {
+        unique_lock<mutex> l(m);
+        if (has_deferred) return future_status::deferred;
+        if (!ready) cv.wait_until(l, t, [this] { return ready; });
+        return ready ? future_status::ready : future_status::timeout;
+    }
+    void join() {
+        lock_guard<mutex> g(join_m);
+        if (worker.joinable()) worker.join();
+    }
+
+    mutex m;
+    condition_variable cv;
+    bool ready;
+    bool retrieved;  // `get_future()` was called
+    optional<V> value;
+    exception_ptr error;
+    bool has_deferred;
+    function<void(__future_state<T>*)> deferred;  // `launch::deferred`
+    thread worker;                                // `launch::async`
+    mutex join_m;
+};
+
+/// calls `f(args...)` and stores its result or exception in `st` (a `__future_state<R>`)
+template <typename S, typename F, typename... Args>
+void __future_run(S& st, F f, Args... args) {
+    using R = typename S::result_type;
+    exception_ptr err;
+    if constexpr (is_void_v<R>) {
+        try {
+            f(args...);
+        } catch (...) {
+            err = current_exception();
+        }
+        if (err)
+            st.set_exception(err);
+        else
+            st.set_value();
+    } else {
+        optional<R> r;
+        try {
+            r.emplace(f(args...));
+        } catch (...) {
+            err = current_exception();
+        }
+        if (err)
+            st.set_exception(err);
+        else
+            st.set_value(*r);
+    }
+}
+
+template <typename T>
+class shared_future;
+
+template <typename T>
+class future {
+public:
+    future() {}
+    future(const future&) = delete;
+    future& operator=(const future&) = delete;
+    future(future&& other) : st_(move(other.st_)) {}
+    future& operator=(future&& other) {
+        if (st_) st_->join();
+        st_ = move(other.st_);
+        return *this;
+    }
+    ~future() {
+        if (st_) st_->join();
+    }
+
+    bool valid() const { return st_ != nullptr; }
+    /// waits for the value and returns it (or throws the exception); the future is empty afterwards
+    T get() {
+        if (!st_) throw future_error(future_errc::no_state);
+        shared_ptr<__future_state<T>> s = move(st_);
+        s->wait();
+        if (s->error) rethrow_exception(s->error);
+        if constexpr (is_void_v<T>) {
+            return;
+        } else {
+            return move(*s->value);
+        }
+    }
+    void wait() const {
+        if (!st_) throw future_error(future_errc::no_state);
+        st_->wait();
+    }
+    template <typename Rep, typename Period>
+    future_status wait_for(const chrono::duration<Rep, Period>& d) const {
+        if (!st_) throw future_error(future_errc::no_state);
+        return st_->wait_for(d);
+    }
+    template <typename Clock, typename Dur>
+    future_status wait_until(const chrono::time_point<Clock, Dur>& t) const {
+        if (!st_) throw future_error(future_errc::no_state);
+        return st_->wait_until(t);
+    }
+    shared_future<T> share() { return shared_future<T>(move(*this)); }
+
+    static future __make(const shared_ptr<__future_state<T>>& s) {
+        future f;
+        f.st_ = s;
+        return f;
+    }
+    shared_ptr<__future_state<T>> __take() { return move(st_); }
+
+private:
+    shared_ptr<__future_state<T>> st_;
+};
+
+/// a future that may be copied: every copy can wait and `get()` (a `const T&`) the value
+template <typename T>
+class shared_future {
+public:
+    shared_future() {}
+    shared_future(future<T>&& f) : st_(f.__take()) {}
+    shared_future(const shared_future& other) : st_(other.st_) {}
+    shared_future(shared_future&& other) : st_(move(other.st_)) {}
+    shared_future& operator=(const shared_future& other) {
+        st_ = other.st_;
+        return *this;
+    }
+    ~shared_future() {
+        if (st_) st_->join();
+    }
+
+    bool valid() const { return st_ != nullptr; }
+    typename __future_value<T>::get_type get() const {
+        if (!st_) throw future_error(future_errc::no_state);
+        st_->wait();
+        if (st_->error) rethrow_exception(st_->error);
+        if constexpr (is_void_v<T>) {
+            return;
+        } else {
+            return *st_->value;
+        }
+    }
+    void wait() const {
+        if (!st_) throw future_error(future_errc::no_state);
+        st_->wait();
+    }
+    template <typename Rep, typename Period>
+    future_status wait_for(const chrono::duration<Rep, Period>& d) const {
+        if (!st_) throw future_error(future_errc::no_state);
+        return st_->wait_for(d);
+    }
+    template <typename Clock, typename Dur>
+    future_status wait_until(const chrono::time_point<Clock, Dur>& t) const {
+        if (!st_) throw future_error(future_errc::no_state);
+        return st_->wait_until(t);
+    }
+
+private:
+    shared_ptr<__future_state<T>> st_;
+};
+
+template <typename T>
+class promise {
+public:
+    promise() : st_(make_shared<__future_state<T>>()) {}
+    promise(const promise&) = delete;
+    promise& operator=(const promise&) = delete;
+    promise(promise&& other) : st_(move(other.st_)) {}
+    promise& operator=(promise&& other) {
+        abandon();
+        st_ = move(other.st_);
+        return *this;
+    }
+    /// a promise that is destroyed without a value: its future throws "Broken promise"
+    ~promise() { abandon(); }
+
+    future<T> get_future() {
+        if (!st_) throw future_error(future_errc::no_state);
+        if (st_->retrieved) throw future_error(future_errc::future_already_retrieved);
+        st_->retrieved = true;
+        return future<T>::__make(st_);
+    }
+    void set_value(const typename __future_value<T>::type& v) {
+        static_assert(!is_void_v<T>, "`promise<void>::set_value` takes no value");
+        if (!st_) throw future_error(future_errc::no_state);
+        st_->set_value(v);
+    }
+    void set_value() {
+        static_assert(is_void_v<T>, "`set_value` needs the value");
+        if (!st_) throw future_error(future_errc::no_state);
+        st_->set_value();
+    }
+    void set_exception(exception_ptr e) {
+        if (!st_) throw future_error(future_errc::no_state);
+        st_->set_exception(e);
+    }
+    void swap(promise& other) {
+        shared_ptr<__future_state<T>> t = move(st_);
+        st_ = move(other.st_);
+        other.st_ = move(t);
+    }
+
+private:
+    void abandon() {
+        if (st_ && st_.use_count() > 1 && !st_->is_ready())
+            st_->set_exception(make_exception_ptr(future_error(future_errc::broken_promise)));
+    }
+
+    shared_ptr<__future_state<T>> st_;
+};
+
+/// a function whose result goes to a future when it is called
+template <typename Signature>
+class packaged_task;
+
+template <typename R, typename... Args>
+class packaged_task<R(Args...)> {
+public:
+    packaged_task() {}
+    template <typename F>
+        requires(!is_same_v<decay_t<F>, packaged_task>)
+    explicit packaged_task(F f) : f_(f), st_(make_shared<__future_state<R>>()) {}
+    packaged_task(const packaged_task&) = delete;
+    packaged_task& operator=(const packaged_task&) = delete;
+    packaged_task(packaged_task&& other) : f_(other.f_), st_(move(other.st_)) {}
+    packaged_task& operator=(packaged_task&& other) {
+        abandon();
+        f_ = other.f_;
+        st_ = move(other.st_);
+        return *this;
+    }
+    ~packaged_task() { abandon(); }
+
+    bool valid() const { return st_ != nullptr; }
+    future<R> get_future() {
+        if (!st_) throw future_error(future_errc::no_state);
+        if (st_->retrieved) throw future_error(future_errc::future_already_retrieved);
+        st_->retrieved = true;
+        return future<R>::__make(st_);
+    }
+    void operator()(Args... args) {
+        if (!st_) throw future_error(future_errc::no_state);
+        if (st_->is_ready()) throw future_error(future_errc::promise_already_satisfied);
+        __future_run(*st_, f_, args...);
+    }
+    /// a new shared state, for another call
+    void reset() {
+        if (!st_) throw future_error(future_errc::no_state);
+        abandon();
+        st_ = make_shared<__future_state<R>>();
+    }
+
+private:
+    void abandon() {
+        if (st_ && st_.use_count() > 1 && !st_->is_ready())
+            st_->set_exception(make_exception_ptr(future_error(future_errc::broken_promise)));
+    }
+
+    function<R(Args...)> f_;
+    shared_ptr<__future_state<R>> st_;
+};
+
+/// runs `f(args...)` in a new thread (`launch::async`) or in the first `wait()`/`get()`
+/// (`launch::deferred`); both together: in a new thread, as libstdc++
+/// `async` with the result type `R` (deduced from the null pointer `R*`)
+template <typename R, typename F, typename... Args>
+future<R> __async_start(launch policy, R*, F f, Args... args) {
+    shared_ptr<__future_state<R>> st = make_shared<__future_state<R>>();
+    st->retrieved = true;
+    if ((policy & launch::async) == launch::async) {
+        st->worker = thread([st, f](Args... a) { __future_run(*st, f, a...); }, args...);
+    } else {
+        tuple<Args...> t(args...);
+        st->has_deferred = true;
+        st->deferred = [f, t](__future_state<R>* s) {
+            apply([s, f](Args... a) { __future_run(*s, f, a...); }, t);
+        };
+    }
+    return future<R>::__make(st);
+}
+
+template <typename F, typename... Args>
+auto async(launch policy, F f, Args... args) {
+    decltype(f(args...))* result = nullptr;
+    return __async_start(policy, result, f, args...);
+}
+
+template <typename F, typename... Args>
+    requires(!is_same_v<decay_t<F>, launch>)
+auto async(F f, Args... args) {
+    return async(launch::async | launch::deferred, f, args...);
+}

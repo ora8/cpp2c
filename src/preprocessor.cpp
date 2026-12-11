@@ -474,7 +474,7 @@ private:
                          "<initializer_list>, <sstream>, <format>, <print>, <functional>, <optional>, "
                          "<memory>, <utility>, <any>, <array>, <atomic>, <bitset>, <chrono>, "
                          "<condition_variable>, "
-                         "<deque>, <expected>, <limits>, "
+                         "<deque>, <expected>, <future>, <limits>, "
                          "<list>, <map>, <mutex>, "
                          "<set>, "
                          "<unordered_map>, "

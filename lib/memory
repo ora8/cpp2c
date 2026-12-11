@@ -6,7 +6,8 @@
 // (`std::move`), and it deletes the object in its destructor.
 // `shared_ptr` shares ownership: all copies point to one counter block (`__shared_count`)
 // on the heap. The last `shared_ptr` deletes the object; the block itself lives until the
-// last `weak_ptr` is gone as well, so that `weak_ptr::expired()` can still ask it.
+// last `weak_ptr` is gone as well, so that `weak_ptr::expired()` can still ask it. As in
+// libstdc++, the counters change atomically, so copies may be used in different threads.
 // A pointer to a derived class converts to one to its base class, as in C++. Arrays
 // (`unique_ptr<T[]>`), custom deleters and `enable_shared_from_this` are not supported.
 #pragma once
@@ -94,6 +95,13 @@ struct __shared_count {
     long weaks;  // weak_ptr
 };
 
+/// reads a counter atomically (the others may change it in other threads)
+inline long __shared_load(const long* p) {
+    long r;
+    __atomic_load(p, &r, 2);
+    return r;
+}
+
 template <typename T>
 class shared_ptr {
 public:
@@ -107,7 +115,7 @@ public:
         }
     }
     shared_ptr(const shared_ptr& other) : p_(other.p_), c_(other.c_) {
-        if (c_) ++c_->uses;
+        if (c_) __atomic_fetch_add(&c_->uses, 1L, 0);
     }
     shared_ptr(shared_ptr&& other) : p_(other.p_), c_(other.c_) {
         other.p_ = nullptr;
@@ -115,7 +123,7 @@ public:
     }
     template <typename U>
     shared_ptr(const shared_ptr<U>& other) : p_(other.get()), c_(other.__count()) {
-        if (c_) ++c_->uses;
+        if (c_) __atomic_fetch_add(&c_->uses, 1L, 0);
     }
     template <typename U>
     shared_ptr(unique_ptr<U>&& other) : p_(nullptr), c_(nullptr) {
@@ -123,7 +131,7 @@ public:
     }
     /// used by `weak_ptr::lock`: one more owner of an object that is managed already
     shared_ptr(T* p, __shared_count* c) : p_(p), c_(c) {
-        if (c_) ++c_->uses;
+        if (c_) __atomic_fetch_add(&c_->uses, 1L, 0);
     }
     ~shared_ptr() { drop(); }
 
@@ -132,7 +140,7 @@ public:
             drop();
             p_ = other.p_;
             c_ = other.c_;
-            if (c_) ++c_->uses;
+            if (c_) __atomic_fetch_add(&c_->uses, 1L, 0);
         }
         p_ = other.p_;
         return *this;
@@ -162,7 +170,7 @@ public:
     T& operator*() const { return *p_; }
     T* operator->() const { return p_; }
     explicit operator bool() const { return p_ != nullptr; }
-    long use_count() const { return c_ ? c_->uses : 0; }
+    long use_count() const { return c_ ? __shared_load(&c_->uses) : 0; }
     bool unique() const { return use_count() == 1; }
 
     void reset() {
@@ -189,9 +197,9 @@ public:
 private:
     void drop() {
         if (!c_) return;
-        if (--c_->uses == 0) {
+        if (__atomic_fetch_sub(&c_->uses, 1L, 4) == 1) {  // atomic: copies may live in several threads
             delete p_;
-            if (c_->weaks == 0) delete c_;
+            if (__shared_load(&c_->weaks) == 0) delete c_;
         }
     }
 
@@ -226,10 +234,10 @@ class weak_ptr {
 public:
     weak_ptr() : p_(nullptr), c_(nullptr) {}
     weak_ptr(const shared_ptr<T>& s) : p_(s.get()), c_(s.__count()) {
-        if (c_) ++c_->weaks;
+        if (c_) __atomic_fetch_add(&c_->weaks, 1L, 0);
     }
     weak_ptr(const weak_ptr& other) : p_(other.p_), c_(other.c_) {
-        if (c_) ++c_->weaks;
+        if (c_) __atomic_fetch_add(&c_->weaks, 1L, 0);
     }
     ~weak_ptr() { drop(); }
 
@@ -238,7 +246,7 @@ public:
             drop();
             p_ = other.p_;
             c_ = other.c_;
-            if (c_) ++c_->weaks;
+            if (c_) __atomic_fetch_add(&c_->weaks, 1L, 0);
         }
         return *this;
     }
@@ -248,7 +256,7 @@ public:
         return *this;
     }
 
-    long use_count() const { return c_ ? c_->uses : 0; }
+    long use_count() const { return c_ ? __shared_load(&c_->uses) : 0; }
     bool expired() const { return use_count() == 0; }
     /// a `shared_ptr` to the object, or an empty one if it is gone already
     shared_ptr<T> lock() const {
@@ -264,7 +272,7 @@ public:
 private:
     void drop() {
         if (!c_) return;
-        if (--c_->weaks == 0 && c_->uses == 0) delete c_;
+        if (__atomic_fetch_sub(&c_->weaks, 1L, 4) == 1 && __shared_load(&c_->uses) == 0) delete c_;
     }
 
     T* p_;

@@ -569,9 +569,14 @@ bool is_ident(const std::string& s) {
     return std::ranges::all_of(s, [&](char c) { return letter(c) || digit(c); });
 }
 
+/// Does the list end with a jump? Also through a nested block (`if constexpr` leaves one) and
+/// an `if` whose branches both jump, so that nothing unreachable follows (-Wreturn-type).
 bool ends_with_jump(const std::vector<TStmt>& list) {
     if (list.empty()) return false;
-    TSK k = list.back().kind;
+    const TStmt& s = list.back();
+    TSK k = s.kind;
+    if (k == TSK::Block) return ends_with_jump(s.body);
+    if (k == TSK::If) return s.has_else && ends_with_jump(s.body) && ends_with_jump(s.els);
     return k == TSK::Return || k == TSK::ReturnClass || k == TSK::Break || k == TSK::Continue ||
            k == TSK::Throw;
 }
@@ -755,7 +760,9 @@ struct cpp_exc {
     void (*dtor)(void *);
     const char *what; /* `what()` of a std::exception, else NULL */
     bool rethrown;
-    struct cpp_exc *outer; /* the exception handled further out */
+    struct cpp_exc *outer;  /* the exception handled further out */
+    struct cpp_exc *origin; /* thrown by `std::rethrow_exception`: the one of the exception_ptr */
+    long refs;              /* the handler (or flight) and every std::exception_ptr to it */
 };
 
 struct cpp_try {
@@ -799,7 +806,19 @@ static CPP_UNUSED _Noreturn void cpp_throw(void *obj, const struct cpp_type *typ
     x->what = what;
     x->rethrown = false;
     x->outer = NULL;
+    x->origin = NULL;
+    x->refs = 1;
     cpp_raise(x);
+}
+
+/* std::exception_ptr: one more or one less owner (atomically: they may be in other threads) */
+static CPP_UNUSED void cpp_eptr_ref(void *p) { __atomic_fetch_add(&((struct cpp_exc *)p)->refs, 1L, __ATOMIC_RELAXED); }
+static CPP_UNUSED void cpp_eptr_unref(void *p) {
+    struct cpp_exc *x = p;
+    if (__atomic_fetch_sub(&x->refs, 1L, __ATOMIC_ACQ_REL) != 1) return;
+    if (x->dtor) x->dtor(x->obj);
+    free(x->obj);
+    free(x);
 }
 
 /* Is the thrown type `t` or derived from it? */
@@ -817,9 +836,13 @@ static CPP_UNUSED void cpp_exc_release(void *p) {
         x->rethrown = false;
         return;
     }
-    if (x->dtor) x->dtor(x->obj);
-    free(x->obj);
-    free(x);
+    if (x->origin) { /* a copy for `rethrow_exception`: the object belongs to the original */
+        struct cpp_exc *o = x->origin;
+        free(x);
+        cpp_eptr_unref(o);
+        return;
+    }
+    cpp_eptr_unref(x);
 }
 
 /* A handler starts. The exception registers like an object: if the handler is left by
@@ -836,6 +859,29 @@ static CPP_UNUSED void cpp_catch_end(struct cpp_exc *x) {
 }
 
 static CPP_UNUSED void *cpp_exc_current(void) { return cpp_handling->obj; }
+
+/* std::current_exception(): the exception being handled, or NULL */
+static CPP_UNUSED void *cpp_eptr_current(void) {
+    struct cpp_exc *x = cpp_handling;
+    if (!x) return NULL;
+    if (x->origin) x = x->origin;
+    cpp_eptr_ref(x);
+    return x;
+}
+
+/* std::rethrow_exception(p): the same object is thrown again (also in another thread), through a
+   record of its own that shares the object */
+static CPP_UNUSED _Noreturn void cpp_eptr_rethrow(void *p) {
+    struct cpp_exc *e = p;
+    struct cpp_exc *x = cpp_new(sizeof *x);
+    *x = *e;
+    x->rethrown = false;
+    x->outer = NULL;
+    x->origin = e;
+    x->refs = 1;
+    cpp_eptr_ref(e);
+    cpp_raise(x);
+}
 
 static CPP_UNUSED _Noreturn void cpp_rethrow(void) {
     struct cpp_exc *x = cpp_handling;

@@ -1,6 +1,6 @@
 // <thread> of cpp2c: `std::thread` and `std::this_thread`, written in the C++ subset that cpp2c
 // itself translates. A thread is a POSIX thread (`pthread_create` in the C runtime). As in the
-// real library, the function and copies of its arguments go to the heap
+// real library, the function and its arguments are moved to the heap
 // (`__thread_impl<F, Args...>`); the new thread calls `__thread_run`, which runs and deletes it.
 // The run time of exceptions is per thread: an exception that leaves the thread's function
 // ends the program (`terminate`).
@@ -22,15 +22,36 @@ struct __thread_state {
     virtual void run() = 0;
 };
 
-template <typename F, typename... Args>
-struct __thread_impl : public __thread_state {
-    explicit __thread_impl(const F& f, const Args&... args) : f_(f), args_(args...) {}
-    void run() override {
-        apply([this](Args&... a) { f_(__unwrap<Args>::get(a)...); }, args_);
+/// the arguments of a new thread: moved in, and moved on to the function (also move-only
+/// ones such as `std::promise`); `std::ref(x)` passes `x` itself
+template <typename... Args>
+struct __thread_args;
+template <>
+struct __thread_args<> {
+    template <typename F, typename... Done>
+    void call(F& f, Done&... done) {
+        f(__unwrap<Done>::get(done)...);
+    }
+};
+template <typename T, typename... Rest>
+struct __thread_args<T, Rest...> {
+    __thread_args(T&& h, Rest&&... r) : head(move(h)), tail(move(r)...) {}
+    template <typename F, typename... Done>
+    void call(F& f, Done&... done) {
+        tail.call(f, done..., head);
     }
 
+    T head;
+    __thread_args<Rest...> tail;
+};
+
+template <typename F, typename... Args>
+struct __thread_impl : public __thread_state {
+    explicit __thread_impl(F&& f, Args&&... args) : f_(move(f)), args_(move(args)...) {}
+    void run() override { args_.call(f_); }
+
     F f_;
-    tuple<Args...> args_;
+    __thread_args<Args...> args_;
 };
 
 /// the start of every new thread (called by the C runtime)
@@ -64,7 +85,7 @@ public:
     template <typename F, typename... Args>
         requires(!__is_same(decay_t<F>, thread))
     explicit thread(F f, Args... args) : h_(0) {
-        __thread_state* s = new __thread_impl<F, Args...>(f, args...);
+        __thread_state* s = new __thread_impl<F, Args...>(move(f), move(args)...);
         h_ = cpp_thread_start(s);
         if (h_ == 0) {
             delete s;

@@ -3797,6 +3797,24 @@ TEST(thread_terminates_like_gpp) {
         {R"(#include <thread>
             int main() { std::thread t([] {}); })",
          "terminate called without an active exception\n"},
+        {R"(#include <future>
+            int main() {
+                std::future<int> f;
+                {
+                    std::promise<int> p;
+                    f = p.get_future();
+                }
+                return f.get();
+            })",
+         "terminate called after throwing an instance of 'std::future_error'\n"
+         "  what():  std::future_error: Broken promise\n"},
+        {R"(#include <exception>
+            #include <stdexcept>
+            int main() {
+                std::exception_ptr p = std::make_exception_ptr(std::runtime_error("later"));
+                std::rethrow_exception(p);
+            })",
+         "terminate called after throwing an instance of 'std::runtime_error'\n  what():  later\n"},
     };
     for (const auto& [src, msg] : cases) {
         fs::path d = work_dir("thread_terminate");
@@ -3950,6 +3968,203 @@ TEST(atomics) {
                            });
                        for (auto& t : ss) t.join();
                        std::cout << shared << "\n";
+                   }
+             )cpp");
+}
+
+TEST(exception_ptr) {
+    like_gpp("exception_ptr",
+             R"cpp(#include <exception>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+
+                   std::exception_ptr saved;
+
+                   void store() {
+                       try {
+                           throw std::runtime_error("from store");
+                       } catch (...) {
+                           saved = std::current_exception();
+                       }
+                   }
+
+                   int main() {
+                       std::cout << (saved ? "set" : "empty") << " " << (saved == nullptr) << "\n";
+                       store();
+                       std::cout << (saved ? "set" : "empty") << "\n";
+                       for (int i = 0; i < 2; ++i) {
+                           try {
+                               std::rethrow_exception(saved);
+                           } catch (const std::exception& e) {
+                               std::cout << "caught " << e.what() << "\n";
+                           }
+                       }
+                       std::exception_ptr copy = saved;
+                       saved = nullptr;
+                       std::cout << (copy == saved) << (copy != saved) << "\n";
+
+                       std::exception_ptr fromThread;
+                       std::thread t([&fromThread] {
+                           try {
+                               throw std::out_of_range("thread 7");
+                           } catch (...) {
+                               fromThread = std::current_exception();
+                           }
+                       });
+                       t.join();
+                       try {
+                           std::rethrow_exception(fromThread);
+                       } catch (const std::out_of_range& e) {
+                           std::cout << "out_of_range " << e.what() << "\n";
+                       }
+
+                       auto made = std::make_exception_ptr(std::string("text"));
+                       try {
+                           std::rethrow_exception(made);
+                       } catch (const std::string& s) {
+                           std::cout << "string " << s << "\n";
+                       }
+                       auto num = std::make_exception_ptr(42);
+                       try {
+                           try {
+                               std::rethrow_exception(num);
+                           } catch (int x) {
+                               std::cout << "int " << x << "\n";
+                               throw;
+                           }
+                       } catch (int y) {
+                           std::cout << "again " << y << " " << (std::current_exception() != nullptr) << "\n";
+                       }
+                       std::cout << (std::current_exception() == nullptr) << "\n";
+                       (void)copy;
+                   }
+             )cpp");
+}
+
+TEST(futures_promises_and_async) {
+    like_gpp("futures_promises_and_async",
+             R"cpp(#include <chrono>
+#include <future>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+                   using namespace std::chrono_literals;
+
+                   int square(int x) {
+                       return x * x;
+                   }
+
+                   int main() {
+                       std::promise<int> p;
+                       std::future<int> f = p.get_future();
+                       std::thread t([&p] { p.set_value(42); });
+                       std::cout << "value " << f.get() << " valid " << f.valid() << "\n";
+                       t.join();
+
+                       std::promise<std::string> ps;
+                       auto fs = ps.get_future();
+                       std::thread ts([](std::promise<std::string> pr) { pr.set_value("moved promise"); }, std::move(ps));
+                       std::cout << fs.get() << "\n";
+                       ts.join();
+
+                       auto a = std::async(std::launch::async, square, 7);
+                       auto b = std::async([](int x, int y) { return x + y; }, 2, 3);
+                       std::cout << a.get() << " " << b.get() << "\n";
+
+                       bool ran = false;
+                       auto d = std::async(std::launch::deferred, [&ran] {
+                           ran = true;
+                           return std::string("deferred");
+                       });
+                       std::cout << ran << " " << (d.wait_for(0ms) == std::future_status::deferred) << " ";
+                       std::cout << d.get() << " " << ran << "\n";
+
+                       auto e = std::async(std::launch::async, []() -> int { throw std::runtime_error("boom"); });
+                       try {
+                           e.get();
+                       } catch (const std::exception& x) {
+                           std::cout << "caught " << x.what() << "\n";
+                       }
+
+                       std::promise<void> go;
+                       std::shared_future<void> start = go.get_future().share();
+                       std::vector<std::future<int>> results;
+                       for (int i = 1; i <= 3; ++i)
+                           results.push_back(std::async(std::launch::async, [start, i] {
+                               start.wait();
+                               return i * 10;
+                           }));
+                       go.set_value();
+                       int sum = 0;
+                       for (auto& r : results) sum += r.get();
+                       std::cout << "sum " << sum << "\n";
+
+                       std::shared_future<int> sf = std::async(std::launch::async, square, 9).share();
+                       std::shared_future<int> sf2 = sf;
+                       std::cout << sf.get() << " " << sf2.get() << " " << sf.valid() << "\n";
+
+                       std::packaged_task<int(int, int)> task([](int x, int y) { return x * y; });
+                       std::future<int> tf = task.get_future();
+                       std::thread tt(std::move(task), 6, 7);
+                       std::cout << "task " << tf.get() << "\n";
+                       tt.join();
+
+                       std::packaged_task<void()> vt([] { std::cout << "void task\n"; });
+                       auto vf = vt.get_future();
+                       vt();
+                       vf.get();
+
+                       std::future<int> broken;
+                       {
+                           std::promise<int> gone;
+                           broken = gone.get_future();
+                       }
+                       try {
+                           broken.get();
+                       } catch (const std::future_error& x) {
+                           std::cout << x.what() << " " << (x.code() == std::future_errc::broken_promise) << "\n";
+                       }
+                       std::promise<int> twice;
+                       auto tw = twice.get_future();
+                       try {
+                           twice.get_future();
+                       } catch (const std::future_error& x) {
+                           std::cout << x.what() << "\n";
+                       }
+                       twice.set_value(1);
+                       try {
+                           twice.set_value(2);
+                       } catch (const std::future_error& x) {
+                           std::cout << x.what() << "\n";
+                       }
+                       std::future<int> empty;
+                       try {
+                           empty.get();
+                       } catch (const std::future_error& x) {
+                           std::cout << x.what() << " " << empty.valid() << "\n";
+                       }
+                       std::promise<int> pe;
+                       auto fe = pe.get_future();
+                       pe.set_exception(std::make_exception_ptr(std::out_of_range("index")));
+                       try {
+                           fe.get();
+                       } catch (const std::out_of_range& x) {
+                           std::cout << "out_of_range " << x.what() << "\n";
+                       }
+
+                       std::promise<int> slow;
+                       auto sl = slow.get_future();
+                       std::cout << (sl.wait_for(1ms) == std::future_status::timeout) << " ";
+                       slow.set_value(5);
+                       std::cout << (sl.wait_for(1ms) == std::future_status::ready) << " "
+                                 << (sl.wait_until(std::chrono::steady_clock::now() + 1ms) ==
+                                     std::future_status::ready)
+                                 << " " << sl.get() << "\n";
                    }
              )cpp");
 }

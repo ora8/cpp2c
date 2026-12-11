@@ -1003,6 +1003,8 @@ std::vector<TArg> Sema::build_args(FnId f, const std::vector<TExprP>& args, Span
 
 TExprP Sema::make_call(FnId f, TExprP obj, const std::vector<TExprP>& args, bool qualified, Span span) {
     funcs_[f].used = true;
+    if (funcs_[f].builtin && funcs_[f].c_name.starts_with("cpp_eptr_"))
+        exceptions_ = true;  // `std::exception_ptr`: the run time of exceptions is needed
     ensure_return_type(f, span);
     const Func func = funcs_[f];
     if (func.is_deleted) fail("`" + func.name + "` is deleted (`= delete`)", span);

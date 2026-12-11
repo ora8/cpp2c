@@ -163,7 +163,7 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<cmath>`, …) are skipped, the library is built in. `<string>`, `<vector>`,
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
-  `<array>`, `<atomic>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<deque>`, `<expected>`, `<limits>`,
+  `<array>`, `<atomic>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<deque>`, `<expected>`, `<future>`, `<limits>`,
   `<list>`, `<map>`, `<mutex>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`,
   `<stack>`, `<span>`, `<string_view>`, `<thread>`, `<tuple>` and `<variant>` come from cpp2c's
   own library (see below). Other standard headers
@@ -843,7 +843,8 @@ try {
   `high_resolution_clock`, `sys_time`/`sys_seconds`/`sys_days`. No calendar (`year_month_day`),
   no time zones, no `std::format` of durations, no `to_time_t`.
 - `<thread>`: `std::thread` (a POSIX thread) from a function, lambda or function object and its
-  arguments (copied, or by reference with `std::ref`), `join`, `detach`, `joinable`, `get_id`,
+  arguments (moved into the thread, as in C++, so also `std::promise` or a `packaged_task`; by
+  reference with `std::ref`), `join`, `detach`, `joinable`, `get_id`,
   move, `swap`, `hardware_concurrency`; `std::this_thread::get_id`, `yield`, `sleep_for`,
   `sleep_until`. As in C++, a joinable thread that is destroyed, and an exception that leaves the
   thread's function, end the program (`terminate called …`); `join` of a thread that is not
@@ -863,6 +864,16 @@ try {
   `memory_order_relaxed`, …), `is_lock_free`, `is_always_lock_free`, `wait` (by yielding);
   `atomic_flag` (`test_and_set`, `clear`, `test`), `atomic_thread_fence`, `atomic_signal_fence`,
   `atomic_load`, `atomic_fetch_add`, …. In C these are GCC's `__atomic_…` builtins (gcc, clang).
+- `<future>`: `promise<T>` (`get_future`, `set_value`, `set_exception`), `future<T>` (`get`,
+  which throws the exception of the other thread again, `valid`, `wait`, `wait_for`,
+  `wait_until` with `future_status`, `share`), `shared_future<T>` (copies, `get` as `const T&`),
+  `packaged_task<R(Args...)>` (`get_future`, call, `reset`), `async(f, args...)` and
+  `async(launch::async / launch::deferred, …)`, also for `void`; `future_error` with
+  libstdc++'s texts ("Broken promise" if a promise is destroyed without a value, "Future
+  already retrieved", "Promise already satisfied", "No associated state") and `code()`.
+  The future of `async` joins its thread in `get`, `wait` and its destructor, as in C++.
+  Not supported: `future<T&>`, `set_value_at_thread_exit`, `launch` policies beyond these.
+- `shared_ptr` counts its owners atomically (copies may be used in different threads)
 - `thread_local` for global and local variables (numbers, pointers, arrays of numbers) with a
   constant initializer: C11 `_Thread_local`
 - `<expected>` (C++23): `expected<T, E>` with the value or the error inside the object (an
@@ -901,10 +912,13 @@ changed before a `longjmp`. Programs without `throw` and `try` get none of this.
 - placement `new (address) T(...)` and explicit destructor calls `x.~T()`
 - overloaded unary `*` and `->` (`operator->` is applied repeatedly, as in C++)
 - `noexcept` is accepted (and ignored), `override` on destructors
+- `std::exception_ptr`, `std::current_exception()`, `std::rethrow_exception(p)` (the same
+  object again, also in another thread) and `std::make_exception_ptr(e)`: the exception's
+  record of the run time counts its owners (atomically)
 
 Not supported: exception specifications other than `noexcept`, function-`try` blocks,
-`throw` inside an expression (only as a statement), `std::exception_ptr`, `std::terminate`
-handlers; deduction of forwarding references (`template <typename T> f(T&& x)` deduces `T`
+`throw` inside an expression (only as a statement), `std::terminate`
+handlers, `std::nested_exception`; deduction of forwarding references (`template <typename T> f(T&& x)` deduces `T`
 as for `const T&`), so `make_unique`/`make_shared` take their arguments by value;
 `unique_ptr<T[]>`, custom deleters and `enable_shared_from_this`.
 
@@ -1163,10 +1177,10 @@ UndefinedBehaviorSanitizer.
 Not supported: the standard library apart from `<string>`, `<vector>`, `<initializer_list>`,
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
-`<atomic>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<deque>`, `<expected>`, `<limits>`, `<list>`, `<map>`,
-`<mutex>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<stack>`, `<span>`,
+`<atomic>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<deque>`, `<expected>`, `<future>`, `<limits>`,
+`<list>`, `<map>`, `<mutex>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<stack>`, `<span>`,
 `<string_view>`, `<thread>`, `<tuple>` and `<variant>` (no `<ranges>`, `<algorithm>`,
-`<future>`, `<shared_mutex>`, `std::jthread`, …), the calendar and time zones of `<chrono>`,
+`<shared_mutex>`, `<latch>`, `<semaphore>`, `std::jthread`, …), the calendar and time zones of `<chrono>`,
 `thread_local` objects (classes) and `thread_local` with an initializer that is not constant,
 conversion of `std::reference_wrapper` to `T&` (use `get()`; thread arguments are unwrapped),
 `std::atomic<T>` for classes, `atomic_ref`, `wait`/`notify` of atomics other than by spinning,

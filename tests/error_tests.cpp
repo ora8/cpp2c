@@ -658,6 +658,7 @@ TEST(containers) {
     expect(
         "#include <regex>\n",
         "<utility>, <any>, <array>, <atomic>, <bitset>, <chrono>, <condition_variable>, <deque>, <expected>, "
+        "<future>, "
         "<limits>, "
         "<list>, <map>, <mutex>, <set>, "
         "<unordered_map>, "
@@ -785,6 +786,13 @@ TEST(span) {
            "the template arguments of `S` cannot be deduced from (int, double)");
     expect("template <typename T>\nstruct S { S(T a) {} };\nS(int) -> int;\nint main() {}",
            "a deduction guide must end in `-> S<...>`");
+    // <future>
+    expect("#include <future>\nint main() { std::promise<int> p; auto f = p.get_future(); auto g = f; }",
+           "`future<int>` cannot be copied (its copy constructor is deleted)");
+    expect("#include <future>\nint main() { std::promise<int> p; p.set_value(\"x\"); }",
+           "no matching overload of `set_value` for (const char*)");
+    expect("#include <future>\nint main() { std::promise<void> p; p.set_value(1); }",
+           "`promise<void>::set_value` takes no value");
     // <atomic>, conversion operators
     expect("#include <atomic>\nint main() { std::atomic<int> a{1}; std::atomic<int> b = a; }",
            "`atomic<int>` cannot be copied (its copy constructor is deleted)");

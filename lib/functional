@@ -109,7 +109,7 @@ reference_wrapper<const T> cref(const T& x) {
 
 template <typename T>
 struct __unwrap {
-    static T& get(T& x) { return x; }
+    static T get(T& x) { return move(x); }  // moved on, as `std::thread` does
 };
 template <typename T>
 struct __unwrap<reference_wrapper<T>> {
