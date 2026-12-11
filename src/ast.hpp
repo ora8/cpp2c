@@ -59,6 +59,7 @@ struct AType {
     bool rvalue = false;                  // Ref: `T&&`
     bool vol = false;  // the object of this type is `volatile` (pointee volatility is ignored)
     bool paren = false;  // Decltype: the expression is in parentheses (`decltype((x))`: a reference)
+    bool ctad = false;   // TemplateId without arguments (`std::pair p(1, 2);`): deduced from the initializer
     // Auto with a type constraint (`Sortable auto x`): the concept in name, further arguments in targs
 
     // Definitions further below – `TemplateArg` must be complete for them.
@@ -435,6 +436,7 @@ enum class IK {
     Concept,         // `template <...> concept name = constraint;` (name, tparams, constraint)
     VarTemplate,     // `template <...> constexpr bool name = init;` (name, tparams, ty, init)
     StaticAssert,    // `static_assert(constraint, "name");` in the namespace class_name
+    Guide,           // deduction guide `template <...> name(func.params) -> ty;`
 };
 
 enum class OOK { Method, Ctor, Dtor };

@@ -22,6 +22,10 @@ struct pair {
     pair(const pair<U1, U2>& p) : first(p.first), second(p.second) {}
 };
 
+/// `std::pair p(1, "one");` is a `pair<int, const char*>` (values decay, as in C++)
+template <typename T1, typename T2>
+pair(T1, T2) -> pair<T1, T2>;
+
 template <typename T1, typename T2>
 pair<T1, T2> make_pair(T1 a, T2 b) {
     return pair<T1, T2>(a, b);

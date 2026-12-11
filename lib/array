@@ -82,6 +82,10 @@ bool operator<(const array<T, N>& a, const array<T, N>& b) {
     return false;
 }
 
+/// `std::array a{1, 2, 3};` is an `array<int, 3>`
+template <typename T, typename... U>
+array(T, U...) -> array<T, 1 + sizeof...(U)>;
+
 /// `std::get<1>(a)`: the element at a constant index.
 template <size_t I, typename T, size_t N>
 T& get(array<T, N>& a) {

@@ -83,3 +83,26 @@ private:
     T* ptr_;
     size_t size_;
 };
+
+// deduction guides: `std::span s(v);` is a `span<int>` for a `vector<int>`, a `span<const int>`
+// for a `const vector<int>` and a `span<int, 3>` for an `array<int, 3>` or `int[3]`
+template <typename R>
+struct __span_of {
+    using type = typename R::value_type;
+    static constexpr size_t extent = dynamic_extent;
+};
+template <typename T, size_t N>
+struct __span_of<array<T, N>> {
+    using type = T;
+    static constexpr size_t extent = N;
+};
+template <typename T, size_t N>
+span(T (&)[N]) -> span<T, N>;
+template <typename T>
+span(T*, size_t) -> span<T>;
+template <typename T>
+span(T*, T*) -> span<T>;
+template <typename R>
+span(R&) -> span<typename __span_of<R>::type, __span_of<R>::extent>;
+template <typename R>
+span(const R&) -> span<const typename __span_of<R>::type, __span_of<R>::extent>;

@@ -1948,7 +1948,11 @@ Type Sema::member_type(ClassId c, const std::string& name, Span span) {
         fail("`" + k.name + "` has no member type `" + name + "`", span);
     if (!k.tmpl) return resolve_type(it->second, span);
     const ClassTemplate& ct = class_templates_.at(*k.tmpl);
-    return resolve_type(bind_params(*ct.params, k.targs).type(it->second), span);
+    // the primary template's own alias (a partial specialization's `using type = T;` has other names)
+    const AType* ty = &it->second;
+    if (!k.spec_decl)
+        if (auto a = ct.decl->member_aliases.find(name); a != ct.decl->member_aliases.end()) ty = &a->second;
+    return resolve_type(bind_params(*ct.params, k.targs).type(*ty), span);
 }
 
 std::pair<Type, ConstNum> Sema::var_template_value(const std::string& name,
@@ -2675,6 +2679,7 @@ bool Sema::match_spec_list(const std::vector<TemplateArg>& pats, const std::vect
 
 void Sema::declare_template_item(const Item& item) {
     switch (item.kind) {
+        case IK::Guide: guides_[item.name].push_back(&item); return;
         case IK::Class: {
             const std::string& n = item.cls.name;
             if (!item.cls.has_spec_args) {
@@ -2888,6 +2893,167 @@ ClassId Sema::scoped_class(const Expr& e) {
     auto it = class_ids_.find(e.s1);
     if (it == class_ids_.end()) fail("`" + e.s1 + "` is not a class", e.span);
     return it->second;
+}
+
+/// Class template argument deduction: `X` in `X x(args);`, `X(args)`, `new X(args)` (C++17).
+/// As in C++, in this order: the copy (`X y = x;` keeps the arguments of `x`), the deduction
+/// guides (`template <class T> X(T) -> X<T>;`), for `{...}` a constructor with an
+/// `initializer_list<T>`, the constructors of the primary template, and for an aggregate its
+/// fields (C++20). A candidate counts only if all arguments convert to its parameters.
+Type Sema::deduce_class(const AType& t, const std::vector<TExprP>& args, bool brace, Span span) {
+    auto it = class_templates_.find(t.name);
+    if (it == class_templates_.end()) fail("`" + t.name + "` is not a class template", span);
+    const ClassTemplate& ct = it->second;
+    auto done = [&](Type ty) {
+        ctad_types_[&t] = ty;
+        return ty;
+    };
+    for (const TExprP& a : args)
+        if (a->kind == TKind::BraceArgs)
+            fail("the template arguments of `" + t.name + "` cannot be deduced from `{...}`", span);
+    if (args.size() == 1 && args[0]->ty.is_class() && classes_[args[0]->ty.cls].tmpl == t.name)
+        return done(Type::class_(args[0]->ty.cls));
+    int score = 0;  // of the last candidate: lower is better
+    // the class instance of a candidate with the parameters `fps` (templates `tps`) or nothing
+    auto candidate = [&](const std::vector<ParamDecl>& fps, const std::vector<TemplateParam>& tps,
+                         const AType* result) -> std::optional<ClassId> {
+        std::string saved = constraint_failure_;
+        size_t errors = diag_.size();
+        std::optional<ClassId> out;
+        score = 0;
+        try {
+            auto vals = deduce_args(fps, tps, false, {}, args, span);
+            if (!vals) return std::nullopt;
+            Subst s = bind_params(tps, *vals);
+            std::vector<Param> ps = resolve_params(s.params(fps));
+            if (args.size() > ps.size()) return std::nullopt;
+            for (size_t i = args.size(); i < ps.size(); ++i)
+                if (!ps[i].def) return std::nullopt;
+            for (size_t i = 0; i < args.size(); ++i) {
+                if (!rank(args[i], ps[i].ty)) return std::nullopt;
+                // as in overload resolution: `const` added to a modifiable lvalue is worse, and
+                // (partial ordering) `const R&` is more specialized than `R&`
+                if (ps[i].ty.is(TypeKind::Ref) && ps[i].ty.konst && !args[i]->konst && args[i]->lvalue)
+                    score += 2;
+                if (i < fps.size() && fps[i].ty.kind == AType::Ref && fps[i].ty.konst) score -= 1;
+            }
+            if (result) {
+                AType r = s.type(*result);
+                out = instantiate_class(r.name, r.targs, span);
+            } else {
+                std::vector<TemplateArg> targs;
+                for (const TemplateValue& v : flatten(*vals)) {
+                    TemplateArg a;
+                    if (v.is_type) {
+                        a.type = AType::simple(AType::Resolved);
+                        a.type.resolved = make_ref_count_ptr<const Type>(v.type);
+                        a.type.konst = v.konst;
+                    } else {
+                        a.is_type = false;
+                        auto n = make_arena_unique<Expr>();
+                        n->kind = EK::Int;
+                        n->span = span;
+                        n->ival = v.value;
+                        a.value = share(std::move(n));
+                    }
+                    targs.push_back(std::move(a));
+                }
+                out = instantiate_class(t.name, targs, span);
+            }
+        } catch (const CompileError&) {
+            out.reset();
+        }
+        constraint_failure_ = saved;
+        if (diag_.size() != errors) out.reset();
+        return out;
+    };
+    auto pick = [&](const std::vector<ClassId>& found) -> std::optional<Type> {
+        if (found.empty()) return std::nullopt;
+        for (ClassId c : found)
+            if (c != found[0])
+                fail("the template arguments of `" + t.name + "` are ambiguous: `" + classes_[found[0]].name +
+                         "` or `" + classes_[c].name + "`",
+                     span);
+        return done(Type::class_(found[0]));
+    };
+    std::vector<ClassId> found;
+    if (auto g = guides_.find(t.name); g != guides_.end()) {
+        int best = 0;
+        for (const Item* guide : g->second) {
+            auto c = candidate(guide->func.params, guide->tparams, &guide->ty);
+            if (!c) continue;
+            if (found.empty() || score < best) {
+                found = {*c};
+                best = score;
+            } else if (score == best) {
+                found.push_back(*c);
+            }
+        }
+    }
+    if (auto r = pick(found)) return *r;
+    std::vector<const Member*> ctors;
+    for (const Member& m : ct.decl->members)
+        if (m.kind == MK::Ctor && m.tparams.empty()) ctors.push_back(&m);
+    if (brace && !args.empty()) {  // `X x{1, 2, 3}` with `X(initializer_list<T>)`
+        bool has_list = false;
+        for (const Member* m : ctors) {
+            const auto& ps = m->ctor.params;
+            if (ps.empty() ||
+                !std::all_of(ps.begin() + 1, ps.end(), [](const ParamDecl& p) { return p.def != nullptr; }))
+                continue;
+            const AType* pt = &ps[0].ty;
+            if (pt->kind == AType::Ref) pt = pt->inner.get();
+            if (pt->kind != AType::TemplateId || pt->name != "initializer_list" || pt->targs.size() != 1 ||
+                !pt->targs[0].is_type)
+                continue;
+            has_list = true;
+            std::vector<ParamDecl> each(args.size());
+            for (ParamDecl& p : each) p.ty = pt->targs[0].type;
+            if (auto c = candidate(each, *ct.params, nullptr)) found.push_back(*c);
+        }
+        if (auto r = pick(found)) return *r;
+        if (has_list) {  // as g++: `std::vector v{1, 2.5};` is not a `vector<double>` of one element
+            std::string types;
+            for (size_t i = 0; i < args.size(); ++i) types += (i ? ", " : "") + type_name(args[i]->ty);
+            fail("the template arguments of `" + t.name + "` cannot be deduced from {" + types +
+                     "} (the elements need one type)",
+                 span);
+        }
+    }
+    for (const Member* m : ctors)
+        if (auto c = candidate(m->ctor.params, *ct.params, nullptr)) found.push_back(*c);
+    if (auto r = pick(found)) return *r;
+    if (ctors.empty() && brace) {  // aggregate: `Point p{1, 2};` with fields `T x, y;`
+        std::vector<ParamDecl> fields;
+        for (const Member& m : ct.decl->members) {
+            if (m.kind != MK::Field || m.is_static) continue;
+            ParamDecl p;
+            p.ty = m.decl.ty;
+            fields.push_back(std::move(p));
+        }
+        if (args.size() == fields.size())
+            if (auto c = candidate(fields, *ct.params, nullptr)) found.push_back(*c);
+        if (auto r = pick(found)) return *r;
+    }
+    std::string types;
+    for (size_t i = 0; i < args.size(); ++i) types += (i ? ", " : "") + type_name(args[i]->ty);
+    fail("the template arguments of `" + t.name + "` cannot be deduced from (" + types + ")", span);
+}
+
+void Sema::deduce_class_init(const AType& t, const ast::Init& init, Span span) {
+    std::vector<TExprP> args;
+    switch (init.kind) {
+        case ast::Init::Assign: args.push_back(expr(*init.expr)); break;
+        case ast::Init::Paren:
+        case ast::Init::Brace:
+            for (const auto& e : init.list) args.push_back(expr(*e));
+            break;
+        default:
+            fail("class template `" + t.name +
+                     "` needs template arguments or an initializer to deduce them from",
+                 span);
+    }
+    deduce_class(t, args, init.kind == ast::Init::Brace, span);
 }
 
 }  // namespace cpp2c::sema

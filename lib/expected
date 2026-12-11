@@ -1,0 +1,407 @@
+// <expected> of cpp2c: `std::expected<T, E>`, `std::unexpected`, `std::unexpect` and
+// `std::bad_expected_access`, written in the C++ subset that cpp2c itself translates.
+//
+// As in the real library, the value or the error lives inside the object: an anonymous
+// union `{ T val_; E err_; }` and `has_` saying which one is alive (placement `new`,
+// explicit destructor calls). `expected<void, E>` holds only the error.
+// `value()` without a value throws `bad_expected_access<E>` with a copy of the error.
+#pragma once
+
+#include <exception>
+#include <type_traits>
+
+template <typename E>
+class bad_expected_access;
+
+template <>
+class bad_expected_access<void> : public exception {
+public:
+    const char* what() const override { return "bad access to std::expected without expected value"; }
+};
+
+template <typename E>
+class bad_expected_access : public bad_expected_access<void> {
+public:
+    explicit bad_expected_access(const E& e) : error_(e) {}
+    E& error() { return error_; }
+    const E& error() const { return error_; }
+
+private:
+    E error_;
+};
+
+/// the error of an `expected`: `return std::unexpected("no file");`
+template <typename E>
+class unexpected {
+public:
+    explicit unexpected(const E& e) : error_(e) {}
+    E& error() { return error_; }
+    const E& error() const { return error_; }
+    void swap(unexpected& other) {
+        E tmp = error_;
+        error_ = other.error_;
+        other.error_ = tmp;
+    }
+
+private:
+    E error_;
+};
+template <typename E>
+unexpected(E) -> unexpected<E>;
+
+template <typename E, typename G>
+bool operator==(const unexpected<E>& a, const unexpected<G>& b) {
+    return a.error() == b.error();
+}
+template <typename E, typename G>
+bool operator!=(const unexpected<E>& a, const unexpected<G>& b) {
+    return !(a.error() == b.error());
+}
+
+/// `expected<T, E> x(std::unexpect, args...)`: constructs the error in place
+struct unexpect_t {};
+const unexpect_t unexpect = unexpect_t();
+
+template <typename U>
+struct __is_unexpected {
+    static constexpr bool value = false;
+};
+template <typename E>
+struct __is_unexpected<unexpected<E>> {
+    static constexpr bool value = true;
+};
+
+template <typename T, typename E>
+class expected;
+
+template <typename U>
+struct __is_expected {
+    static constexpr bool value = false;
+};
+template <typename T, typename E>
+struct __is_expected<expected<T, E>> {
+    static constexpr bool value = true;
+};
+
+template <typename T, typename E>
+class expected {
+public:
+    using value_type = T;
+    using error_type = E;
+    using unexpected_type = unexpected<E>;
+
+    expected() : has_(true) { new (&val_) T(); }
+    expected(const expected& other) : has_(other.has_) {
+        if (has_)
+            new (&val_) T(other.val_);
+        else
+            new (&err_) E(other.err_);
+    }
+    /// a value: anything that converts to `T`
+    template <typename U>
+        requires(!__is_expected<decay_t<U>>::value && !__is_unexpected<decay_t<U>>::value &&
+                 !__is_same(decay_t<U>, unexpect_t) && __is_convertible(const U&, T))
+    expected(const U& v) : has_(true) {
+        new (&val_) T(v);
+    }
+    template <typename G>
+    expected(const unexpected<G>& u) : has_(false) {
+        new (&err_) E(u.error());
+    }
+    template <typename... Args>
+    expected(unexpect_t, const Args&... args) : has_(false) {
+        new (&err_) E(args...);
+    }
+    ~expected() { destroy(); }
+
+    expected& operator=(const expected& other) {
+        if (this == &other) return *this;
+        if (has_ && other.has_) {
+            val_ = other.val_;
+        } else if (!has_ && !other.has_) {
+            err_ = other.err_;
+        } else {
+            destroy();
+            has_ = other.has_;
+            if (has_)
+                new (&val_) T(other.val_);
+            else
+                new (&err_) E(other.err_);
+        }
+        return *this;
+    }
+    template <typename U>
+        requires(!__is_expected<decay_t<U>>::value && !__is_unexpected<decay_t<U>>::value &&
+                 __is_convertible(const U&, T))
+    expected& operator=(const U& v) {
+        if (has_) {
+            val_ = v;
+        } else {
+            destroy();
+            new (&val_) T(v);
+            has_ = true;
+        }
+        return *this;
+    }
+    template <typename G>
+    expected& operator=(const unexpected<G>& u) {
+        if (!has_) {
+            err_ = u.error();
+        } else {
+            destroy();
+            new (&err_) E(u.error());
+            has_ = false;
+        }
+        return *this;
+    }
+
+    bool has_value() const { return has_; }
+    explicit operator bool() const { return has_; }
+    T& operator*() { return val_; }
+    const T& operator*() const { return val_; }
+    T* operator->() { return &val_; }
+    const T* operator->() const { return &val_; }
+    T& value() {
+        if (!has_) throw bad_expected_access<E>(err_);
+        return val_;
+    }
+    const T& value() const {
+        if (!has_) throw bad_expected_access<E>(err_);
+        return val_;
+    }
+    E& error() { return err_; }
+    const E& error() const { return err_; }
+    template <typename U>
+    T value_or(const U& fallback) const {
+        if (has_) return val_;
+        return static_cast<T>(fallback);
+    }
+    template <typename G>
+    E error_or(const G& fallback) const {
+        if (has_) return static_cast<E>(fallback);
+        return err_;
+    }
+
+    template <typename... Args>
+    T& emplace(const Args&... args) {
+        destroy();
+        new (&val_) T(args...);
+        has_ = true;
+        return val_;
+    }
+    void swap(expected& other) {
+        expected tmp = *this;
+        *this = other;
+        other = tmp;
+    }
+
+    // ----- monadic operations (C++23) -----
+    /// `f(value)` (an `expected<U, E>`) if there is a value, else the error
+    template <typename F>
+    auto and_then(F f) const {
+        using R = remove_cvref_t<decltype(f(val_))>;
+        static_assert(__is_expected<R>::value,
+                      "the function passed to std::expected<T, E>::and_then must return a std::expected");
+        if constexpr (__is_expected<R>::value) {
+            if (has_) return f(val_);
+            return R(unexpect, err_);
+        }
+    }
+    /// the value, or `f(error)` (an `expected<T, G>`)
+    template <typename F>
+    auto or_else(F f) const {
+        using R = remove_cvref_t<decltype(f(err_))>;
+        static_assert(__is_expected<R>::value,
+                      "the function passed to std::expected<T, E>::or_else must return a std::expected");
+        if constexpr (__is_expected<R>::value) {
+            if (has_) return R(val_);
+            return f(err_);
+        }
+    }
+    /// `expected<U, E>` with `f(value)` as the value, else the error
+    template <typename F>
+    auto transform(F f) const {
+        using U = remove_cvref_t<decltype(f(val_))>;
+        if constexpr (__is_void(U)) {
+            if (has_) {
+                f(val_);
+                return expected<void, E>();
+            }
+            return expected<void, E>(unexpect, err_);
+        } else {
+            if (has_) return expected<U, E>(f(val_));
+            return expected<U, E>(unexpect, err_);
+        }
+    }
+    /// `expected<T, G>` with `f(error)` as the error, else the value
+    template <typename F>
+    auto transform_error(F f) const {
+        using G = remove_cvref_t<decltype(f(err_))>;
+        if (has_) return expected<T, G>(val_);
+        return expected<T, G>(unexpect, f(err_));
+    }
+
+private:
+    void destroy() {
+        if (has_)
+            val_.~T();
+        else
+            err_.~E();
+    }
+    bool has_;
+    union {
+        T val_;
+        E err_;
+    };
+};
+
+/// `expected<void, E>`: success without a value, or an error
+template <typename E>
+class expected<void, E> {
+public:
+    using value_type = void;
+    using error_type = E;
+    using unexpected_type = unexpected<E>;
+
+    expected() : has_(true) {}
+    expected(const expected& other) : has_(other.has_) {
+        if (!has_) new (&err_) E(other.err_);
+    }
+    template <typename G>
+    expected(const unexpected<G>& u) : has_(false) {
+        new (&err_) E(u.error());
+    }
+    template <typename... Args>
+    expected(unexpect_t, const Args&... args) : has_(false) {
+        new (&err_) E(args...);
+    }
+    ~expected() { destroy(); }
+
+    expected& operator=(const expected& other) {
+        if (this == &other) return *this;
+        if (!has_ && !other.has_) {
+            err_ = other.err_;
+        } else {
+            destroy();
+            has_ = other.has_;
+            if (!has_) new (&err_) E(other.err_);
+        }
+        return *this;
+    }
+    template <typename G>
+    expected& operator=(const unexpected<G>& u) {
+        if (!has_) {
+            err_ = u.error();
+        } else {
+            new (&err_) E(u.error());
+            has_ = false;
+        }
+        return *this;
+    }
+
+    bool has_value() const { return has_; }
+    explicit operator bool() const { return has_; }
+    void operator*() const {}
+    void value() const {
+        if (!has_) throw bad_expected_access<E>(err_);
+    }
+    E& error() { return err_; }
+    const E& error() const { return err_; }
+    template <typename G>
+    E error_or(const G& fallback) const {
+        if (has_) return static_cast<E>(fallback);
+        return err_;
+    }
+    void emplace() {
+        destroy();
+        has_ = true;
+    }
+    void swap(expected& other) {
+        expected tmp = *this;
+        *this = other;
+        other = tmp;
+    }
+
+    template <typename F>
+    auto and_then(F f) const {
+        using R = remove_cvref_t<decltype(f())>;
+        static_assert(__is_expected<R>::value,
+                      "the function passed to std::expected<T, E>::and_then must return a std::expected");
+        if constexpr (__is_expected<R>::value) {
+            if (has_) return f();
+            return R(unexpect, err_);
+        }
+    }
+    template <typename F>
+    auto or_else(F f) const {
+        using R = remove_cvref_t<decltype(f(err_))>;
+        static_assert(__is_expected<R>::value,
+                      "the function passed to std::expected<T, E>::or_else must return a std::expected");
+        if constexpr (__is_expected<R>::value) {
+            if (has_) return R();
+            return f(err_);
+        }
+    }
+    template <typename F>
+    auto transform(F f) const {
+        using U = remove_cvref_t<decltype(f())>;
+        if constexpr (__is_void(U)) {
+            if (has_) {
+                f();
+                return expected<void, E>();
+            }
+            return expected<void, E>(unexpect, err_);
+        } else {
+            if (has_) return expected<U, E>(f());
+            return expected<U, E>(unexpect, err_);
+        }
+    }
+    template <typename F>
+    auto transform_error(F f) const {
+        using G = remove_cvref_t<decltype(f(err_))>;
+        if (has_) return expected<void, G>();
+        return expected<void, G>(unexpect, f(err_));
+    }
+
+private:
+    void destroy() {
+        if (!has_) err_.~E();
+    }
+    bool has_;
+    union {
+        E err_;
+    };
+};
+
+// comparisons: values with values, errors with errors (C++23)
+template <typename T, typename E, typename T2, typename E2>
+bool operator==(const expected<T, E>& a, const expected<T2, E2>& b) {
+    if (a.has_value() != b.has_value()) return false;
+    if (!a.has_value()) return a.error() == b.error();
+    if constexpr (__is_void(T))
+        return true;
+    else
+        return *a == *b;
+}
+template <typename T, typename E, typename T2, typename E2>
+bool operator!=(const expected<T, E>& a, const expected<T2, E2>& b) {
+    return !(a == b);
+}
+template <typename T, typename E, typename U>
+    requires(!__is_expected<U>::value && !__is_unexpected<U>::value)
+bool operator==(const expected<T, E>& a, const U& v) {
+    return a.has_value() && *a == v;
+}
+template <typename T, typename E, typename U>
+    requires(!__is_expected<U>::value && !__is_unexpected<U>::value)
+bool operator!=(const expected<T, E>& a, const U& v) {
+    return !(a == v);
+}
+template <typename T, typename E, typename G>
+bool operator==(const expected<T, E>& a, const unexpected<G>& u) {
+    return !a.has_value() && a.error() == u.error();
+}
+template <typename T, typename E, typename G>
+bool operator!=(const expected<T, E>& a, const unexpected<G>& u) {
+    return !(a == u);
+}

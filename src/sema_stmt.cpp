@@ -845,6 +845,7 @@ void Sema::var_decl_one(const ast::VarDecl& d, std::vector<TStmt>& out) {
         bind_ref(d.name, v->ty, d.ty.konst || v->konst, v, span, span, out);
         return;
     }
+    if (d.ty.kind == ast::AType::TemplateId && d.ty.ctad) deduce_class_init(d.ty, d.init, span);
     Type ty = object_type(resolve_type(d.ty, span), span);
     if (ty.is(TypeKind::Ref)) {
         if (!d.aligns.empty()) fail("`alignas` cannot be applied to a reference", span);

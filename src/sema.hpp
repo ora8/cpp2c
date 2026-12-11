@@ -361,6 +361,9 @@ private:
     Ctx cx_;
     int tmp_counter_ = 0;
     std::map<std::string, ClassTemplate> class_templates_;
+    std::map<std::string, std::vector<const ast::Item*>> guides_;  // deduction guides by class template
+    std::map<const ast::AType*, Type> ctad_types_;                 // deduced `X` of `X x(args);`
+    std::deque<ast::AType> ctad_calls_;                            // `X(args)` parsed as a call
     std::map<std::string, std::vector<FuncTemplate>> fn_templates_;
     std::deque<std::unique_ptr<ast::Item>> owned_;  // instantiated syntax trees
     /// Method bodies of class instances that have not been copied yet: placeholder block
@@ -450,6 +453,9 @@ private:
     std::string template_display(const std::string& name, const std::vector<TemplateValue>& vals,
                                  const std::vector<ast::TemplateParam>* params = nullptr) const;
     ClassId instantiate_class(const std::string& name, const std::vector<ast::TemplateArg>& args, Span span);
+    Type deduce_class(const ast::AType& t, const std::vector<TExprP>& args, bool brace, Span span);
+    void deduce_class_init(const ast::AType& t, const ast::Init& init, Span span);
+    TExprP construct_deduced(const ast::AType& t, const std::vector<TExprP>& args, bool brace, Span span);
     void apply_template_member(const ast::Item& item, ClassId inst);
     FnId instantiate_function(const std::string& name, size_t index, const std::vector<TemplateValue>& vals,
                               Span span);

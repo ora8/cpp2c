@@ -2876,6 +2876,229 @@ TEST(to_string_and_snprintf) {
     )cpp");
 }
 
+TEST(expected) {
+    like_gpp("expected",
+             R"cpp(#include <expected>
+#include <iostream>
+#include <string>
+#include <vector>
+
+                   enum class ParseError { Empty, NotANumber, TooLarge };
+
+                   std::string name(ParseError e) {
+                       switch (e) {
+                           case ParseError::Empty: return "empty";
+                           case ParseError::NotANumber: return "not a number";
+                           case ParseError::TooLarge: return "too large";
+                       }
+                       return "?";
+                   }
+
+                   std::expected<int, ParseError> parse(const std::string& s) {
+                       if (s.empty()) return std::unexpected(ParseError::Empty);
+                       int n = 0;
+                       for (char c : s) {
+                           if (c < '0' || c > '9') return std::unexpected(ParseError::NotANumber);
+                           n = n * 10 + (c - '0');
+                           if (n > 1000) return std::unexpected(ParseError::TooLarge);
+                       }
+                       return n;
+                   }
+
+                   std::expected<double, std::string> safe_div(double a, double b) {
+                       if (b == 0) return std::unexpected(std::string("division by zero"));
+                       return a / b;
+                   }
+
+                   std::expected<void, std::string> check(int n) {
+                       if (n % 2) return std::unexpected("odd: " + std::to_string(n));
+                       return {};
+                   }
+
+                   int main() {
+                       for (std::string s : {"42", "", "4x2", "99999", "7"}) {
+                           auto r = parse(s);
+                           if (r)
+                               std::cout << "[" << s << "] = " << *r << "\n";
+                           else
+                               std::cout << "[" << s << "] error: " << name(r.error()) << "\n";
+                       }
+                       auto ok = parse("12");
+                       std::cout << ok.has_value() << ok.value() << ok.value_or(-1) << parse("x").value_or(-1) << "\n";
+                       try {
+                           parse("").value();
+                       } catch (const std::bad_expected_access<ParseError>& e) {
+                           std::cout << "caught " << e.what() << " / " << name(e.error()) << "\n";
+                       }
+                       try {
+                           safe_div(1, 0).value();
+                       } catch (const std::exception& e) {
+                           std::cout << "as exception: " << e.what() << "\n";
+                       }
+
+                       auto doubled = parse("21").and_then([](int n) -> std::expected<int, ParseError> { return n * 2; });
+                       auto failed = parse("").and_then([](int n) -> std::expected<int, ParseError> { return n * 2; });
+                       std::cout << *doubled << failed.has_value() << "\n";
+                       auto text = parse("5").transform([](int n) { return std::string(n, '*'); });
+                       std::cout << *text << " " << text->size() << "\n";
+                       auto msg = parse("abc").transform_error([](ParseError e) { return name(e); });
+                       std::cout << msg.error() << "\n";
+                       auto recovered = parse("").or_else([](ParseError) -> std::expected<int, ParseError> { return 0; });
+                       std::cout << *recovered << "\n";
+                       std::cout << (parse("1").error_or(ParseError::TooLarge) == ParseError::TooLarge);
+                       std::cout << "\n";
+
+                       auto q = safe_div(7, 2);
+                       std::cout << *q << " " << safe_div(1, 0).error() << "\n";
+                       for (int n : {4, 5}) {
+                           auto c = check(n);
+                           std::cout << c.has_value() << (c ? std::string("even") : c.error()) << " ";
+                       }
+                       std::cout << "\n";
+                       auto chained = check(2).and_then([] { return check(3); });
+                       std::cout << chained.error() << "\n";
+                       auto mapped = check(8).transform([] { return 8; });
+                       std::cout << *mapped << "\n";
+                       try {
+                           check(1).value();
+                       } catch (const std::bad_expected_access<std::string>& e) {
+                           std::cout << e.error() << "\n";
+                       }
+
+                       std::expected<int, std::string> a = 1, b = 1, c = std::unexpected(std::string("bad"));
+                       std::cout << (a == b) << (a == c) << (a != c) << (a == 1) << (a == 2)
+                                 << (c == std::unexpected(std::string("bad"))) << "\n";
+                       a = 5;
+                       c = 6;
+                       b = std::unexpected(std::string("now bad"));
+                       std::cout << *a << *c << b.error() << "\n";
+                       std::expected<std::string, int> e(std::unexpect, 404);
+                       std::cout << e.error() << "\n";
+                       std::expected<int, std::string> f(std::unexpect, 3, 'n');
+                       std::cout << f.error() << "\n";
+                       f.emplace(3);
+                       std::cout << *f << "\n";
+                       std::vector<std::expected<int, std::string>> list = {1, std::unexpected(std::string("x")), 3};
+                       int sum = 0;
+                       for (const auto& x : list) sum += x.value_or(100);
+                       std::cout << sum << "\n";
+                       std::unexpected u(std::string("plain"));
+                       std::cout << u.error() << "\n";
+                   }
+             )cpp");
+}
+
+TEST(class_template_argument_deduction) {
+    like_gpp("class_template_argument_deduction",
+             R"cpp(#include <array>
+#include <iostream>
+#include <map>
+#include <optional>
+#include <string>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+                   template <typename T>
+                   struct Point {
+                       T x, y;
+                   };
+
+                   template <typename K, typename V>
+                   struct Entry {
+                       K key;
+                       V value;
+                       Entry(const K& k, const V& v) : key(k), value(v) {}
+                   };
+
+                   template <typename T>
+                   struct Wrapper {
+                       T inner;
+                       explicit Wrapper(T v) : inner(v) {}
+                   };
+                   template <typename T>
+                   Wrapper(T*) -> Wrapper<T*>;
+
+                   int main() {
+                       std::pair p(1, 2.5);
+                       std::pair q{std::string("k"), 'v'};
+                       auto r = std::pair(3, "three");
+                       std::cout << p.first << p.second << q.first << q.second << r.first << r.second << "\n";
+                       std::cout << std::is_same_v<decltype(r), std::pair<int, const char*>> << "\n";
+
+                       std::tuple t(1, 2.5, std::string("x"));
+                       std::tuple u{'a', 7L};
+                       std::cout << std::get<2>(t) << std::get<0>(u) << std::get<1>(u) << std::tuple_size_v<decltype(t)> << "\n";
+
+                       std::vector v{1, 2, 3};
+                       std::vector words{std::string("a"), std::string("b")};
+                       std::vector copy = v;
+                       std::vector braced{v};
+                       std::cout << v.size() << words[1] << copy[2] << braced.size()
+                                 << std::is_same_v<decltype(braced), std::vector<int>> << "\n";
+
+                       std::array a{1, 2, 3, 4};
+                       std::cout << a.size() << a[3] << std::is_same_v<decltype(a), std::array<int, 4>> << "\n";
+
+                       std::optional o(5);
+                       std::optional<std::string> os;
+                       std::cout << *o << o.has_value() << os.has_value() << "\n";
+
+                       Point pt{1.5, 2.5};
+                       Entry e(std::string("name"), 42);
+                       Entry e2(std::string("s"), std::vector<int>{1});
+                       std::cout << pt.x + pt.y << e.key << e.value << e2.key << e2.value.size() << "\n";
+                       int n = 9;
+                       Wrapper w(&n);
+                       Wrapper w2(3.5);
+                       std::cout << *w.inner << w2.inner << "\n";
+                       std::map<std::string, int> m;
+                       m.insert(std::pair(std::string("x"), 1));
+                       std::cout << m["x"] << "\n";
+                       auto* heap = new std::pair(4, 'h');
+                       std::cout << heap->first << heap->second << "\n";
+                       delete heap;
+                   }
+             )cpp");
+}
+
+TEST(span_deduction_guides) {
+    like_gpp("span_deduction_guides",
+             R"cpp(#include <array>
+#include <iostream>
+#include <span>
+#include <type_traits>
+#include <vector>
+
+                   int sum(std::span<const int> s) {
+                       int t = 0;
+                       for (int x : s) t += x;
+                       return t;
+                   }
+
+                   int main() {
+                       std::vector<int> v{1, 2, 3};
+                       const std::vector<int> cv{4, 5};
+                       std::array<int, 3> a{6, 7, 8};
+                       int c[4] = {1, 1, 1, 1};
+                       std::span s1(v);
+                       std::span s2(cv);
+                       std::span s3(a);
+                       std::span s4(c);
+                       std::span s5(v.data(), 2);
+                       std::span s6(c, c + 3);
+                       s1[0] = 10;
+                       std::cout
+                           << std::is_same_v<
+                                  decltype(s1), std::
+                                                    span<int>> << std::is_same_v<decltype(s2), std::span<const int>> << std::is_same_v<decltype(s3), std::span<int, 3>> << std::is_same_v<decltype(s4), std::span<int, 4>> << std::is_same_v<decltype(s5), std::span<int>> << "\n";
+                       std::cout << sum(s1) << " " << sum(s2) << " " << sum(s3) << " " << sum(s4) << " "
+                                 << sum(s5) << " " << s6.size() << " " << v[0] << "\n";
+                   }
+             )cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

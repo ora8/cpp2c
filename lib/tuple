@@ -196,6 +196,12 @@ struct __ignore_t {
 };
 const __ignore_t ignore = __ignore_t();
 
+/// `std::tuple t(1, 2.5);` is a `tuple<int, double>`
+template <typename... Ts>
+tuple(Ts...) -> tuple<Ts...>;
+template <typename A, typename B>
+tuple(pair<A, B>) -> tuple<A, B>;
+
 template <typename... Ts>
 tuple<Ts...> make_tuple(Ts... args) {
     return tuple<Ts...>(args...);

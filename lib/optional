@@ -110,6 +110,10 @@ private:
     };
 };
 
+/// `std::optional o(5);` is an `optional<int>`
+template <typename T>
+optional(T) -> optional<T>;
+
 template <typename T>
 optional<T> make_optional(const T& v) {
     return optional<T>(v);

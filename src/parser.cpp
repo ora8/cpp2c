@@ -292,9 +292,34 @@ private:
             prog.items.push_back(std::move(it));
             return;
         }
+        if (at_guide()) {
+            prog.items.push_back(guide_decl());
+            return;
+        }
         Item it = top_decl();
         abbreviate(it);
         prog.items.push_back(std::move(it));
+    }
+
+    /// `Name(...) -> Name<...>;` (optionally `explicit`): a deduction guide of a class template
+    bool at_guide() const {
+        size_t k = peek().is_kw(Kw::Explicit) ? 1 : 0;
+        return is_class_template(peek(k)) && peek(k + 1).is_p(P::LParen);
+    }
+    Item guide_decl() {
+        Item it;
+        it.kind = IK::Guide;
+        it.span = span();
+        eat_kw(Kw::Explicit);
+        it.name = template_name();
+        it.func.params = params();
+        expect(P::Arrow);
+        Span rsp = span();
+        it.ty = base_type(false).first;
+        if (it.ty.kind != AType::TemplateId || it.ty.ctad || it.ty.name != it.name)
+            fail("a deduction guide must end in `-> " + it.name + "<...>`", rsp);
+        expect(P::Semi);
+        return it;
     }
 
     // ----- Error recovery ----------------------------------------------------
@@ -1042,6 +1067,13 @@ private:
         }
 
         Item it;
+        if (!nested && at_guide()) {
+            it = guide_decl();
+            tparams_.pop_back();
+            it.is_template = true;
+            it.tparams = std::move(params);
+            return it;
+        }
         if (peek().is_kw(Kw::Using) && !nested) {  // alias template `template <typename T> using V = K<T>;`
             bump();
             Span nsp = span();
@@ -1592,7 +1624,10 @@ private:
             t = AType::simple(AType::Class);
             t.name = qualified_class();
         } else if (is_class_template(p)) {
-            error("class template `" + std::string(p.text) + "` needs template arguments, e.g. `" + std::string(p.text) + "<int>`");
+            // `std::pair p(1, 2);`: the arguments are deduced from the initializer (CTAD)
+            t = AType::simple(AType::TemplateId);
+            t.name = template_name();
+            t.ctad = true;
         } else if (p.is_ident("ostream")) {
             bump();
             t = AType::simple(AType::Ostream);
@@ -3298,6 +3333,18 @@ private:
                 expect(P::LParen);
                 e->args = call_args();
             }
+            return e;
+        }
+        if (is_class_template(peek()) && peek(1).is_p(P::LBrace)) {
+            // `std::pair{1, 2}`: arguments deduced (CTAD); `std::pair(1, 2)` is a call for the
+            // parser, sema finds the class template when no function has that name
+            AType tid = AType::simple(AType::TemplateId);
+            tid.name = template_name();
+            tid.ctad = true;
+            ExprP e = mk(EK::Construct, sp);
+            e->set_type(tid);
+            e->flag = true;
+            e->args = brace_list();
             return e;
         }
         if (is_class_template(peek()) && peek(1).is_p(P::Lt)) {

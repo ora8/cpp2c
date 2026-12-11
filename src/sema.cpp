@@ -191,6 +191,7 @@ void Sema::poison_item(const ast::Item& item) {
         case ast::IK::VarTemplate: poisoned_.insert(item.name); break;
         case ast::IK::OutOfLine:
         case ast::IK::StaticAssert:
+        case ast::IK::Guide:
         case ast::IK::Concept: break;
     }
 }
@@ -391,7 +392,15 @@ Type Sema::resolve_type(const ast::AType& t, Span span) {
             if (it == class_ids_.end()) return member_type(o, t.name, span);
             return Type::class_(it->second);
         }
-        case ast::AType::TemplateId: return Type::class_(instantiate_class(t.name, t.targs, span));
+        case ast::AType::TemplateId: {
+            if (t.ctad) {  // `X x(args);`: deduced before (see `deduce_class`)
+                if (auto it = ctad_types_.find(&t); it != ctad_types_.end()) return it->second;
+                fail("class template `" + t.name + "` needs template arguments here, e.g. `" + t.name +
+                         "<int>`",
+                     span);
+            }
+            return Type::class_(instantiate_class(t.name, t.targs, span));
+        }
         case ast::AType::Resolved: return *t.resolved;
         case ast::AType::TParam: fail("template parameter `" + t.name + "` outside of an instantiation", span);
         case ast::AType::Ptr: {
@@ -618,6 +627,7 @@ void Sema::declare_item(const ast::Item& item) {
             return;
         }
         case ast::IK::VarTemplate: declare_template_item(item); return;
+        case ast::IK::Guide: guides_[item.name].push_back(&item); return;
         case ast::IK::StaticAssert:
             static_asserts_.push_back(
                 {item.constraint.get(), &item.name, item.class_name, std::nullopt, item.span});

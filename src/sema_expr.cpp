@@ -1424,8 +1424,21 @@ TExprP Sema::expr_scoped(const ast::Expr& e) {
     return v;
 }
 
+/// A temporary of the class template `t`, its arguments deduced from `args` (CTAD).
+TExprP Sema::construct_deduced(const ast::AType& t, const std::vector<TExprP>& args, bool brace, Span span) {
+    Type ty = deduce_class(t, args, brace, span);
+    require_complete(ty, span);
+    require_concrete(ty.cls, span);
+    auto c = mk(TKind::Construct, ty);
+    c->cls = ty.cls;
+    c->init = ctor_init(ty.cls, args, brace, span);
+    return c;
+}
+
 TExprP Sema::expr_construct(const ast::Expr& e) {
     Span span = e.span;
+    if (e.type().kind == ast::AType::TemplateId && e.type().ctad)  // `std::pair{1, 2}`
+        return construct_deduced(e.type(), exprs(e.args), e.flag, span);
     Type ty = resolve_type(e.type(), span);
     if (ty.is_class()) {
         require_complete(ty, span);
@@ -1639,6 +1652,8 @@ TExprP Sema::dynamic_cast_expr(const Type& ty, const TExprP& v, Span span) {
 
 TExprP Sema::expr_new(const ast::Expr& e) {
     Span span = e.span;
+    if (e.type().kind == ast::AType::TemplateId && e.type().ctad && !e.b)  // `new std::pair(1, 2)`
+        deduce_class(e.type(), exprs(e.args), e.flag, span);
     Type ty = resolve_type(e.type(), span);
     VarInitP init;
     if (e.b) {  // `new T[n]`: every element default- or (with `()`) value-initialized
@@ -1903,7 +1918,18 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
                 return make_call(f, nullptr, args, false, span);
             }
             auto it = free_fns_.find(q);
-            if (it == free_fns_.end() && !fn_templates_.count(q)) fail("unknown function `" + n + "`", span);
+            if (it == free_fns_.end() && !fn_templates_.count(q)) {
+                // `std::pair(1, 2)`, `std::unexpected(e)`: a class template, its arguments deduced
+                std::string ct =
+                    find_in_ns(n, [&](const std::string& x) { return class_templates_.count(x) > 0; });
+                if (class_templates_.count(ct)) {
+                    ast::AType& tid = ctad_calls_.emplace_back(ast::AType::simple(ast::AType::TemplateId));
+                    tid.name = ct;
+                    tid.ctad = true;
+                    return construct_deduced(tid, args, false, span);
+                }
+                fail("unknown function `" + n + "`", span);
+            }
             std::vector<FnId> fs;
             if (it != free_fns_.end()) fs = it->second;
             for (FnId f : template_candidates(q, false, {}, args, span)) fs.push_back(f);

@@ -163,7 +163,7 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<cmath>`, …) are skipped, the library is built in. `<string>`, `<vector>`,
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
-  `<array>`, `<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`,
+  `<array>`, `<deque>`, `<expected>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`,
   `<stack>`, `<span>`, `<string_view>`, `<tuple>` and `<variant>` come from cpp2c's own library
   (see below). Other standard headers (`<chrono>`, `<ranges>`, …) are reported as not supported.
 - `#pragma once` and classic include guards
@@ -259,6 +259,12 @@ template <> void Crate<double>::describe() const { ... }                    // o
   and array lengths, e.g. `Array<int, Factorial<4>::value>` or `int buffer[BASE * 2];`.
   This makes classic template metaprogramming work. Endless recursion is detected.
 - As in C++, specializations must come before their first use.
+- **class template argument deduction** (C++17): `std::pair p(1, 2.5);`, `std::vector v{1, 2, 3};`,
+  `std::array a{1, 2, 3};`, `std::span s(v);`, `auto u = std::unexpected(err);`, `new Box(3)`,
+  `Point pt{1.5, 2.5};` (an aggregate, C++20). As in C++ the copy (`std::vector w{v};` is a copy of
+  `v`), then the **deduction guides** (`template <typename T> Box(T*) -> Box<T*>;`), then for
+  `{...}` an `initializer_list` constructor, then the constructors of the primary template are
+  tried; the arguments must all convert. Constructor templates are no implicit guides.
 
 ### Variadic templates
 
@@ -805,6 +811,12 @@ try {
   `variant_alternative_t`, `variant_npos`. As in libstdc++, `emplace` of a trivially copyable
   alternative builds a temporary first; for other types a constructor that throws leaves the
   variant `valueless_by_exception()`.
+- `<expected>` (C++23): `expected<T, E>` with the value or the error inside the object (an
+  anonymous union), `expected<void, E>`, `unexpected<E>` (deduced: `return
+  std::unexpected(Error::NotFound);`), `unexpect`, `has_value`, `operator bool`, `*`, `->`,
+  `value` (throws `bad_expected_access<E>` with libstdc++'s message), `error`, `value_or`,
+  `error_or`, `emplace`, `swap`, comparisons and the monadic `and_then`, `or_else`, `transform`,
+  `transform_error`
 - `<iostream>`: `std::cin` with `>>` and `getline` (read line by line from stdin, so
   `getline` after `>>` reads the rest of the line, as in C++), `std::clog`; `std::istream&`
   parameters accept `std::cin` and string streams
@@ -1089,10 +1101,10 @@ UndefinedBehaviorSanitizer.
 Not supported: the standard library apart from `<string>`, `<vector>`, `<initializer_list>`,
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
-`<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`,
+`<deque>`, `<expected>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`,
 `<stack>`, `<span>`, `<string_view>`, `<tuple>` and `<variant>` (no `<chrono>`, `<ranges>`, `<algorithm>`, …),
 `typeid` and `any::type()`,
-`forward_as_tuple`, class template argument deduction (`std::tuple t{1, 2.0};`),
+`forward_as_tuple`, deduction from constructor templates (`std::tuple t;` for `tuple<>`),
 `visit` with more than one variant, the `overloaded` pattern (multiple inheritance),
 function pointer types,
 methods of partial specializations outside the class, forward declarations of
@@ -1103,7 +1115,7 @@ multiple and virtual inheritance, `inline namespace`,
 `decltype(auto)`, function pointer typedefs, enums inside functions or
 class templates, forward-declared enums, the limits of exceptions and move semantics listed above,
 conversion operators other than `operator bool`, pointers to arrays (references to arrays
-are supported), class template argument deduction (`std::span s(v);`), structured bindings of
+are supported), structured bindings of
 arrays, tuples
 and derived classes, methods run at compile time that use the object,
 `alignas` with a pack, floating point template parameters.

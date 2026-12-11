@@ -643,7 +643,8 @@ TEST(containers) {
            "no matching overload of `at` for (int, int)");
     expect("#include <ranges>\n", "standard header <ranges> is not supported");
     expect("#include <chrono>\n",
-           "<utility>, <any>, <array>, <deque>, <list>, <map>, <set>, <unordered_map>, <unordered_set>, "
+           "<utility>, <any>, <array>, <deque>, <expected>, <list>, <map>, <set>, <unordered_map>, "
+           "<unordered_set>, "
            "<queue>, <stack>, <span>, <string_view>, <tuple>, <variant> and some C headers");
     expect(
         "#include <unordered_set>\nstruct P { int x; };\nint main() { std::unordered_set<P> s; "
@@ -695,7 +696,8 @@ TEST(tuple) {
            "no matching overload of `tuple<int, string>` for (int)");
     expect(h + "int main() { int a; std::tie(a) = std::make_tuple(std::string(\"x\")); }",
            "`string` cannot be converted to `int`");
-    expect(h + "int main() { std::tuple t{1, 2.0}; }", "class template `tuple` needs template arguments");
+    expect(h + "int main() { std::pair p(1); }",
+           "the template arguments of `pair` cannot be deduced from (int)");
     expect("struct P { int a; };\nint main() { P p{1}; p = {1, 2, 3}; }", "too many");
     expect("int main() { int x = 1; x += {2}; }", "`{...}` cannot be used with `+=`");
 }
@@ -754,8 +756,30 @@ TEST(span) {
         "assignment to a `const` value");
     expect("#include <span>\nint main() { std::span<int, 2> s; }",
            "static assertion failed: a span of fixed size is not empty");
-    expect("#include <span>\n#include <vector>\nint main() { std::vector<int> v{1}; std::span s(v); }",
-           "class template `span` needs template arguments");
+    expect("#include <span>\nint main() { int x = 1; std::span s(x); }",
+           "the template arguments of `span` cannot be deduced from (int)");
+    // class template argument deduction
+    expect("#include <vector>\nint main() { std::vector v; }",
+           "class template `vector` needs template arguments or an initializer to deduce them from");
+    expect("#include <vector>\nint main() { std::vector v{1, 2.5}; }",
+           "the template arguments of `vector` cannot be deduced from {int, double} (the elements need one "
+           "type)");
+    expect("template <typename T>\nstruct S { S(T a, T b) {} };\nint main() { S s(1, 2.5); }",
+           "the template arguments of `S` cannot be deduced from (int, double)");
+    expect("template <typename T>\nstruct S { S(T a) {} };\nS(int) -> int;\nint main() {}",
+           "a deduction guide must end in `-> S<...>`");
+    // <expected>
+    expect(
+        "#include <expected>\n#include <string>\nint main() { std::expected<int, std::string> e = "
+        "std::string(\"x\"); }",
+        "no constructor of `expected<int, string>` converts `string`");
+    expect(
+        "#include <expected>\nint main() { std::expected<int, int> e = 1; e.and_then([](int n) { return n; "
+        "}); }",
+        "static assertion failed: the function passed to std::expected<T, E>::and_then must return a "
+        "std::expected");
+    expect("#include <expected>\nint main() { std::unexpected u; }",
+           "class template `unexpected` needs template arguments or an initializer to deduce them from");
     expect("void f(int (*p)[3]) {}\nint main() {}", "pointers to arrays are not supported");
     expect("template <typename T>\nstruct R { T* p; };\nint main() { const int x = 1; R<int> r{&x}; }",
            "`const int*` → `int*`: `const` would be lost");
