@@ -1,0 +1,228 @@
+// <atomic> of cpp2c: `std::atomic<T>` for numbers, `bool`, enums and pointers, `std::atomic_flag`
+// and the fences, written in the C++ subset that cpp2c itself translates. The operations are
+// GCC's atomic builtins (`__atomic_load`, `__atomic_fetch_add`, …), which gcc and clang
+// translate to the processor's atomic instructions; `memory_order` has their numbering.
+#pragma once
+
+#include <thread>
+#include <type_traits>
+
+enum class memory_order { relaxed, consume, acquire, release, acq_rel, seq_cst };
+const memory_order memory_order_relaxed = memory_order::relaxed;
+const memory_order memory_order_consume = memory_order::consume;
+const memory_order memory_order_acquire = memory_order::acquire;
+const memory_order memory_order_release = memory_order::release;
+const memory_order memory_order_acq_rel = memory_order::acq_rel;
+const memory_order memory_order_seq_cst = memory_order::seq_cst;
+
+/// the order of a failed compare-exchange, from the one of success (as libstdc++)
+inline int __cas_failure_order(memory_order o) {
+    if (o == memory_order::acq_rel) return static_cast<int>(memory_order::acquire);
+    if (o == memory_order::release) return static_cast<int>(memory_order::relaxed);
+    return static_cast<int>(o);
+}
+
+template <typename T>
+struct __atom_difference {
+    using type = T;
+};
+template <typename U>
+struct __atom_difference<U*> {
+    using type = long;  // `ptrdiff_t`
+};
+
+template <typename T>
+class atomic {
+    static_assert(is_arithmetic_v<T> || is_enum_v<T> || is_pointer_v<T>,
+                  "cpp2c's std::atomic<T> needs a number, bool, enum or pointer type");
+
+public:
+    using value_type = T;
+    using difference_type = typename __atom_difference<T>::type;
+    static constexpr bool is_always_lock_free = sizeof(T) <= 8;
+
+    atomic() : v_() {}
+    atomic(T v) : v_(v) {}
+    atomic(const atomic&) = delete;
+    atomic& operator=(const atomic&) = delete;
+
+    T operator=(T v) {
+        store(v);
+        return v;
+    }
+    operator T() const { return load(); }
+
+    bool is_lock_free() const { return sizeof(T) <= 8; }
+    T load(memory_order o = memory_order::seq_cst) const {
+        T r;
+        __atomic_load(&v_, &r, static_cast<int>(o));
+        return r;
+    }
+    void store(T v, memory_order o = memory_order::seq_cst) { __atomic_store(&v_, &v, static_cast<int>(o)); }
+    T exchange(T v, memory_order o = memory_order::seq_cst) {
+        T r;
+        __atomic_exchange(&v_, &v, &r, static_cast<int>(o));
+        return r;
+    }
+    bool compare_exchange_weak(T& expected, T desired, memory_order o = memory_order::seq_cst) {
+        return __atomic_compare_exchange(&v_, &expected, &desired, true, static_cast<int>(o),
+                                         __cas_failure_order(o));
+    }
+    bool compare_exchange_weak(T& expected, T desired, memory_order success, memory_order failure) {
+        return __atomic_compare_exchange(&v_, &expected, &desired, true, static_cast<int>(success),
+                                         static_cast<int>(failure));
+    }
+    bool compare_exchange_strong(T& expected, T desired, memory_order o = memory_order::seq_cst) {
+        return __atomic_compare_exchange(&v_, &expected, &desired, false, static_cast<int>(o),
+                                         __cas_failure_order(o));
+    }
+    bool compare_exchange_strong(T& expected, T desired, memory_order success, memory_order failure) {
+        return __atomic_compare_exchange(&v_, &expected, &desired, false, static_cast<int>(success),
+                                         static_cast<int>(failure));
+    }
+
+    /// C++20: waits until the value is no longer `old` (here by yielding the processor)
+    void wait(T old, memory_order o = memory_order::seq_cst) const {
+        while (load(o) == old) cpp_thread_yield();
+    }
+    void notify_one() {}
+    void notify_all() {}
+
+    // integers, pointers (in elements) and floating point numbers (C++20)
+    T fetch_add(difference_type d, memory_order o = memory_order::seq_cst) {
+        static_assert(!is_same_v<T, bool> && !is_enum_v<T>, "`fetch_add` needs a number or a pointer");
+        if constexpr (is_floating_point_v<T>) {
+            T old = load(memory_order::relaxed);
+            while (!compare_exchange_weak(old, old + d, o)) {
+            }
+            return old;
+        } else if constexpr (is_pointer_v<T>) {
+            return __atomic_fetch_add(&v_, d * static_cast<long>(sizeof(remove_pointer_t<T>)),
+                                      static_cast<int>(o));
+        } else {
+            return __atomic_fetch_add(&v_, d, static_cast<int>(o));
+        }
+    }
+    T fetch_sub(difference_type d, memory_order o = memory_order::seq_cst) {
+        static_assert(!is_same_v<T, bool> && !is_enum_v<T>, "`fetch_sub` needs a number or a pointer");
+        if constexpr (is_floating_point_v<T>) {
+            T old = load(memory_order::relaxed);
+            while (!compare_exchange_weak(old, old - d, o)) {
+            }
+            return old;
+        } else if constexpr (is_pointer_v<T>) {
+            return __atomic_fetch_sub(&v_, d * static_cast<long>(sizeof(remove_pointer_t<T>)),
+                                      static_cast<int>(o));
+        } else {
+            return __atomic_fetch_sub(&v_, d, static_cast<int>(o));
+        }
+    }
+    // integers only
+    T fetch_and(T x, memory_order o = memory_order::seq_cst) {
+        static_assert(is_integral_v<T> && !is_same_v<T, bool>, "`fetch_and` needs an integer type");
+        return __atomic_fetch_and(&v_, x, static_cast<int>(o));
+    }
+    T fetch_or(T x, memory_order o = memory_order::seq_cst) {
+        static_assert(is_integral_v<T> && !is_same_v<T, bool>, "`fetch_or` needs an integer type");
+        return __atomic_fetch_or(&v_, x, static_cast<int>(o));
+    }
+    T fetch_xor(T x, memory_order o = memory_order::seq_cst) {
+        static_assert(is_integral_v<T> && !is_same_v<T, bool>, "`fetch_xor` needs an integer type");
+        return __atomic_fetch_xor(&v_, x, static_cast<int>(o));
+    }
+
+    T operator++() { return fetch_add(1) + 1; }
+    T operator++(int) { return fetch_add(1); }
+    T operator--() { return fetch_sub(1) - 1; }
+    T operator--(int) { return fetch_sub(1); }
+    T operator+=(difference_type d) { return fetch_add(d) + d; }
+    T operator-=(difference_type d) { return fetch_sub(d) - d; }
+    T operator&=(T x) { return fetch_and(x) & x; }
+    T operator|=(T x) { return fetch_or(x) | x; }
+    T operator^=(T x) { return fetch_xor(x) ^ x; }
+
+private:
+    T v_;
+};
+
+/// the simplest atomic: clear (the default, C++20) or set
+class atomic_flag {
+public:
+    atomic_flag() : v_(false) {}
+    atomic_flag(const atomic_flag&) = delete;
+    atomic_flag& operator=(const atomic_flag&) = delete;
+    bool test_and_set(memory_order o = memory_order::seq_cst) {
+        bool t = true, r;
+        __atomic_exchange(&v_, &t, &r, static_cast<int>(o));
+        return r;
+    }
+    void clear(memory_order o = memory_order::seq_cst) {
+        bool f = false;
+        __atomic_store(&v_, &f, static_cast<int>(o));
+    }
+    bool test(memory_order o = memory_order::seq_cst) const {
+        bool r;
+        __atomic_load(&v_, &r, static_cast<int>(o));
+        return r;
+    }
+    void wait(bool old, memory_order o = memory_order::seq_cst) const {
+        while (test(o) == old) cpp_thread_yield();
+    }
+    void notify_one() {}
+    void notify_all() {}
+
+private:
+    bool v_;
+};
+
+inline void atomic_thread_fence(memory_order o) {
+    __atomic_thread_fence(static_cast<int>(o));
+}
+inline void atomic_signal_fence(memory_order o) {
+    __atomic_signal_fence(static_cast<int>(o));
+}
+
+// the C-style free functions
+template <typename T>
+T atomic_load(const atomic<T>* a) {
+    return a->load();
+}
+template <typename T>
+void atomic_store(atomic<T>* a, T v) {
+    a->store(v);
+}
+template <typename T>
+T atomic_exchange(atomic<T>* a, T v) {
+    return a->exchange(v);
+}
+template <typename T>
+T atomic_fetch_add(atomic<T>* a, typename atomic<T>::difference_type d) {
+    return a->fetch_add(d);
+}
+template <typename T>
+T atomic_fetch_sub(atomic<T>* a, typename atomic<T>::difference_type d) {
+    return a->fetch_sub(d);
+}
+template <typename T>
+bool atomic_compare_exchange_strong(atomic<T>* a, T* expected, T desired) {
+    return a->compare_exchange_strong(*expected, desired);
+}
+template <typename T>
+bool atomic_compare_exchange_weak(atomic<T>* a, T* expected, T desired) {
+    return a->compare_exchange_weak(*expected, desired);
+}
+
+using atomic_bool = atomic<bool>;
+using atomic_char = atomic<char>;
+using atomic_schar = atomic<signed char>;
+using atomic_uchar = atomic<unsigned char>;
+using atomic_short = atomic<short>;
+using atomic_ushort = atomic<unsigned short>;
+using atomic_int = atomic<int>;
+using atomic_uint = atomic<unsigned>;
+using atomic_long = atomic<long>;
+using atomic_ulong = atomic<unsigned long>;
+using atomic_llong = atomic<long long>;
+using atomic_ullong = atomic<unsigned long long>;
+using atomic_size_t = atomic<unsigned long>;
+using atomic_ptrdiff_t = atomic<long>;

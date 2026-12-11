@@ -163,7 +163,7 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<cmath>`, …) are skipped, the library is built in. `<string>`, `<vector>`,
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
-  `<array>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<deque>`, `<expected>`, `<limits>`,
+  `<array>`, `<atomic>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<deque>`, `<expected>`, `<limits>`,
   `<list>`, `<map>`, `<mutex>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`,
   `<stack>`, `<span>`, `<string_view>`, `<thread>`, `<tuple>` and `<variant>` come from cpp2c's
   own library (see below). Other standard headers
@@ -856,6 +856,13 @@ try {
 - `<condition_variable>`: `condition_variable` with `unique_lock<mutex>`: `wait` (also with a
   predicate), `wait_for`, `wait_until` (`cv_status`), `notify_one`, `notify_all`; it waits on the
   monotonic clock, as libstdc++
+- `<atomic>`: `atomic<T>` for numbers, `bool`, enums and pointers (`atomic_int`, …): `load`,
+  `store`, `exchange`, `compare_exchange_weak`/`strong`, `fetch_add`/`sub` (also for floating
+  point, C++20, and pointers in elements), `fetch_and`/`or`/`xor`, `++`, `--`, `+=`, …, the
+  conversion to `T` (`int x = counter;`, `std::cout << counter`), `memory_order` (also
+  `memory_order_relaxed`, …), `is_lock_free`, `is_always_lock_free`, `wait` (by yielding);
+  `atomic_flag` (`test_and_set`, `clear`, `test`), `atomic_thread_fence`, `atomic_signal_fence`,
+  `atomic_load`, `atomic_fetch_add`, …. In C these are GCC's `__atomic_…` builtins (gcc, clang).
 - `thread_local` for global and local variables (numbers, pointers, arrays of numbers) with a
   constant initializer: C11 `_Thread_local`
 - `<expected>` (C++23): `expected<T, E>` with the value or the error inside the object (an
@@ -1035,6 +1042,10 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
   += -= *= /= %= &= |= ^= <<= >>= [] () << >> ++ -- ->`, also
   `ostream& operator<<(ostream&, const T&)`, and `operator bool` (without `explicit` it also
   converts implicitly: `bool b = bits[0];`, `bits[0] + 1`, `std::cout << bits[0]`); prefix `++x` calls `operator++()`, postfix `x++` calls `operator++(int)`,
+  conversion operators `operator T()` to a number, enum or pointer (`operator double()`,
+  `operator const char*()`, `operator T()` in a class template, also `explicit` for
+  `static_cast`): used for initialization, arguments, built-in operators (`counter + 1`, `-x`),
+  conditions and `std::cout << x`; one per class apart from `operator bool`
   so classes can be iterators (also in range-based `for`)
 
 **Other**
@@ -1152,12 +1163,13 @@ UndefinedBehaviorSanitizer.
 Not supported: the standard library apart from `<string>`, `<vector>`, `<initializer_list>`,
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
-`<bitset>`, `<chrono>`, `<condition_variable>`, `<deque>`, `<expected>`, `<limits>`, `<list>`, `<map>`,
+`<atomic>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<deque>`, `<expected>`, `<limits>`, `<list>`, `<map>`,
 `<mutex>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<stack>`, `<span>`,
-`<string_view>`, `<thread>`, `<tuple>` and `<variant>` (no `<ranges>`, `<algorithm>`, `<atomic>`,
+`<string_view>`, `<thread>`, `<tuple>` and `<variant>` (no `<ranges>`, `<algorithm>`,
 `<future>`, `<shared_mutex>`, `std::jthread`, …), the calendar and time zones of `<chrono>`,
 `thread_local` objects (classes) and `thread_local` with an initializer that is not constant,
 conversion of `std::reference_wrapper` to `T&` (use `get()`; thread arguments are unwrapped),
+`std::atomic<T>` for classes, `atomic_ref`, `wait`/`notify` of atomics other than by spinning,
 static local objects are not initialized thread-safely,
 `long double` (only as the parameter of a literal operator, where it is `double`),
 string literals with a suffix (`"abc"s`),
@@ -1172,7 +1184,8 @@ methods of nested classes of a class template outside the class,
 multiple and virtual inheritance,
 `decltype(auto)`, function pointer typedefs, enums inside functions or
 class templates, forward-declared enums, the limits of exceptions and move semantics listed above,
-conversion operators other than `operator bool`, pointers to arrays (references to arrays
+several conversion operators in one class (apart from `operator bool`), conversion operators to
+classes and references, pointers to arrays (references to arrays
 are supported), structured bindings of
 arrays, tuples
 and derived classes, methods run at compile time that use the object,

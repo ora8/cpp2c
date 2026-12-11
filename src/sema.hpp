@@ -748,6 +748,10 @@ private:
     TExprP as_stream(const TExprP& e, Span span);
     TExprP truth(const TExprP& v, Span span);
     bool implicit_bool(const Type& t) const;
+    std::optional<FnId> implicit_conv(const Type& t) const;
+    TExprP atomic_builtin(const std::string& n, const std::vector<TExprP>& args, Span span);
+    std::map<std::string, FnId> atomic_fns_;  // `__atomic_load` for `int`, …: one builtin per type
+    TExprP conv_call(const TExprP& v, FnId f, Span span);
     std::optional<FnId> converting_ctor(const TExprP& e, ClassId cls) const;
     bool template_converts(const TExprP& e, ClassId cls) const;
     bool constrained_template_converts(const TExprP& e, ClassId cls);

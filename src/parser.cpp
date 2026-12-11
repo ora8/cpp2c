@@ -2258,6 +2258,28 @@ private:
             out.push_back(std::move(m));
             return;
         }
+        if (peek().is_kw(Kw::Operator) &&
+            ((peek(1).kind == TokKind::Kw && (is_type_keyword(peek(1)) || peek(1).kw == Kw::Const)) ||
+             (peek(1).is_ident() && !peek(1).is_ident("new") && !peek(1).is_ident("delete")))) {
+            // conversion operator `operator T()`, `operator const char*()`: returns that type.
+            // All of them are named `operator cast` (one per class, apart from `operator bool`).
+            bump();
+            auto [cb, ck] = base_type(false);
+            auto [cty, ckonst] = declarator_type(cb, ck);
+            (void)ckonst;
+            FnName name;
+            name.is_operator = true;
+            name.name = " cast";
+            Member m;
+            m.kind = MK::Method;
+            m.access = access;
+            m.span = sp;
+            m.func = func_rest(name, cty, sp);
+            if (!m.func.params.empty()) fail("a conversion operator takes no parameters", sp);
+            m.func.is_explicit = spec.is_explicit;
+            out.push_back(std::move(m));
+            return;
+        }
         auto [base, k0] = base_type(false);
         auto [ty, konst] = declarator_type(base, k0);
         FnName name = fn_name();

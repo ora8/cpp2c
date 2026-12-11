@@ -238,10 +238,83 @@ bool Sema::implicit_bool(const Type& t) const {
     return false;
 }
 
+/// A non-`explicit` conversion operator: `operator T()` (or else `operator bool()`). The object
+/// converts implicitly to that number, enum or pointer, as `std::atomic<int>` to `int`.
+std::optional<FnId> Sema::implicit_conv(const Type& t) const {
+    if (!t.is_class()) return std::nullopt;
+    for (const char* n : {"operator cast", "operator bool"})
+        if (auto ms = find_methods(t.cls, n))
+            for (FnId f : *ms)
+                if (!funcs_[f].is_explicit) return f;
+    return std::nullopt;
+}
+
+TExprP Sema::conv_call(const TExprP& v, FnId f, Span span) {
+    FnId g = resolve({f}, &v, {}, funcs_[f].name, span);
+    return make_call(g, v, {}, false, span);
+}
+
+/// GCC's atomic builtins, used by lib/atomic: `__atomic_load(&v, &r, order)`, … They are
+/// generic, so there is one builtin function for each type of object (the first argument).
+TExprP Sema::atomic_builtin(const std::string& n, const std::vector<TExprP>& args, Span span) {
+    const Type i = Type::of(Prim::Int), b = Type::of(Prim::Bool), v = Type::void_();
+    std::vector<Type> params;
+    Type ret = v;
+    std::string key = n;
+    if (n == "__atomic_thread_fence" || n == "__atomic_signal_fence") {
+        params = {i};
+    } else {
+        if (args.empty() || !args[0]->ty.is(TypeKind::Ptr))
+            fail("`" + n + "` needs a pointer to the atomic object", span);
+        const Type t = args[0]->ty.elem();
+        if (!t.is_scalar())
+            fail("`" + n + "` needs a number, enum or pointer, not `" + type_name(t) + "`", span);
+        const Type p = Type::ptr(t, false), cp = Type::ptr(t, true);
+        key += "|" + type_name(t);
+        if (n == "__atomic_load")
+            params = {cp, p, i};
+        else if (n == "__atomic_store")
+            params = {p, cp, i};
+        else if (n == "__atomic_exchange")
+            params = {p, cp, p, i};
+        else if (n == "__atomic_compare_exchange") {
+            params = {p, p, cp, b, i, i};
+            ret = b;
+        } else if (n == "__atomic_fetch_add" || n == "__atomic_fetch_sub" || n == "__atomic_fetch_and" ||
+                   n == "__atomic_fetch_or" || n == "__atomic_fetch_xor") {
+            if (!(t.is_integer() || t.is(TypeKind::Ptr)) || t.is_prim(Prim::Bool) || t.is_enum())
+                fail("`" + n + "` needs an integer or a pointer, not `" + type_name(t) + "`", span);
+            params = {p, t.is(TypeKind::Ptr) ? Type::of(Prim::Long) : t, i};  // a pointer: bytes
+            ret = t;
+        } else {
+            fail("unknown function `" + n + "`", span);
+        }
+    }
+    auto [it, fresh] = atomic_fns_.try_emplace(key, 0);
+    if (fresh) {
+        Func f;
+        f.name = n;
+        f.c_name = n;
+        for (auto& t : params) {
+            Param p;
+            p.ty = t;
+            f.params.push_back(p);
+        }
+        f.ret = ret;
+        f.builtin = true;
+        it->second = add_func(std::move(f));
+    }
+    FnId f = resolve({it->second}, nullptr, args, n, span);
+    return make_call(f, nullptr, args, false, span);
+}
+
 TExprP Sema::truth(const TExprP& v, Span span) {
     if (!v->ty.is_class()) return v;
     auto ms = find_methods(v->ty.cls, "operator bool");
-    if (!ms) return v;
+    if (!ms) {  // `if (ready)` for a `std::atomic<bool>`: through `operator T()`
+        if (auto f = implicit_conv(v->ty)) return truth(conv_call(v, *f, span), span);
+        return v;
+    }
     FnId f = resolve(*ms, &v, {}, "operator bool", span);
     return make_call(f, v, {}, false, span);
 }
@@ -560,8 +633,14 @@ std::optional<int> Sema::rank(const TExprP& e, const Type& to) const {
             if (is_derived(et.cls, to.cls)) return 2;
             return template_converts(e, to.cls) ? std::optional<int>(3) : std::nullopt;
         case TypeKind::Prim:
-            if (et.is_class())  // `bool b = bits[0];`: through `operator bool()`
-                return !to.is_enum() && implicit_bool(et) ? std::optional<int>(3) : std::nullopt;
+            if (et.is_class()) {  // `bool b = bits[0];`, `int x = counter;`: through `operator T()`
+                auto f = implicit_conv(et);
+                if (!f) return std::nullopt;
+                const Type r = funcs_[*f].ret.unref();
+                if (r == to) return 3;
+                if (to.is_enum() || is_scoped_enum(r) || !r.is_arith()) return std::nullopt;
+                return 3;
+            }
             if (et.is_enum() || to.is_enum()) {
                 if (et == to) return 0;
                 // nothing converts implicitly to an enum; a scoped enum converts to nothing
@@ -577,6 +656,10 @@ std::optional<int> Sema::rank(const TExprP& e, const Type& to) const {
             if ((et.is_pointer() || et.is(TypeKind::Array)) && to.prim == Prim::Bool) return 2;
             return std::nullopt;
         case TypeKind::Ptr:
+            if (et.is_class()) {  // `operator T*()`
+                auto f = implicit_conv(et);
+                return f && funcs_[*f].ret.unref() == to ? std::optional<int>(3) : std::nullopt;
+            }
             if (et.is(TypeKind::NullPtr)) return 2;
             if (et.is(TypeKind::Ptr) && (to.konst || !et.konst)) {
                 if (et.elem() == to.elem()) return 0;
@@ -599,9 +682,10 @@ TExprP Sema::convert(const TExprP& e, const Type& to, Span span) {
     auto bad = [&]() -> TExprP {
         fail("`" + type_name(et) + "` cannot be converted to `" + type_name(to) + "`", span);
     };
+    if (et.is_class() && (to.is_arith() || to.is(TypeKind::Ptr)))
+        if (auto f = implicit_conv(et)) return convert(conv_call(e, *f, span), to, span);
     // nothing converts implicitly to an enum; an `enum class` converts to nothing
     if ((to.is_enum() || is_scoped_enum(et)) && to.kind == TypeKind::Prim) return bad();
-    if (to.is_arith() && implicit_bool(et)) return convert(truth(e, span), to, span);
     if (to.is_arith() && et.is_arith()) {
         // Floating → integer is implicit in C as well, but compilers warn about it
         // (clang: -Wliteral-conversion). An explicit cast has the same semantics.
@@ -1606,6 +1690,12 @@ TExprP Sema::expr_cast(const ast::Expr& e) {
     if (e.ival == 1 && ty.is(TypeKind::Ptr) && v->ty.is_integer())
         fail("`static_cast` cannot convert an integer to a pointer (use `reinterpret_cast`)", span);
     // `(bool)stream`: an explicit conversion may use an `explicit operator bool`
+    if (ty == Type::of(Prim::Bool) && v->ty.unref().is_class() &&
+        find_methods(v->ty.unref().cls, "operator bool"))
+        return truth(v, span);
+    // `static_cast<int>(counter)`: through `operator T()`, also an `explicit` one
+    if (v->ty.unref().is_class() && !ty.is_class())
+        if (auto ms = find_methods(v->ty.unref().cls, "operator cast")) v = conv_call(v, (*ms)[0], span);
     if (ty == Type::of(Prim::Bool) && v->ty.unref().is_class()) return truth(v, span);
     const Type& vt = v->ty;
     bool ok = ty.is_void() || (ty.is_arith() && vt.is_arith()) ||
@@ -1933,6 +2023,8 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
                     return args[0];
                 return as_xvalue(args[0]);
             }
+            if (n.starts_with("__atomic_") && !free_fns_.count(find_ns(n)))
+                return atomic_builtin(n, args, span);  // GCC's builtins for <atomic>
             const std::string q = find_ns(n);  // `f`, `ns::f`, also through `using`
             if (callee.has_targs) {
                 // `floor<hours>(t)` after `using namespace std::chrono;`: a function template, not C's
@@ -2056,7 +2148,10 @@ TExprP Sema::unary(UnOp op, const ast::Expr& x, Span span) {
         } else {
             fail("this operator cannot be overloaded for objects", span);
         }
-        return overloaded(sym, v, nullptr, span);
+        if (auto f = find_operator(sym, v, nullptr, span)) return operator_call(*f, v, nullptr, span);
+        auto conv = implicit_conv(v->ty);  // `-counter`: the built-in operator on `operator T()`
+        if (!conv) return overloaded(sym, v, nullptr, span);
+        v = conv_call(v, *conv, span);
     }
     auto bad = [&]() -> TExprP { fail("operator is not applicable to `" + type_name(v->ty) + "`", span); };
     switch (op) {
@@ -2130,12 +2225,9 @@ TExprP Sema::binary(BinOp op, const ast::Expr& l, const ast::Expr& r, Span span)
             rv = c;
         }
         const char* conv = nullptr;
+        if (rv->ty.is_class() && !find_operator("<<", lv, &rv, span))  // printed as its value
+            if (auto f = implicit_conv(rv->ty)) rv = conv_call(rv, *f, span);
         const Type& t = rv->ty;
-        if (implicit_bool(t) && !find_operator("<<", lv, &rv, span)) {  // printed as its `bool`
-            print->print = PrintK::Bool;
-            print->b = truth(rv, span);
-            return print;
-        }
         if (t.is_prim(Prim::Bool)) {
             print->print = PrintK::Bool;
             print->b = rv;
@@ -2158,9 +2250,10 @@ TExprP Sema::binary(BinOp op, const ast::Expr& l, const ast::Expr& r, Span span)
         std::string sym = ast::binop_symbol(op);
         if (auto f = find_operator(sym, lv, &rv, span)) return operator_call(*f, lv, &rv, span);
         // `bits[0] == bits[1]`, `bits[0] + 1`: the built-in operator on the `bool` values
-        if ((!lv->ty.is_class() || implicit_bool(lv->ty)) && (!rv->ty.is_class() || implicit_bool(rv->ty))) {
-            lv = truth(lv, l.span);
-            rv = truth(rv, r.span);
+        // `counter + 1`: the built-in operator on the values of `operator T()`
+        if ((!lv->ty.is_class() || implicit_conv(lv->ty)) && (!rv->ty.is_class() || implicit_conv(rv->ty))) {
+            if (lv->ty.is_class()) lv = conv_call(lv, *implicit_conv(lv->ty), l.span);
+            if (rv->ty.is_class()) rv = conv_call(rv, *implicit_conv(rv->ty), r.span);
         } else {
             return overloaded(sym, lv, &rv, span);
         }

@@ -657,7 +657,8 @@ TEST(containers) {
     expect("#include <ranges>\n", "standard header <ranges> is not supported");
     expect(
         "#include <regex>\n",
-        "<utility>, <any>, <array>, <bitset>, <chrono>, <condition_variable>, <deque>, <expected>, <limits>, "
+        "<utility>, <any>, <array>, <atomic>, <bitset>, <chrono>, <condition_variable>, <deque>, <expected>, "
+        "<limits>, "
         "<list>, <map>, <mutex>, <set>, "
         "<unordered_map>, "
         "<unordered_set>, "
@@ -784,6 +785,19 @@ TEST(span) {
            "the template arguments of `S` cannot be deduced from (int, double)");
     expect("template <typename T>\nstruct S { S(T a) {} };\nS(int) -> int;\nint main() {}",
            "a deduction guide must end in `-> S<...>`");
+    // <atomic>, conversion operators
+    expect("#include <atomic>\nint main() { std::atomic<int> a{1}; std::atomic<int> b = a; }",
+           "`atomic<int>` cannot be copied (its copy constructor is deleted)");
+    expect("#include <atomic>\nstruct P { int x, y; };\nint main() { std::atomic<P> p{}; p.load(); }",
+           "cpp2c's std::atomic<T> needs a number, bool, enum or pointer type");
+    expect("#include <atomic>\nint main() { std::atomic<bool> b{false}; b.fetch_add(1); }",
+           "`fetch_add` needs a number or a pointer");
+    expect("#include <atomic>\nint main() { std::atomic<double> d{1.0}; d.fetch_and(1.0); }",
+           "`fetch_and` needs an integer type");
+    expect("struct K { operator int(int x) const { return x; } };\nint main() {}",
+           "a conversion operator takes no parameters");
+    expect("struct Id { int v; explicit operator int() const { return v; } };\nint main() { int i = Id{1}; }",
+           "`Id` cannot be converted to `int`");
     // <thread>, <mutex>
     expect("#include <thread>\nint main() { std::thread a([] {}); std::thread b = a; }",
            "`thread` cannot be copied (its copy constructor is deleted)");

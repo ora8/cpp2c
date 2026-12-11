@@ -3811,6 +3811,149 @@ TEST(thread_terminates_like_gpp) {
     }
 }
 
+TEST(conversion_operators) {
+    like_gpp("conversion_operators",
+             R"cpp(#include <iostream>
+#include <string>
+                   struct Meters {
+                       double v;
+                       operator double() const { return v; }
+                   };
+                   struct Id {
+                       int v;
+                       explicit operator int() const { return v; }
+                   };
+                   template <typename T>
+                   struct Box {
+                       T v;
+                       operator T() const { return v; }
+                   };
+                   struct Name {
+                       std::string s;
+                       operator const char*() const { return s.c_str(); }
+                   };
+                   enum Color { Red, Green };
+                   struct C {
+                       operator Color() const { return Green; }
+                   };
+                   double twice(double x) {
+                       return 2 * x;
+                   }
+                   int main() {
+                       Meters m{2.5};
+                       double d = m;
+                       int i = static_cast<int>(Id{7});
+                       Box<int> b{41};
+                       int j = b + 1;
+                       Box<bool> flag{true};
+                       if (flag) std::cout << "flag\n";
+                       std::cout << d << " " << i << " " << j << " " << twice(m) << " " << m << " " << b
+                                 << " " << (b == 41) << "\n";
+                       Name n{"abc"};
+                       const char* p = n;
+                       std::cout << p << " " << (m < 3) << " " << (b > m) << "\n";
+                       Color c = C{};
+                       std::cout << c << "\n";
+                       long l = b;
+                       std::cout << l * 2 << " " << -b << "\n";
+                   }
+             )cpp");
+}
+
+TEST(atomics) {
+    like_gpp("atomics",
+             R"cpp(#include <atomic>
+#include <iostream>
+#include <thread>
+#include <vector>
+
+                   enum class State { Idle, Busy, Done };
+
+                   int main() {
+                       std::atomic<int> counter{0};
+                       std::atomic<long> total = 0;
+                       std::vector<std::thread> ts;
+                       for (int t = 0; t < 4; ++t)
+                           ts.emplace_back([&counter, &total] {
+                               for (int i = 0; i < 10000; ++i) {
+                                   counter++;
+                                   ++counter;
+                                   counter += 2;
+                                   counter.fetch_sub(1, std::memory_order_relaxed);
+                                   total.fetch_add(i, std::memory_order_relaxed);
+                               }
+                           });
+                       for (auto& t : ts) t.join();
+                       std::cout << counter << " " << total.load() << " " << (counter == 120000) << "\n";
+
+                       std::atomic<int> a(5);
+                       int x = a;
+                       int y = a + 1;
+                       std::cout << x << " " << y << " " << a.exchange(9) << " " << a << " " << -a << "\n";
+                       int expected = 9;
+                       bool ok = a.compare_exchange_strong(expected, 20);
+                       std::cout << ok << " " << a << " " << expected << "\n";
+                       expected = 1;
+                       ok = a.compare_exchange_strong(expected, 30);
+                       std::cout << ok << " " << a << " " << expected << "\n";
+                       std::cout << a.fetch_and(6) << " " << a.fetch_or(1) << " " << a.fetch_xor(3) << " " << a << "\n";
+                       a &= 12;
+                       a |= 3;
+                       a ^= 1;
+                       std::cout << (a -= 2) << " " << --a << " " << a-- << " " << a << "\n";
+
+                       std::atomic<bool> ready{false};
+                       std::atomic<double> dsum{0.5};
+                       std::thread w([&] {
+                           dsum.fetch_add(1.25);
+                           dsum += 0.25;
+                           ready.store(true, std::memory_order_release);
+                       });
+                       while (!ready.load(std::memory_order_acquire)) std::this_thread::yield();
+                       w.join();
+                       if (ready) std::cout << "ready " << dsum << " " << dsum.load() * 2 << "\n";
+
+                       int arr[5] = {10, 20, 30, 40, 50};
+                       std::atomic<int*> p{arr};
+                       p++;
+                       p += 2;
+                       std::cout << *p << " " << *p.fetch_sub(1) << " " << *p << " " << (p.load() - arr) << "\n";
+
+                       std::atomic<State> st{State::Idle};
+                       State old = st.exchange(State::Busy);
+                       std::cout << (old == State::Idle) << (st.load() == State::Busy) << "\n";
+
+                       std::atomic_flag lock;
+                       std::cout << lock.test() << lock.test_and_set() << lock.test_and_set() << lock.test();
+                       lock.clear();
+                       std::cout << lock.test() << "\n";
+
+                       std::atomic_int ai{3};
+                       std::atomic_thread_fence(std::memory_order_seq_cst);
+                       std::cout << std::atomic_load(&ai) << " " << std::atomic_fetch_add(&ai, 4) << " " << ai
+                                 << " " << std::atomic<int>::is_always_lock_free << ai.is_lock_free() << "\n";
+                       std::atomic<unsigned> u;
+                       std::cout << u << " " << --u << "\n";
+
+                       // spinlock with atomic_flag
+                       std::atomic_flag spin;
+                       int shared = 0;
+                       std::vector<std::thread> ss;
+                       for (int t = 0; t < 4; ++t)
+                           ss.emplace_back([&] {
+                               for (int i = 0; i < 1000; ++i) {
+                                   while (spin.test_and_set(std::memory_order_acquire)) {
+                                   }
+                                   ++shared;
+                                   spin.clear(std::memory_order_release);
+                               }
+                           });
+                       for (auto& t : ss) t.join();
+                       std::cout << shared << "\n";
+                   }
+             )cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>
