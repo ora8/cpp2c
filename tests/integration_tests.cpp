@@ -4430,6 +4430,89 @@ TEST(decltype_in_expressions) {
              )cpp");
 }
 
+TEST(jthread_and_stop_tokens) {
+    like_gpp("jthread_and_stop_tokens",
+             R"cpp(#include <atomic>
+#include <chrono>
+#include <iostream>
+#include <stop_token>
+#include <string>
+#include <thread>
+#include <vector>
+
+                   using namespace std::chrono_literals;
+
+                   void count_until_stopped(std::stop_token st, std::atomic<int>* n) {
+                       while (!st.stop_requested()) {
+                           ++*n;
+                           std::this_thread::sleep_for(100us);
+                       }
+                   }
+
+                   int main() {
+                       std::atomic<int> ticks{0};
+                       {
+                           std::jthread worker(count_until_stopped, &ticks);
+                           while (ticks < 5) std::this_thread::yield();
+                           std::cout << "joinable " << worker.joinable() << " possible "
+                                     << worker.get_stop_token().stop_possible() << "\n";
+                       }  // the destructor requests the stop and joins
+                       std::cout << "stopped after " << (ticks >= 5) << "\n";
+
+                       int result = 0;
+                       {
+                           std::jthread plain([&result](int a, int b) { result = a + b; }, 20, 22);
+                       }
+                       std::cout << "plain " << result << "\n";
+
+                       std::jthread lam([](std::stop_token st) {
+                           while (!st.stop_requested()) std::this_thread::sleep_for(100us);
+                       });
+                       std::cout << "request " << lam.request_stop() << lam.request_stop() << "\n";
+                       lam.join();
+                       std::cout << "joined " << lam.joinable() << "\n";
+
+                       std::stop_source src;
+                       std::stop_token tok = src.get_token();
+                       std::vector<std::string> log;
+                       {
+                           std::stop_callback cb(tok, [&log] { log.push_back("callback"); });
+                           std::cout << tok.stop_requested() << tok.stop_possible() << src.stop_possible() << " ";
+                           src.request_stop();
+                           std::cout << tok.stop_requested() << src.stop_requested() << " ";
+                       }
+                       std::stop_callback late(tok, [&log] { log.push_back("late, at once"); });
+                       for (const auto& s : log) std::cout << s << "; ";
+                       std::cout << "\n";
+
+                       std::stop_token none;
+                       std::stop_source nostate(std::nostopstate);
+                       std::cout << none.stop_possible() << nostate.stop_possible() << nostate.request_stop()
+                                 << " " << (src.get_token() == tok) << (none == std::stop_token()) << "\n";
+                       std::stop_token orphan;
+                       {
+                           std::stop_source tmp;
+                           orphan = tmp.get_token();
+                           std::cout << orphan.stop_possible();
+                       }
+                       std::cout << orphan.stop_possible() << "\n";
+
+                       std::jthread empty;
+                       std::cout << empty.joinable() << empty.get_stop_source().stop_possible() << " "
+                                 << (std::jthread::hardware_concurrency() > 0) << "\n";
+                       std::jthread a([](std::stop_token st) {
+                           while (!st.stop_requested()) std::this_thread::yield();
+                       });
+                       std::jthread b = std::move(a);
+                       std::cout << a.joinable() << b.joinable() << "\n";
+                       std::stop_source shared = b.get_stop_source();
+                       shared.request_stop();
+                       b.join();
+                       std::cout << "done " << b.get_stop_token().stop_requested() << "\n";
+                   }
+             )cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

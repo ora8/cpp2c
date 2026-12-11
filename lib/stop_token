@@ -1,0 +1,204 @@
+// <stop_token> of cpp2c: `std::stop_source`, `std::stop_token`, `std::stop_callback` and
+// `std::jthread` (which the standard declares in <thread>), written in the C++ subset that
+// cpp2c itself translates.
+//
+// The sources and tokens of one stop request share a `__stop_state` (a `shared_ptr`): the
+// flag (atomic), the number of sources, and the registered callbacks. `request_stop()` runs
+// the callbacks once, while it holds the state's (recursive) mutex, so that the destructor
+// of a `stop_callback` in another thread waits until its callback has finished.
+#pragma once
+
+#include <atomic>
+#include <bits/thread>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+struct __stop_callback_base {
+    virtual ~__stop_callback_base() {}
+    virtual void run() = 0;
+};
+
+struct __stop_state {
+    __stop_state() : requested(false), sources(0) {}
+
+    bool request() {
+        lock_guard<recursive_mutex> g(m);
+        if (requested.load()) return false;
+        requested.store(true);
+        vector<__stop_callback_base*> cbs = callbacks;
+        for (__stop_callback_base* cb : cbs) cb->run();
+        return true;
+    }
+    /// false: stop was requested already, the callback must run right away
+    bool add(__stop_callback_base* cb) {
+        lock_guard<recursive_mutex> g(m);
+        if (requested.load()) return false;
+        callbacks.push_back(cb);
+        return true;
+    }
+    void remove(__stop_callback_base* cb) {
+        lock_guard<recursive_mutex> g(m);
+        for (size_t i = 0; i < callbacks.size(); ++i)
+            if (callbacks[i] == cb) {
+                callbacks.erase(callbacks.begin() + static_cast<long>(i));
+                return;
+            }
+    }
+
+    atomic<bool> requested;
+    atomic<long> sources;  // `stop_source`s that share the state
+    recursive_mutex m;
+    vector<__stop_callback_base*> callbacks;
+};
+
+struct nostopstate_t {
+    explicit nostopstate_t() {}
+};
+const nostopstate_t nostopstate = nostopstate_t();
+
+/// asks whether a stop was requested (for a thread that should end early)
+class stop_token {
+public:
+    stop_token() {}
+    explicit stop_token(const shared_ptr<__stop_state>& s) : s_(s) {}
+
+    bool stop_requested() const { return s_ && s_->requested.load(); }
+    /// a stop can still be requested (or was): some `stop_source` exists
+    bool stop_possible() const { return s_ && (s_->requested.load() || s_->sources.load() > 0); }
+    void swap(stop_token& other) { s_.swap(other.s_); }
+    bool operator==(const stop_token& other) const { return s_ == other.s_; }
+    bool operator!=(const stop_token& other) const { return !(s_ == other.s_); }
+
+    const shared_ptr<__stop_state>& __state() const { return s_; }
+
+private:
+    shared_ptr<__stop_state> s_;
+};
+
+/// requests the stop; its copies share the request, its tokens see it
+class stop_source {
+public:
+    stop_source() : s_(make_shared<__stop_state>()) { ++s_->sources; }
+    explicit stop_source(nostopstate_t) {}
+    stop_source(const stop_source& other) : s_(other.s_) {
+        if (s_) ++s_->sources;
+    }
+    stop_source(stop_source&& other) : s_(move(other.s_)) {}
+    stop_source& operator=(const stop_source& other) {
+        if (other.s_) ++other.s_->sources;
+        release();
+        s_ = other.s_;
+        return *this;
+    }
+    stop_source& operator=(stop_source&& other) {
+        if (this != &other) {
+            release();
+            s_ = move(other.s_);
+        }
+        return *this;
+    }
+    ~stop_source() { release(); }
+
+    /// true if this call made the request (it was not requested before)
+    bool request_stop() { return s_ && s_->request(); }
+    stop_token get_token() const { return stop_token(s_); }
+    bool stop_requested() const { return s_ && s_->requested.load(); }
+    bool stop_possible() const { return s_ != nullptr; }
+    void swap(stop_source& other) { s_.swap(other.s_); }
+    bool operator==(const stop_source& other) const { return s_ == other.s_; }
+    bool operator!=(const stop_source& other) const { return !(s_ == other.s_); }
+
+private:
+    void release() {
+        if (s_) --s_->sources;
+    }
+
+    shared_ptr<__stop_state> s_;
+};
+
+/// runs `cb()` when the stop is requested (right away if it was already)
+template <typename Callback>
+class stop_callback : public __stop_callback_base {
+public:
+    using callback_type = Callback;
+
+    explicit stop_callback(const stop_token& t, Callback cb) : cb_(cb), s_(t.__state()) {
+        if (s_ && !s_->add(this)) {
+            s_ = nullptr;
+            cb_();
+        }
+    }
+    stop_callback(const stop_callback&) = delete;
+    stop_callback& operator=(const stop_callback&) = delete;
+    ~stop_callback() {
+        if (s_) s_->remove(this);
+    }
+
+    void run() override { cb_(); }
+
+private:
+    Callback cb_;
+    shared_ptr<__stop_state> s_;
+};
+
+template <typename Callback>
+stop_callback(stop_token, Callback) -> stop_callback<Callback>;
+
+/// a thread that is asked to stop and joined when it is destroyed (C++20). A function whose
+/// first parameter is a `std::stop_token` gets the token of the jthread's `stop_source`.
+class jthread {
+public:
+    using id = thread::id;
+
+    jthread() : ss_(nostopstate) {}
+    template <typename F, typename... Args>
+        requires(!__is_same(decay_t<F>, jthread))
+    explicit jthread(F f, Args... args) {
+        if constexpr (requires(F& g, stop_token t, Args&... a) { g(t, a...); })
+            t_ = thread(move(f), ss_.get_token(), move(args)...);
+        else
+            t_ = thread(move(f), move(args)...);
+    }
+    jthread(const jthread&) = delete;
+    jthread& operator=(const jthread&) = delete;
+    jthread(jthread&& other) : t_(move(other.t_)), ss_(move(other.ss_)) {}
+    jthread& operator=(jthread&& other) {
+        if (this != &other) {
+            finish();
+            t_ = move(other.t_);
+            ss_ = move(other.ss_);
+        }
+        return *this;
+    }
+    /// requests the stop and joins (unlike `std::thread`, no `terminate`)
+    ~jthread() { finish(); }
+
+    bool joinable() const { return t_.joinable(); }
+    void join() { t_.join(); }
+    void detach() { t_.detach(); }
+    id get_id() const { return t_.get_id(); }
+    void swap(jthread& other) {
+        t_.swap(other.t_);
+        ss_.swap(other.ss_);
+    }
+    stop_source get_stop_source() { return ss_; }
+    stop_token get_stop_token() const { return ss_.get_token(); }
+    bool request_stop() { return ss_.request_stop(); }
+    static unsigned hardware_concurrency() { return thread::hardware_concurrency(); }
+
+private:
+    void finish() {
+        if (t_.joinable()) {
+            ss_.request_stop();
+            t_.join();
+        }
+    }
+
+    thread t_;
+    stop_source ss_;
+};
+
+inline void swap(jthread& a, jthread& b) {
+    a.swap(b);
+}

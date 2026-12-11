@@ -664,7 +664,8 @@ TEST(containers) {
         "<list>, <map>, <mutex>, <semaphore>, <set>, <shared_mutex>, "
         "<unordered_map>, "
         "<unordered_set>, "
-        "<queue>, <ratio>, <stack>, <span>, <string_view>, <thread>, <tuple>, <variant> and some C headers");
+        "<queue>, <ratio>, <stack>, <span>, <stop_token>, <string_view>, <thread>, <tuple>, <variant> and "
+        "some C headers");
     expect(
         "#include <unordered_set>\nstruct P { int x; };\nint main() { std::unordered_set<P> s; "
         "s.insert(P{1}); }",
@@ -787,6 +788,12 @@ TEST(span) {
            "the template arguments of `S` cannot be deduced from (int, double)");
     expect("template <typename T>\nstruct S { S(T a) {} };\nS(int) -> int;\nint main() {}",
            "a deduction guide must end in `-> S<...>`");
+    // std::jthread
+    expect("#include <thread>\nint main() { std::jthread a([] {}); std::jthread b = a; }",
+           "`jthread` cannot be copied (its copy constructor is deleted)");
+    expect(
+        "#include <stop_token>\nint main() { std::stop_source s; std::stop_callback c(s.get_token(), 5); }",
+        "`int` cannot be called (in the instantiation of `stop_callback<int>`)");
     // <semaphore>
     expect("#include <semaphore>\nint main() { std::binary_semaphore a(1); std::binary_semaphore b = a; }",
            "`counting_semaphore<1>` cannot be copied (its copy constructor is deleted)");

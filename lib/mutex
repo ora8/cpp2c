@@ -3,7 +3,7 @@
 // translates. A mutex owns a `pthread_mutex_t` of the C runtime (on the heap: `void*`).
 #pragma once
 
-#include <thread>
+#include <bits/thread>
 
 class mutex {
 public:

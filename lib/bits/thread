@@ -1,0 +1,162 @@
+// <bits/thread> of cpp2c (the core of <thread>): `std::thread` and `std::this_thread`, written
+// in the C++ subset that cpp2c itself translates. A thread is a POSIX thread (`pthread_create`
+// in the C runtime). As in the real library, the function and its arguments are moved to the
+// heap (`__thread_impl<F, Args...>`); the new thread calls `__thread_run`, which runs and
+// deletes it. The run time of exceptions is per thread: an exception that leaves the thread's function
+// ends the program (`terminate`).
+#pragma once
+
+#include <chrono>
+#include <functional>
+#include <stdexcept>
+#include <tuple>
+
+/// thrown by `join` and `detach` of a thread that is not joinable (libstdc++'s messages)
+class system_error : public runtime_error {
+public:
+    explicit system_error(const char* what) : runtime_error(what) {}
+};
+
+struct __thread_state {
+    virtual ~__thread_state() {}
+    virtual void run() = 0;
+};
+
+/// the arguments of a new thread: moved in, and moved on to the function (also move-only
+/// ones such as `std::promise`); `std::ref(x)` passes `x` itself
+template <typename... Args>
+struct __thread_args;
+template <>
+struct __thread_args<> {
+    template <typename F, typename... Done>
+    void call(F& f, Done&... done) {
+        f(__unwrap<Done>::get(done)...);
+    }
+};
+template <typename T, typename... Rest>
+struct __thread_args<T, Rest...> {
+    __thread_args(T&& h, Rest&&... r) : head(move(h)), tail(move(r)...) {}
+    template <typename F, typename... Done>
+    void call(F& f, Done&... done) {
+        tail.call(f, done..., head);
+    }
+
+    T head;
+    __thread_args<Rest...> tail;
+};
+
+template <typename F, typename... Args>
+struct __thread_impl : public __thread_state {
+    explicit __thread_impl(F&& f, Args&&... args) : f_(move(f)), args_(move(args)...) {}
+    void run() override { args_.call(f_); }
+
+    F f_;
+    __thread_args<Args...> args_;
+};
+
+/// the start of every new thread (called by the C runtime)
+inline void __thread_run(void* state) {
+    __thread_state* s = static_cast<__thread_state*>(state);
+    s->run();
+    delete s;
+}
+
+class thread {
+public:
+    /// identifies a thread; the default one belongs to no thread
+    class id {
+    public:
+        id() : v_(0) {}
+        explicit id(unsigned long v) : v_(v) {}
+        bool operator==(const id& o) const { return v_ == o.v_; }
+        bool operator!=(const id& o) const { return v_ != o.v_; }
+        bool operator<(const id& o) const { return v_ < o.v_; }
+        bool operator>(const id& o) const { return o.v_ < v_; }
+        bool operator<=(const id& o) const { return !(o.v_ < v_); }
+        bool operator>=(const id& o) const { return !(v_ < o.v_); }
+        unsigned long __value() const { return v_; }
+
+    private:
+        unsigned long v_;
+    };
+
+    thread() : h_(0) {}
+    /// starts `f(args...)` in a new thread; the arguments are copied
+    template <typename F, typename... Args>
+        requires(!__is_same(decay_t<F>, thread))
+    explicit thread(F f, Args... args) : h_(0) {
+        __thread_state* s = new __thread_impl<F, Args...>(move(f), move(args)...);
+        h_ = cpp_thread_start(s);
+        if (h_ == 0) {
+            delete s;
+            throw system_error("Resource temporarily unavailable");
+        }
+    }
+    thread(const thread&) = delete;
+    thread(thread&& other) : h_(other.h_) { other.h_ = 0; }
+    /// a joinable thread that is destroyed ends the program, as in C++
+    ~thread() {
+        if (h_ != 0) cpp_terminate_running();
+    }
+    thread& operator=(const thread&) = delete;
+    thread& operator=(thread&& other) {
+        if (h_ != 0) cpp_terminate_running();
+        h_ = other.h_;
+        other.h_ = 0;
+        return *this;
+    }
+
+    bool joinable() const { return h_ != 0; }
+    void join() {
+        if (h_ == 0) throw system_error("Invalid argument");
+        if (h_ == cpp_thread_self()) throw system_error("Resource deadlock avoided");
+        cpp_thread_join(h_);
+        h_ = 0;
+    }
+    void detach() {
+        if (h_ == 0) throw system_error("Invalid argument");
+        cpp_thread_detach(h_);
+        h_ = 0;
+    }
+    id get_id() const { return id(h_); }
+    void swap(thread& other) {
+        unsigned long t = h_;
+        h_ = other.h_;
+        other.h_ = t;
+    }
+    static unsigned hardware_concurrency() { return cpp_thread_cpus(); }
+
+private:
+    unsigned long h_;  // the `pthread_t`; 0: no thread
+};
+
+inline void swap(thread& a, thread& b) {
+    a.swap(b);
+}
+
+/// as libstdc++: the number of the thread, or this text for the default `id`
+inline ostream& operator<<(ostream& os, const thread::id& i) {
+    if (i == thread::id()) return os << "thread::id of a non-executing thread";
+    return os << i.__value();
+}
+
+namespace this_thread {
+inline thread::id get_id() {
+    return thread::id(cpp_thread_self());
+}
+inline void yield() {
+    cpp_thread_yield();
+}
+template <typename Rep, typename Period>
+void sleep_for(const chrono::duration<Rep, Period>& d) {
+    if (d <= d.zero()) return;
+    chrono::nanoseconds ns = chrono::duration_cast<chrono::nanoseconds>(d);
+    if (ns < d) ++ns;  // never shorter than asked
+    cpp_sleep_ns(ns.count());
+}
+template <typename Clock, typename Dur>
+void sleep_until(const chrono::time_point<Clock, Dur>& t) {
+    auto now = Clock::now();
+    if (now < t) sleep_for(t - now);
+}
+}  // namespace this_thread

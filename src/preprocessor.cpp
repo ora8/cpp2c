@@ -478,7 +478,8 @@ private:
                          "<list>, <map>, <mutex>, "
                          "<semaphore>, <set>, <shared_mutex>, "
                          "<unordered_map>, "
-                         "<unordered_set>, <queue>, <ratio>, <stack>, <span>, <string_view>, <thread>, "
+                         "<unordered_set>, <queue>, <ratio>, <stack>, <span>, <stop_token>, <string_view>, "
+                         "<thread>, "
                          "<tuple>, <variant> and "
                          "some C "
                          "headers",

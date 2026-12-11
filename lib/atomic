@@ -4,7 +4,7 @@
 // translate to the processor's atomic instructions; `memory_order` has their numbering.
 #pragma once
 
-#include <thread>
+#include <bits/thread>
 #include <type_traits>
 
 enum class memory_order { relaxed, consume, acquire, release, acq_rel, seq_cst };

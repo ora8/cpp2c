@@ -165,7 +165,7 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
   `<array>`, `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<deque>`, `<expected>`, `<future>`, `<latch>`, `<limits>`,
   `<list>`, `<map>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<semaphore>`,
-  `<stack>`, `<span>`, `<string_view>`, `<thread>`, `<tuple>` and `<variant>` come from cpp2c's
+  `<stack>`, `<span>`, `<stop_token>`, `<string_view>`, `<thread>`, `<tuple>` and `<variant>` come from cpp2c's
   own library (see below). Other standard headers
   (`<ranges>`, `<regex>`, …) are reported as not supported.
 - `#pragma once` and classic include guards
@@ -851,6 +851,12 @@ try {
   thread's function, end the program (`terminate called …`); `join` of a thread that is not
   joinable throws `std::system_error`. The run time of exceptions is per thread (`_Thread_local`).
   The generated C uses `<pthread.h>` (glibc ≥ 2.34 needs no `-pthread`, older ones do).
+- `std::jthread` (C++20, in `<thread>`): as `std::thread`, but its destructor requests the stop
+  and joins; a function whose first parameter is a `std::stop_token` gets the jthread's token
+  (`get_stop_source`, `get_stop_token`, `request_stop`). `<stop_token>`: `stop_source`
+  (`request_stop`, `stop_requested`, `stop_possible`, `get_token`, copies share the request,
+  `nostopstate`), `stop_token` (`stop_requested`, `stop_possible`), `stop_callback` (runs its
+  function when the stop is requested, or at once if it was already)
 - `<mutex>`: `mutex`, `recursive_mutex` (`lock`, `try_lock`, `unlock`), `lock_guard`,
   `unique_lock` (`defer_lock`, `try_to_lock`, `adopt_lock`, `unlock`/`lock` again, move,
   `owns_lock`), `scoped_lock` with one or two mutexes, `std::lock(a, b)` (without deadlock),
@@ -1193,8 +1199,9 @@ Not supported: the standard library apart from `<string>`, `<vector>`, `<initial
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
 `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<deque>`, `<expected>`, `<future>`, `<latch>`, `<limits>`,
 `<list>`, `<map>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
-`<string_view>`, `<thread>`, `<tuple>` and `<variant>` (no `<ranges>`, `<algorithm>`,
-`std::jthread`, …), the calendar and time zones of `<chrono>`,
+`<stop_token>`, `<string_view>`, `<thread>`, `<tuple>` and `<variant>` (no `<ranges>`,
+`<algorithm>`, …), the calendar and time zones of `<chrono>`,
+`condition_variable_any` (and waiting with a `stop_token`),
 `thread_local` objects (classes) and `thread_local` with an initializer that is not constant,
 conversion of `std::reference_wrapper` to `T&` (use `get()`; thread arguments are unwrapped),
 `std::atomic<T>` for classes, `atomic_ref`, `wait`/`notify` of atomics other than by spinning,
