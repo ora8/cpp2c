@@ -163,9 +163,10 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<cmath>`, …) are skipped, the library is built in. `<string>`, `<vector>`,
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
-  `<array>`, `<bitset>`, `<deque>`, `<expected>`, `<limits>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`,
-  `<stack>`, `<span>`, `<string_view>`, `<tuple>` and `<variant>` come from cpp2c's own library
-  (see below). Other standard headers (`<chrono>`, `<ranges>`, …) are reported as not supported.
+  `<array>`, `<bitset>`, `<chrono>`, `<deque>`, `<expected>`, `<limits>`, `<list>`, `<map>`, `<set>`,
+  `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<stack>`, `<span>`, `<string_view>`,
+  `<tuple>` and `<variant>` come from cpp2c's own library (see below). Other standard headers
+  (`<ranges>`, `<regex>`, …) are reported as not supported.
 - `#pragma once` and classic include guards
 - `#define` / `#undef` for object-like and function-like macros, with `#` (stringizing), `##`
   (pasting) and `__VA_ARGS__`. Recursion is prevented with "hide sets" as in the standard
@@ -827,6 +828,18 @@ try {
   `lowest`, `epsilon`, `infinity`, `quiet_NaN`, `signaling_NaN`, `denorm_min`, `digits`,
   `digits10`, `is_signed`, `is_integer`, … (usable in `static_assert` and template arguments);
   for other types `is_specialized` is false. No `long double`.
+- `<ratio>`: `ratio<N, D>` (reduced `num`/`den`), `ratio_add`, `ratio_subtract`,
+  `ratio_multiply`, `ratio_divide`, the comparisons (`ratio_less`, `ratio_equal_v`, …) and
+  `milli`, `micro`, `nano`, `kilo`, … (`intmax_t` is `long`)
+- `<chrono>`: `duration<Rep, Period>` with `nanoseconds` … `hours`, `days`, `weeks`, `months`,
+  `years`; conversions without truncation implicitly, `duration_cast`, `floor`, `ceil`,
+  `round`, `abs`; arithmetic and comparisons between different units (their common type, as
+  in C++), `count`, `zero`/`min`/`max`, `std::cout << d` (`1500ms`, `[60]s`, as libstdc++),
+  the literals `h`, `min`, `s`, `ms`, `us`, `ns` (`std::chrono_literals`; floating point
+  literals give `duration<double, …>`), `time_point<Clock, Duration>`, `time_point_cast`,
+  `system_clock` and `steady_clock` (`now()`, nanoseconds from `clock_gettime`),
+  `high_resolution_clock`, `sys_time`/`sys_seconds`/`sys_days`. No calendar (`year_month_day`),
+  no time zones, no `std::format` of durations, no `to_time_t`.
 - `<expected>` (C++23): `expected<T, E>` with the value or the error inside the object (an
   anonymous union), `expected<void, E>`, `unexpected<E>` (deduced: `return
   std::unexpected(Error::NotFound);`), `unexpect`, `has_value`, `operator bool`, `*`, `->`,
@@ -893,8 +906,8 @@ int main() {
 
 **Namespaces**
 - `namespace a { ... }`, nested namespaces, `namespace a::b { ... }`, reopening a namespace,
-  unnamed namespaces (their names belong to the enclosing namespace) and aliases
-  (`namespace g = a::b;`)
+  unnamed namespaces (their names belong to the enclosing namespace), `inline namespace`
+  (its names also belong to the enclosing namespace) and aliases (`namespace g = a::b;`)
 - qualified names `a::b::f`, `::f`, out-of-class definitions (`int a::f() { ... }`,
   `a::K::K() { ... }`, `int a::K::count = 0;`)
 - lookup as in C++: from the innermost namespace outwards, also from methods of classes in a
@@ -984,6 +997,9 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
 - arrays of objects (`Point p[3];`, `Point q[2] = {Point(1, 2)};`, also as fields):
   elements are constructed, copied and assigned in order and destroyed in reverse
 - `new`/`delete`
+
+- user-defined literals: `operator""_km(unsigned long long)` and `operator""_km(long double)`
+  (there `double`), used as `5_km` and `2.5_km`; also `std::chrono`'s `10ms`, `2h`, `1.5s`
 
 **Inheritance and polymorphism**
 - single inheritance (`public`), arbitrarily deep
@@ -1118,8 +1134,11 @@ UndefinedBehaviorSanitizer.
 Not supported: the standard library apart from `<string>`, `<vector>`, `<initializer_list>`,
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
-`<bitset>`, `<deque>`, `<expected>`, `<limits>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`,
-`<queue>`, `<stack>`, `<span>`, `<string_view>`, `<tuple>` and `<variant>` (no `<chrono>`, `<ranges>`, `<algorithm>`, …),
+`<bitset>`, `<chrono>`, `<deque>`, `<expected>`, `<limits>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`,
+`<unordered_set>`, `<queue>`, `<ratio>`, `<stack>`, `<span>`, `<string_view>`, `<tuple>` and `<variant>`
+(no `<ranges>`, `<algorithm>`, `<thread>`, …), the calendar and time zones of `<chrono>`,
+`long double` (only as the parameter of a literal operator, where it is `double`),
+string literals with a suffix (`"abc"s`),
 `typeid` and `any::type()`,
 `forward_as_tuple`, deduction from constructor templates (`std::tuple t;` for `tuple<>`),
 `visit` with more than one variant, the `overloaded` pattern (multiple inheritance),
@@ -1128,7 +1147,7 @@ methods of partial specializations outside the class, forward declarations of
 specializations, several packs in one function template, the general comma operator
 (only in fold expressions), member class templates, specializations of member templates,
 methods of nested classes of a class template outside the class,
-multiple and virtual inheritance, `inline namespace`,
+multiple and virtual inheritance,
 `decltype(auto)`, function pointer typedefs, enums inside functions or
 class templates, forward-declared enums, the limits of exceptions and move semantics listed above,
 conversion operators other than `operator bool`, pointers to arrays (references to arrays

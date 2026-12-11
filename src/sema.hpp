@@ -367,6 +367,7 @@ private:
     std::map<std::string, std::vector<const ast::Item*>> guides_;  // deduction guides by class template
     std::map<const ast::AType*, Type> ctad_types_;                 // deduced `X` of `X x(args);`
     std::deque<ast::AType> ctad_calls_;                            // `X(args)` parsed as a call
+    std::deque<std::vector<ast::TemplateParam>> merged_tparams_;   // definition + forward declaration
     std::map<std::string, std::vector<FuncTemplate>> fn_templates_;
     std::deque<std::unique_ptr<ast::Item>> owned_;  // instantiated syntax trees
     /// Method bodies of class instances that have not been copied yet: placeholder block

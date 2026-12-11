@@ -1932,7 +1932,12 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
             }
             const std::string q = find_ns(n);  // `f`, `ns::f`, also through `using`
             if (callee.has_targs) {
-                std::vector<FnId> cands = template_candidates(q, true, callee.targs, args, span);
+                // `floor<hours>(t)` after `using namespace std::chrono;`: a function template, not C's
+                // `floor`
+                std::string tq = fn_templates_.count(q) ? q : find_in_ns(n, [&](const std::string& x) {
+                    return fn_templates_.count(x) > 0;
+                });
+                std::vector<FnId> cands = template_candidates(tq, true, callee.targs, args, span);
                 FnId f = resolve(cands, nullptr, args, n, span);
                 return make_call(f, nullptr, args, false, span);
             }
@@ -1946,6 +1951,14 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
                     tid.name = ct;
                     tid.ctad = true;
                     return construct_deduced(tid, args, false, span);
+                }
+                if (n.starts_with("operator\"\"")) {  // `10_ms`
+                    std::string suf = n.substr(10);
+                    bool chrono =
+                        suf == "h" || suf == "min" || suf == "s" || suf == "ms" || suf == "us" || suf == "ns";
+                    fail("unknown literal suffix `" + suf + "`: no `" + n + "`" +
+                             (chrono ? " (missing `using namespace std::chrono_literals;`?)" : ""),
+                         span);
                 }
                 fail("unknown function `" + n + "`", span);
             }

@@ -106,6 +106,7 @@ std::string c_safe(const std::string& name) {
 }
 
 std::string op_word(const std::string& sym, bool unary) {
+    if (sym.starts_with("\"\"")) return "lit" + (sym[2] == '_' ? sym.substr(2) : "_" + sym.substr(2));
     if (unary && sym == "-") return "neg";
     if (unary && sym == "+") return "pos";
     if (sym == "++") return unary ? "inc" : "postinc";  // `operator++()` / `operator++(int)`
@@ -230,6 +231,7 @@ void Sema::add_builtins() {
         {"__builtin_nan", {cstr}, d, false},
         {"__builtin_nanf", {cstr}, Type::of(Prim::Float), false},
         {"__builtin_nans", {cstr}, d, false},
+        {"cpp_clock_ns", {Type::of(Prim::Bool)}, Type::of(Prim::Long), false},  // <chrono>
         {"__builtin_nansf", {cstr}, Type::of(Prim::Float), false},
     };
     // runtime of the string streams (lib/sstream), see the C prelude in codegen.cpp
@@ -699,7 +701,8 @@ FnId Sema::declare_free(const ast::FuncDecl& f) {
     // `static` (internal linkage) changes nothing in a program of one translation unit
     if (f.name.is_operator) {
         const std::string& op = f.name.name;
-        bool ok = (op == "!" || op == "~")                ? params.size() == 1
+        bool ok = op.starts_with("\"\"")     ? params.size() == 1 || params.size() == 2  // literal
+                  : (op == "!" || op == "~") ? params.size() == 1
                   : (op == "-" || op == "+" || op == "*") ? (params.size() == 1 || params.size() == 2)
                   : (op == "=" || op == "[]")             ? false
                   : (op == "++" || op == "--")  // `operator++(T&)` / `operator++(T&, int)`
@@ -709,7 +712,8 @@ FnId Sema::declare_free(const ast::FuncDecl& f) {
         bool has_class = std::ranges::any_of(params, [](const Param& p) {
             return p.ty.unref().is_class() || p.ty.unref().is(TypeKind::Ostream) || p.ty.unref().is_enum();
         });
-        if (!has_class) fail("an overloaded operator needs a class or enum parameter", f.span);
+        if (!has_class && !op.starts_with("\"\""))
+            fail("an overloaded operator needs a class or enum parameter", f.span);
     }
     if (name == "main") {
         Type argv = Type::ptr(Type::ptr(Type::of(Prim::Char), false), false);

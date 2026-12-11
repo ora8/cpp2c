@@ -1996,6 +1996,10 @@ struct SavedCtx {
 
 Type Sema::member_type(ClassId c, const std::string& name, Span span) {
     const Class& k = classes_[c];
+    // in the class: `using type = ratio<num, den>;` uses its static members
+    SavedCtx saved(cx_);
+    cx_.cls = c;
+    cx_.has_this = false;
     if (k.spec_decl) {  // a specialization: its own `using name = ...;` with its own parameters
         if (auto a = k.spec_decl->member_aliases.find(name); a != k.spec_decl->member_aliases.end()) {
             Subst s;
@@ -2761,7 +2765,13 @@ void Sema::declare_template_item(const Item& item) {
                     }
                     if (!item.cls.forward) {
                         ex->second.decl = &item.cls;
-                        ex->second.params = &item.tparams;
+                        // default arguments given in the forward declaration
+                        // (`template <class Rep, class Period = ratio<1>> class duration;`)
+                        std::vector<TemplateParam> merged = item.tparams;
+                        for (size_t i = 0; i < merged.size(); ++i)
+                            if (!merged[i].def && (*ex->second.params)[i].def)
+                                merged[i].def = (*ex->second.params)[i].def;
+                        ex->second.params = &merged_tparams_.emplace_back(std::move(merged));
                     }
                     return;
                 }
@@ -2955,7 +2965,9 @@ void Sema::check_class_complete(ClassId id) const {
 
 ClassId Sema::scoped_class(const Expr& e) {
     if (e.type().kind == AType::TemplateId) return resolve_type(e.type(), e.span).cls;
-    if (e.type().kind == AType::TParam || e.type().kind == AType::Resolved) {  // `T::value`
+    // `T::value`, `M::num` (`M` an alias of a type)
+    if (e.type().kind == AType::TParam || e.type().kind == AType::Resolved ||
+        (e.type().kind != AType::Void && !class_ids_.count(e.s1))) {
         Type t = resolve_type(e.type(), e.span);
         if (!t.is_class())
             fail("`" + type_name(t) + "` is not a class: it has no member `" + e.s2 + "`", e.span);

@@ -29,7 +29,7 @@ const char* const SYSTEM_HEADERS[] = {
 // clang-format off
 const char* const UNSUPPORTED_HEADERS[] = {
     "fstream", "iosfwd", "ios", "streambuf", "ranges", "numeric",
-    "iterator", "compare", "new", "charconv", "chrono",
+    "iterator", "compare", "new", "charconv",
     "thread", "mutex", "atomic", "filesystem", "regex", "random",
     "cctype", "cerrno", "cfloat", "ctime", "cstdarg", "source_location",
 };
@@ -472,11 +472,13 @@ private:
                 fail("standard header <" + name +
                          "> is not supported: cpp2c's library has <iostream>, <string>, <vector>, "
                          "<initializer_list>, <sstream>, <format>, <print>, <functional>, <optional>, "
-                         "<memory>, <utility>, <any>, <array>, <bitset>, <deque>, <expected>, <limits>, "
+                         "<memory>, <utility>, <any>, <array>, <bitset>, <chrono>, <deque>, <expected>, "
+                         "<limits>, "
                          "<list>, <map>, "
                          "<set>, "
                          "<unordered_map>, "
-                         "<unordered_set>, <queue>, <stack>, <span>, <string_view>, <tuple>, <variant> and "
+                         "<unordered_set>, <queue>, <ratio>, <stack>, <span>, <string_view>, <tuple>, "
+                         "<variant> and "
                          "some C "
                          "headers",
                      span);

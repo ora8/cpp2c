@@ -329,7 +329,7 @@ TEST(preprocessor) {
     expect("#error This is a test\n", "#error This is a test");
     expect("#include \"doesnotexist.h\"\n", "Header \"doesnotexist.h\" not found");
     expect("#include <doesnotexist>\n", "Header <doesnotexist> not found");
-    expect("#include <chrono>\n", "standard header <chrono> is not supported: cpp2c's library has");
+    expect("#include <regex>\n", "standard header <regex> is not supported: cpp2c's library has");
     expect("int main() { const char* s = R\"x(abc)\"; }\n", "unterminated raw string literal");
     expect("#if 1\nint main() {}\n", "`#if` without `#endif`");
     expect("#endif\n", "`#endif` without matching `#if`");
@@ -646,11 +646,12 @@ TEST(containers) {
     expect("#include <unordered_map>\nint main() { std::unordered_map<int, int> m; m.at(1, 2); }",
            "no matching overload of `at` for (int, int)");
     expect("#include <ranges>\n", "standard header <ranges> is not supported");
-    expect("#include <chrono>\n",
-           "<utility>, <any>, <array>, <bitset>, <deque>, <expected>, <limits>, <list>, <map>, <set>, "
-           "<unordered_map>, "
-           "<unordered_set>, "
-           "<queue>, <stack>, <span>, <string_view>, <tuple>, <variant> and some C headers");
+    expect(
+        "#include <regex>\n",
+        "<utility>, <any>, <array>, <bitset>, <chrono>, <deque>, <expected>, <limits>, <list>, <map>, <set>, "
+        "<unordered_map>, "
+        "<unordered_set>, "
+        "<queue>, <ratio>, <stack>, <span>, <string_view>, <tuple>, <variant> and some C headers");
     expect(
         "#include <unordered_set>\nstruct P { int x; };\nint main() { std::unordered_set<P> s; "
         "s.insert(P{1}); }",
@@ -773,6 +774,20 @@ TEST(span) {
            "the template arguments of `S` cannot be deduced from (int, double)");
     expect("template <typename T>\nstruct S { S(T a) {} };\nS(int) -> int;\nint main() {}",
            "a deduction guide must end in `-> S<...>`");
+    // <chrono>, user-defined literals
+    expect(
+        "#include <chrono>\nusing namespace std::chrono_literals;\nint main() { std::chrono::seconds s = "
+        "1500ms; }",
+        "no constructor of `chrono::duration<long, ratio<1, 1>>` converts `chrono::duration<long, ratio<1, "
+        "1000>>`");
+    expect("#include <chrono>\nint main() { std::chrono::seconds s(1.5); }",
+           "no matching overload of `chrono::duration<long, ratio<1, 1>>` for (double)");
+    expect("int main() { auto x = 10ms; }",
+           "unknown literal suffix `ms`: no `operator\"\"ms` (missing `using namespace "
+           "std::chrono_literals;`?)");
+    expect("int main() { auto x = 10_km; }", "unknown literal suffix `_km`: no `operator\"\"_km`");
+    expect("int operator\"\"_a(unsigned long long a, int b, int c) { return 0; }\nint main() {}",
+           "`operator\"\"_a` has the wrong number of parameters as a free function");
     // <bitset>
     expect("#include <bitset>\nint main() { std::bitset<4> a; std::bitset<8> b; auto c = a & b; }",
            "no matching `operator&` for `bitset<4>` and `bitset<8>`");

@@ -172,7 +172,7 @@ public:
     /// `namespace a { ... }`, `namespace a::b { ... }`, `namespace { ... }` (its names belong to
     /// the enclosing namespace: one translation unit needs no internal linkage),
     /// `namespace x = a::b;` (replaced before parsing).
-    void namespace_def(Program& prog) {
+    void namespace_def(Program& prog, bool is_inline = false) {
         Nest nest(*this);
         Span sp = span();
         bump();  // namespace
@@ -194,6 +194,10 @@ public:
             namespaces_.insert(q);
         }
         if (!class_scope_.empty()) fail("a namespace cannot be declared inside a class", sp);
+        if (is_inline && q != cur_ns()) {  // `inline namespace v1 { … }`: as `using namespace v1;` around it
+            auto& dirs = using_dirs_[cur_ns()];
+            if (std::ranges::find(dirs, q) == dirs.end()) dirs.push_back(q);
+        }
         expect(P::LBrace);
         struct Pop {
             std::vector<std::string>& s;
@@ -271,6 +275,11 @@ private:
             return;
         }
         if (peek().is_kw(Kw::Namespace)) return namespace_def(prog);
+        if (peek().is_kw(Kw::Inline) &&
+            peek(1).is_kw(Kw::Namespace)) {  // its names are also those of the enclosing one
+            bump();
+            return namespace_def(prog, true);
+        }
         if (peek().is_ident("enum") && !is_enum(peek(1))) {
             Item it;
             it.kind = IK::Enum;
@@ -925,7 +934,9 @@ private:
         if (close_angle()) return out;
         for (;;) {
             TemplateArg a;
-            if (looks_like_type()) {
+            // `ratio<R::den, R::num>`: without `typename`, `T::x` is a value (as in C++)
+            bool dependent_value = is_type_param(peek()) && peek(1).is_p(P::ColonColon);
+            if (!dependent_value && looks_like_type()) {
                 a.is_type = true;
                 auto [base, k0] = base_type(false);
                 auto [t, k] = declarator_type(base, k0);
@@ -1438,6 +1449,10 @@ private:
                 n.name = "()";
                 return n;
             }
+            if (t.kind == TokKind::Str && t.text.empty() && peek().is_ident()) {  // `operator""ms`
+                n.name = "\"\"" + std::string(bump().text);
+                return n;
+            }
             if (t.kind == TokKind::P) {
                 switch (t.p) {
                     case P::Plus: case P::Minus: case P::Star: case P::Slash: case P::Percent:
@@ -1620,6 +1635,15 @@ private:
                 t = subst_alias(a.ty, b);
             }
             vol = vol || t.vol;
+            // `std::chrono::seconds::period`: a member type of the aliased instance
+            if (t.kind == AType::TemplateId && !t.ctad && at(P::ColonColon) && peek(1).is_ident() &&
+                aliases_.count(t.name + "::" + std::string(peek(1).text))) {
+                bump();
+                AType n = AType::simple(AType::Nested);
+                n.inner = make_ref_count_ptr<const AType>(t);
+                n.name = bump().text;
+                t = n;
+            }
         } else if (p.is_kw(Kw::Typename)) {
             error("dependent names (`typename T::...`) are not supported");
         } else if (is_class(p)) {
@@ -1707,7 +1731,9 @@ private:
                     if (!mods && !has_int) return prim(Prim::Float);
                     break;
                 case Kw::Double:
-                    if (longs > 0) fail("`long double` is not supported", sp);
+                    // `operator""_m(long double)` must take `long double`: there it is `double`
+                    if (longs > 0 && !literal_params_) fail("`long double` is not supported", sp);
+                    if (longs == 1 && !is_short && !has_int) return prim(Prim::Double);
                     if (!mods && !has_int) return prim(Prim::Double);
                     break;
                 case Kw::Char:
@@ -1827,7 +1853,14 @@ private:
         } while (depth > 0);
     }
 
+    bool literal_params_ = false;  // in the parameters of `operator""suffix`
     FuncDecl func_rest(FnName name, AType ret, Span sp) {
+        struct Restore {
+            bool& flag;
+            bool old;
+            ~Restore() { flag = old; }
+        } restore{literal_params_, literal_params_};
+        literal_params_ = name.is_operator && name.name.starts_with("\"\"");
         FuncDecl f;
         f.name = std::move(name);
         f.ret = std::move(ret);
@@ -3155,6 +3188,16 @@ private:
         return e;
     }
 
+    /// A user-defined literal: a call of `operator""suffix` with the number.
+    ExprP literal_call(ExprP number, std::string_view suffix, Span sp) {
+        ExprP callee = mk(EK::Name, sp);
+        callee->s1 = "operator\"\"" + std::string(suffix);
+        ExprP call = mk(EK::Call, sp);
+        call->a = std::move(callee);
+        call->args.push_back(std::move(number));
+        return call;
+    }
+
     ExprP primary() {
         Span sp = span();
         const Token& t = peek();
@@ -3163,6 +3206,11 @@ private:
                 ExprP e = mk(EK::Int, sp);
                 e->ival = t.ival;
                 e->suf = t.suf;
+                if (!t.udl.empty()) {  // `10ms`: `operator""ms(10ull)`
+                    e->suf.is_unsigned = true;
+                    e->suf.longs = 2;
+                    return literal_call(std::move(e), bump().udl, sp);
+                }
                 bump();
                 return e;
             }
@@ -3170,6 +3218,7 @@ private:
                 ExprP e = mk(EK::Float, sp);
                 e->fval = t.fval;
                 e->flag = t.fsuf;
+                if (!t.udl.empty()) return literal_call(std::move(e), bump().udl, sp);
                 bump();
                 return e;
             }
@@ -3302,8 +3351,17 @@ private:
         }
         if (is_alias(peek()) && (peek(1).is_p(P::LParen) || peek(1).is_p(P::LBrace) || peek(1).is_p(P::Lt))) {
             // functional cast or construction through an alias: `Int(x)`, `Vec<int>{1, 2}`
+            std::string an(peek().text);
+            AType aty = base_type(false).first;
+            if (eat(P::ColonColon)) {  // `ratio_divide<A, B>::den`: a static member of the instance
+                ExprP e = mk(EK::Scoped, sp);
+                e->s1 = an;
+                e->set_type(aty);
+                e->s2 = fn_name().display();
+                return e;
+            }
             ExprP e = mk(EK::Construct, sp);
-            e->set_type(base_type(false).first);
+            e->set_type(aty);
             e->flag = at(P::LBrace);
             if (e->flag) {
                 e->args = brace_list();
@@ -3311,6 +3369,16 @@ private:
                 expect(P::LParen);
                 e->args = call_args();
             }
+            return e;
+        }
+        if (is_alias(peek()) && peek(1).is_p(P::ColonColon) && find_alias(peek().text)->tparams.empty()) {
+            // `using M = ratio_multiply<A, B>; M::num`: a static member of the aliased type
+            ExprP e = mk(EK::Scoped, sp);
+            AType at = find_alias(peek().text)->ty;
+            e->s1 = bump().text;
+            e->set_type(at);
+            bump();  // ::
+            e->s2 = fn_name().display();
             return e;
         }
         if (is_type_param(peek()) && peek(1).is_p(P::ColonColon)) {  // `T::value`: a static member of `T`

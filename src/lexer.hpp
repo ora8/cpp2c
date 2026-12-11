@@ -136,6 +136,7 @@ struct Token {
     P p{};
     IntSuffix suf;         // Int
     bool fsuf = false;     // Float with `f` suffix
+    std::string_view udl;  // Int, Float: the suffix of a user-defined literal (`10ms`, `5_km`)
     bool bol = false;      // first token of a line
     bool space = false;    // whitespace before it
 

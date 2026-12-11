@@ -327,9 +327,20 @@ private:
                 break;
             }
         }
+        // `10ms`, `2.5_km`: a suffix that is not one of C++'s calls `operator""ms`
+        auto user_suffix = [&](auto standard) {
+            if (!is_alnum(peek()) && peek() != '_') return;
+            size_t n = 0;
+            while (is_alnum(peek(n)) || peek(n) == '_') ++n;
+            std::string_view s(src_.data() + pos_, n);
+            if (standard(s)) return;
+            t.udl = s;
+            for (size_t i = 0; i < n; ++i) bump();
+        };
         if (is_float) {
             t.kind = TokKind::Float;
-            if (peek() == 'f' || peek() == 'F') {
+            user_suffix([](std::string_view s) { return s == "f" || s == "F"; });
+            if (t.udl.empty() && (peek() == 'f' || peek() == 'F')) {
                 bump();
                 t.fsuf = true;
             }
@@ -358,6 +369,20 @@ private:
         t.kind = TokKind::Int;
         t.ival = v;
         t.suf.non_decimal = radix != 10;
+        if (radix == 10)
+            user_suffix([](std::string_view s) {
+                size_t u = 0, l = 0;
+                for (char c : s) {
+                    if (c == 'u' || c == 'U')
+                        ++u;
+                    else if (c == 'l' || c == 'L')
+                        ++l;
+                    else
+                        return false;
+                }
+                return u <= 1 && l <= 2;
+            });
+        if (!t.udl.empty()) return;
         for (;;) {
             char c = peek();
             if ((c == 'u' || c == 'U') && !t.suf.is_unsigned) {

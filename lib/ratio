@@ -1,0 +1,109 @@
+// <ratio> of cpp2c: `std::ratio<N, D>` and its arithmetic at compile time, written in the C++
+// subset that cpp2c itself translates. As in libstdc++ the numbers are `intmax_t` (`long`);
+// `num` and `den` are reduced, `den` is positive.
+#pragma once
+
+using intmax_t = long;
+using uintmax_t = unsigned long;
+
+constexpr intmax_t __ratio_abs(intmax_t a) {
+    return a < 0 ? -a : a;
+}
+constexpr intmax_t __ratio_gcd(intmax_t a, intmax_t b) {
+    return b == 0 ? __ratio_abs(a) : __ratio_gcd(b, a % b);
+}
+constexpr intmax_t __ratio_sign(intmax_t a) {
+    return a < 0 ? -1 : 1;
+}
+
+template <intmax_t N, intmax_t D = 1>
+struct ratio {
+    static_assert(D != 0, "denominator cannot be zero");
+    static constexpr intmax_t num = __ratio_sign(D) * N / __ratio_gcd(N, D);
+    static constexpr intmax_t den = __ratio_abs(D) / __ratio_gcd(N, D);
+    using type = ratio<num, den>;
+};
+
+template <typename R1, typename R2>
+struct __ratio_multiply {
+    static constexpr intmax_t g1 = __ratio_gcd(R1::num, R2::den);
+    static constexpr intmax_t g2 = __ratio_gcd(R2::num, R1::den);
+    using type = ratio<(R1::num / g1) * (R2::num / g2), (R1::den / g2) * (R2::den / g1)>;
+};
+template <typename R1, typename R2>
+struct __ratio_divide {
+    static_assert(R2::num != 0, "division by 0");
+    using type = typename __ratio_multiply<R1, ratio<R2::den, R2::num>>::type;
+};
+template <typename R1, typename R2>
+struct __ratio_add {
+    static constexpr intmax_t g = __ratio_gcd(R1::den, R2::den);
+    using type = ratio<R1::num*(R2::den / g) + R2::num*(R1::den / g), R1::den / g * R2::den>;
+};
+template <typename R1, typename R2>
+struct __ratio_subtract {
+    using type = typename __ratio_add<R1, ratio<-R2::num, R2::den>>::type;
+};
+
+template <typename R1, typename R2>
+using ratio_multiply = typename __ratio_multiply<R1, R2>::type;
+template <typename R1, typename R2>
+using ratio_divide = typename __ratio_divide<R1, R2>::type;
+template <typename R1, typename R2>
+using ratio_add = typename __ratio_add<R1, R2>::type;
+template <typename R1, typename R2>
+using ratio_subtract = typename __ratio_subtract<R1, R2>::type;
+
+template <typename R1, typename R2>
+struct ratio_equal {
+    static constexpr bool value = R1::num == R2::num && R1::den == R2::den;
+};
+template <typename R1, typename R2>
+struct ratio_not_equal {
+    static constexpr bool value = !(R1::num == R2::num && R1::den == R2::den);
+};
+template <typename R1, typename R2>
+struct ratio_less {  // (cross products: they may overflow for very large values, unlike libstdc++)
+    static constexpr bool value = R1::num * R2::den < R2::num * R1::den;
+};
+template <typename R1, typename R2>
+struct ratio_less_equal {
+    static constexpr bool value = !(R2::num * R1::den < R1::num * R2::den);
+};
+template <typename R1, typename R2>
+struct ratio_greater {
+    static constexpr bool value = R2::num * R1::den < R1::num * R2::den;
+};
+template <typename R1, typename R2>
+struct ratio_greater_equal {
+    static constexpr bool value = !(R1::num * R2::den < R2::num * R1::den);
+};
+template <typename R1, typename R2>
+constexpr bool ratio_equal_v = R1::num == R2::num && R1::den == R2::den;
+template <typename R1, typename R2>
+constexpr bool ratio_not_equal_v = !(R1::num == R2::num && R1::den == R2::den);
+template <typename R1, typename R2>
+constexpr bool ratio_less_v = R1::num * R2::den < R2::num * R1::den;
+template <typename R1, typename R2>
+constexpr bool ratio_less_equal_v = !(R2::num * R1::den < R1::num * R2::den);
+template <typename R1, typename R2>
+constexpr bool ratio_greater_v = R2::num * R1::den < R1::num * R2::den;
+template <typename R1, typename R2>
+constexpr bool ratio_greater_equal_v = !(R1::num * R2::den < R2::num * R1::den);
+
+using atto = ratio<1, 1000000000000000000>;
+using femto = ratio<1, 1000000000000000>;
+using pico = ratio<1, 1000000000000>;
+using nano = ratio<1, 1000000000>;
+using micro = ratio<1, 1000000>;
+using milli = ratio<1, 1000>;
+using centi = ratio<1, 100>;
+using deci = ratio<1, 10>;
+using deca = ratio<10, 1>;
+using hecto = ratio<100, 1>;
+using kilo = ratio<1000, 1>;
+using mega = ratio<1000000, 1>;
+using giga = ratio<1000000000, 1>;
+using tera = ratio<1000000000000, 1>;
+using peta = ratio<1000000000000000, 1>;
+using exa = ratio<1000000000000000000, 1>;

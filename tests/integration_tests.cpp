@@ -3380,6 +3380,218 @@ TEST(unsigned_and_infinite_constants) {
              )cpp");
 }
 
+TEST(chrono) {
+    like_gpp("chrono",
+             R"cpp(#include <chrono>
+#include <iostream>
+#include <type_traits>
+
+                   using namespace std::chrono_literals;
+
+                   int main() {
+                       std::chrono::seconds s(90);
+                       std::chrono::milliseconds ms = s;
+                       auto m = std::chrono::duration_cast<std::chrono::minutes>(s);
+                       std::cout << s.count() << " " << ms.count() << " " << m.count() << "\n";
+                       std::cout << s << " " << ms << " " << m << " " << std::chrono::hours(2) << " "
+                                 << std::chrono::microseconds(3) << "\n";
+                       auto sum = 1s + 250ms;
+                       std::cout << sum << " " << std::is_same_v<decltype(sum), std::chrono::milliseconds> << "\n";
+                       auto mixed = 2min + 3s - 500ms;
+                       std::cout << mixed << " " << (mixed * 2) << " " << (3 * mixed) << " " << (mixed / 4)
+                                 << " " << (mixed % 7) << "\n";
+                       std::cout << (1h / 1min) << " " << (90s / 1min) << " " << (90s % 1min) << "\n";
+                       std::cout << (1s == 1000ms) << (1s < 999ms) << (1min > 59s) << (2h >= 120min) << (5ns != 5us) << "\n";
+                       std::chrono::duration<double> half = 1500ms;
+                       std::cout << half.count() << " " << half << " " << 2.5s << " " << 1.5h << "\n";
+                       std::chrono::duration<double, std::milli> fms = 1.25s;
+                       std::cout << fms << "\n";
+                       std::cout << std::chrono::duration_cast<std::chrono::seconds>(1999ms) << " "
+                                 << std::chrono::duration_cast<std::chrono::seconds>(-1999ms) << " "
+                                 << std::chrono::floor<std::chrono::seconds>(-1999ms) << " "
+                                 << std::chrono::ceil<std::chrono::seconds>(1001ms) << " "
+                                 << std::chrono::round<std::chrono::seconds>(1500ms) << " "
+                                 << std::chrono::round<std::chrono::seconds>(2500ms) << " "
+                                 << std::chrono::round<std::chrono::seconds>(2501ms) << " "
+                                 << std::chrono::abs(-3s) << "\n";
+                       std::chrono::duration<int, std::ratio<1, 3>> third(2);
+                       std::chrono::duration<long, std::ratio<60, 7>> odd(1);
+                       std::chrono::duration<long, std::kilo> ks(4);
+                       std::cout << third << " " << odd << " " << ks << " " << std::chrono::days(1) << " "
+                                 << std::chrono::weeks(1) << " "
+                                 << std::chrono::duration_cast<std::chrono::hours>(std::chrono::weeks(1))
+                                 << "\n";
+                       auto d = 10s;
+                       d += 5s;
+                       d -= 2s;
+                       d *= 3;
+                       d /= 2;
+                       ++d;
+                       d--;
+                       std::cout << d << " " << -d << " " << std::chrono::seconds::zero() << " "
+                                 << std::chrono::milliseconds::max().count() << "\n";
+                       constexpr auto c = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::seconds(3));
+                       std::cout << c << "\n";
+                       static_assert(std::chrono::treat_as_floating_point_v<double>);
+                       static_assert(std::is_same_v<std::chrono::seconds::period, std::ratio<1>>);
+
+                       using namespace std::chrono;
+                       auto t0 = steady_clock::now();
+                       auto t1 = steady_clock::now();
+                       auto elapsed = t1 - t0;
+                       std::cout << (elapsed >= 0ns) << (t1 >= t0) << steady_clock::is_steady << system_clock::is_steady << "\n";
+                       auto now = system_clock::now();
+                       auto secs = duration_cast<seconds>(now.time_since_epoch()).count();
+                       std::cout << (secs > 1700000000) << "\n";
+                       time_point<system_clock, seconds> epoch;
+                       auto later = epoch + 90min;
+                       std::cout << later.time_since_epoch() << " " << (later - epoch) << " "
+                                 << (later > epoch) << " " << time_point_cast<hours>(later).time_since_epoch()
+                                 << " " << floor<hours>(later).time_since_epoch() << " "
+                                 << ceil<hours>(later).time_since_epoch() << "\n";
+                       sys_seconds day2{seconds(86400)};
+                       std::cout << duration_cast<days>(day2.time_since_epoch()) << " "
+                                 << (day2 - 1h).time_since_epoch() << "\n";
+                       milliseconds total{};
+                       for (auto part : {100ms, 250ms, 1000ms}) total += part;
+                       std::cout << total << " " << duration_cast<duration<double>>(total).count() << "\n";
+                   }
+             )cpp");
+}
+
+TEST(ratio) {
+    like_gpp(
+        "ratio",
+        R"cpp(#include <iostream>
+#include <ratio>
+#include <type_traits>
+              int main() {
+                  using R = std::ratio<10, -4>;
+                  std::cout << R::num << "/" << R::den << "\n";
+                  using M = std::ratio_multiply<std::milli, std::ratio<60>>;
+                  using D = std::ratio_divide<std::ratio<1, 3>, std::ratio<2, 9>>;
+                  using A = std::ratio_add<std::ratio<1, 6>, std::ratio<1, 4>>;
+                  using S = std::ratio_subtract<std::ratio<1, 6>, std::ratio<1, 4>>;
+                  std::cout << M::num << "/" << M::den << " " << D::num << "/" << D::den << " " << A::num
+                            << "/" << A::den << " " << S::num << "/" << S::den << "\n";
+                  std::cout
+                      << std::ratio_less_v<std::milli,
+                                           std::micro> << std::ratio_less<std::micro, std::milli>::value
+                      << std::ratio_equal_v<
+                             std::ratio<2, 4>,
+                             std::ratio<
+                                 1,
+                                 2>> << std::ratio_greater_equal_v<std::kilo, std::kilo> << std::ratio_not_equal<std::deci, std::centi>::value
+                      << "\n";
+                  std::cout << std::is_same_v<std::ratio<2, 4>::type,
+                                              std::ratio<1, 2>> << std::is_same_v<M, std::ratio<3, 50>> << " "
+                            << std::nano::den << " " << std::exa::num << " " << std::atto::den << "\n";
+                  static_assert(std::ratio<6, 8>::num == 3);
+              }
+        )cpp");
+}
+
+TEST(user_defined_literals) {
+    like_gpp("user_defined_literals",
+             R"cpp(#include <iostream>
+#include <string>
+                   namespace units {
+                   struct Meters {
+                       double v;
+                   };
+                   inline namespace literals {
+                   Meters operator""_m(unsigned long long v) {
+                       return Meters{static_cast<double>(v)};
+                   }
+                   Meters operator""_m(long double v) {
+                       return Meters{static_cast<double>(v)};
+                   }
+                   Meters operator""_km(unsigned long long v) {
+                       return Meters{v * 1000.0};
+                   }
+                   }  // namespace literals
+                   }  // namespace units
+                   constexpr unsigned long long operator""_kib(unsigned long long v) {
+                       return v * 1024;
+                   }
+                   static_assert(4_kib == 4096);
+                   int main() {
+                       using namespace units::literals;
+                       auto a = 5_m;
+                       auto b = 2.5_m;
+                       auto c = 3_km;
+                       std::cout << a.v << " " << b.v << " " << c.v << " " << 2_kib << " " << 1'000_m .v << "\n";
+                   }
+             )cpp");
+}
+
+TEST(alias_members_and_forward_defaults) {
+    like_gpp("alias_members_and_forward_defaults",
+             R"cpp(#include <iostream>
+                   template <typename T, int N = 3>
+                   struct Buf;
+                   template <typename T, int N>
+                   struct Buf {
+                       T data[N];
+                       static constexpr int size = N;
+                   };
+                   template <long A, long B>
+                   struct Pair {
+                       static constexpr long first = A;
+                       static constexpr long second = B;
+                       static constexpr long sum = A + B;
+                       using swapped = Pair<second, first>;
+                   };
+                   template <typename P>
+                   struct Swap {
+                       using type = Pair<P::second, P::first>;
+                   };
+                   template <typename P>
+                   using swap_t = typename Swap<P>::type;
+                   int main() {
+                       Buf<int> b{};
+                       using P = Pair<1, 2>;
+                       using Q = swap_t<P>;
+                       std::cout << Buf<char>::size << sizeof(b.data) / sizeof(int) << " " << P::sum << " "
+                                 << Q::first << Q::second << " " << swap_t<Q>::first << "\n";
+                   }
+             )cpp");
+}
+
+TEST(alias_scoped_members) {
+    like_gpp("alias_scoped_members",
+             R"cpp(#include <iostream>
+#include <type_traits>
+                   constexpr long long gcd_(long long a, long long b) {
+                       return b == 0 ? (a < 0 ? -a : a) : gcd_(b, a % b);
+                   }
+                   template <long long N, long long D = 1>
+                   struct Ratio {
+                       static constexpr long long num = N / gcd_(N, D) * (D < 0 ? -1 : 1);
+                       static constexpr long long den = D / gcd_(N, D) * (D < 0 ? -1 : 1);
+                       using type = Ratio<num, den>;
+                   };
+                   template <typename R1, typename R2>
+                   struct RatioMul {
+                       static constexpr long long g1 = gcd_(R1::num, R2::den);
+                       static constexpr long long g2 = gcd_(R2::num, R1::den);
+                       using type = Ratio<(R1::num / g1) * (R2::num / g2), (R1::den / g2) * (R2::den / g1)>;
+                   };
+                   template <typename R1, typename R2>
+                   using ratio_multiply = typename RatioMul<R1, R2>::type;
+                   template <typename R1, typename R2>
+                   struct CommonP {
+                       using type = Ratio<gcd_(R1::num, R2::num), (R1::den / gcd_(R1::den, R2::den)) * R2::den>;
+                   };
+                   int main() {
+                       using M = ratio_multiply<Ratio<1, 1000>, Ratio<60>>;
+                       std::cout << M::num << "/" << M::den << " " << Ratio<10, 4>::num << "/" << Ratio<10, 4>::den << "\n";
+                       using C = typename CommonP<Ratio<1, 1000>, Ratio<1>>::type;
+                       std::cout << C::num << "/" << C::den << " " << std::is_same_v<Ratio<2, 4>::type, Ratio<1, 2>> << "\n";
+                   }
+             )cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>
