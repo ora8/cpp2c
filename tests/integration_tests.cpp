@@ -4169,6 +4169,99 @@ TEST(futures_promises_and_async) {
              )cpp");
 }
 
+TEST(shared_mutex_and_shared_lock) {
+    like_gpp("shared_mutex_and_shared_lock",
+             R"cpp(#include <chrono>
+#include <iostream>
+#include <map>
+#include <mutex>
+#include <shared_mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+                   using namespace std::chrono_literals;
+
+                   class Registry {
+                   public:
+                       void put(const std::string& k, int v) {
+                           std::unique_lock lock(m_);
+                           data_[k] = v;
+                       }
+                       int get(const std::string& k) const {
+                           std::shared_lock lock(m_);
+                           auto it = data_.find(k);
+                           return it == data_.end() ? -1 : it->second;
+                       }
+
+                   private:
+                       mutable std::shared_mutex m_;
+                       std::map<std::string, int> data_;
+                   };
+
+                   int main() {
+                       Registry r;
+                       std::vector<std::thread> ts;
+                       for (int w = 0; w < 2; ++w)
+                           ts.emplace_back([&r, w] {
+                               for (int i = 0; i < 200; ++i) r.put("k" + std::to_string(w), i);
+                           });
+                       long seen = 0;
+                       std::mutex seen_m;
+                       for (int rd = 0; rd < 4; ++rd)
+                           ts.emplace_back([&] {
+                               long local = 0;
+                               for (int i = 0; i < 200; ++i) local += r.get("k0") >= -1;
+                               std::lock_guard g(seen_m);
+                               seen += local;
+                           });
+                       for (auto& t : ts) t.join();
+                       std::cout << r.get("k0") << " " << r.get("k1") << " " << r.get("none") << " " << seen << "\n";
+
+                       std::shared_mutex sm;
+                       sm.lock_shared();
+                       std::cout << sm.try_lock_shared() << " " << sm.try_lock() << "\n";
+                       sm.unlock_shared();
+                       sm.unlock_shared();
+                       std::cout << sm.try_lock() << " " << sm.try_lock_shared() << "\n";
+                       sm.unlock();
+
+                       std::shared_lock<std::shared_mutex> l1(sm);
+                       std::shared_lock<std::shared_mutex> l2(sm, std::try_to_lock);
+                       std::cout << l1.owns_lock() << l2.owns_lock() << " " << (l1.mutex() == &sm) << "\n";
+                       l2.unlock();
+                       std::shared_lock<std::shared_mutex> l3(std::move(l1));
+                       std::cout << l1.owns_lock() << l3.owns_lock() << static_cast<bool>(l3) << "\n";
+                       l3.unlock();
+                       std::shared_lock<std::shared_mutex> l4(sm, std::defer_lock);
+                       std::cout << l4.owns_lock();
+                       l4.lock();
+                       std::cout << l4.owns_lock() << "\n";
+                       try {
+                           l4.lock();
+                       } catch (const std::system_error& e) {
+                           std::cout << "error " << e.what() << "\n";
+                       }
+                       l4.unlock();
+
+                       std::shared_timed_mutex tm;
+                       tm.lock();
+                       bool got = true;
+                       std::thread other([&] { got = tm.try_lock_shared_for(5ms); });
+                       other.join();
+                       std::cout << "timed " << got << " ";
+                       tm.unlock();
+                       std::thread other2([&] {
+                           got = tm.try_lock_for(5ms);
+                           if (got) tm.unlock();
+                       });
+                       other2.join();
+                       std::cout << got << " " << tm.try_lock_until(std::chrono::steady_clock::now() + 1ms) << "\n";
+                       tm.unlock();
+                   }
+             )cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

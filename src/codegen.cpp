@@ -702,6 +702,35 @@ static CPP_UNUSED bool cpp_cond_wait(void *c, void *m, long ns) {
     }
     return pthread_cond_timedwait(c, m, &ts) == 0;
 }
+/* std::shared_mutex: a read-write lock (shared: readers, exclusive: one writer) */
+static CPP_UNUSED void *cpp_rwlock_new(void) {
+    pthread_rwlock_t *l = malloc(sizeof *l);
+    if (!l) cpp_thread_oom();
+    pthread_rwlock_init(l, NULL);
+    return l;
+}
+static CPP_UNUSED void cpp_rwlock_free(void *l) {
+    pthread_rwlock_destroy(l);
+    free(l);
+}
+static CPP_UNUSED void cpp_rwlock_lock(void *l, bool shared) {
+    if (shared) pthread_rwlock_rdlock(l);
+    else pthread_rwlock_wrlock(l);
+}
+static CPP_UNUSED void cpp_rwlock_unlock(void *l) { pthread_rwlock_unlock(l); }
+/* ns < 0: only try; else wait at most ns nanoseconds. true: locked */
+static CPP_UNUSED bool cpp_rwlock_trylock(void *l, bool shared, long ns) {
+    if (ns < 0) return (shared ? pthread_rwlock_tryrdlock(l) : pthread_rwlock_trywrlock(l)) == 0;
+    struct timespec ts; /* POSIX: an absolute time on CLOCK_REALTIME */
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += ns / 1000000000L;
+    ts.tv_nsec += ns % 1000000000L;
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_sec++;
+        ts.tv_nsec -= 1000000000L;
+    }
+    return (shared ? pthread_rwlock_timedrdlock(l, &ts) : pthread_rwlock_timedwrlock(l, &ts)) == 0;
+}
 )";
 
 const char* const EXCEPTIONS = R"(

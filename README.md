@@ -164,7 +164,7 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
   `<array>`, `<atomic>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<deque>`, `<expected>`, `<future>`, `<limits>`,
-  `<list>`, `<map>`, `<mutex>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`,
+  `<list>`, `<map>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`,
   `<stack>`, `<span>`, `<string_view>`, `<thread>`, `<tuple>` and `<variant>` come from cpp2c's
   own library (see below). Other standard headers
   (`<ranges>`, `<regex>`, …) are reported as not supported.
@@ -854,6 +854,11 @@ try {
   `unique_lock` (`defer_lock`, `try_to_lock`, `adopt_lock`, `unlock`/`lock` again, move,
   `owns_lock`), `scoped_lock` with one or two mutexes, `std::lock(a, b)` (without deadlock),
   `once_flag` and `call_once`
+- `<shared_mutex>`: `shared_mutex` (a POSIX read-write lock: `lock`/`try_lock`/`unlock` exclusive,
+  `lock_shared`/`try_lock_shared`/`unlock_shared`), `shared_timed_mutex` (also `try_lock_for`,
+  `try_lock_until` and their `_shared` forms), `shared_lock` (as `unique_lock`, but shared;
+  `std::shared_lock lock(m);` deduces the mutex type); exclusively with `unique_lock`,
+  `lock_guard` or `scoped_lock`
 - `<condition_variable>`: `condition_variable` with `unique_lock<mutex>`: `wait` (also with a
   predicate), `wait_for`, `wait_until` (`cv_status`), `notify_one`, `notify_all`; it waits on the
   monotonic clock, as libstdc++
@@ -1178,9 +1183,9 @@ Not supported: the standard library apart from `<string>`, `<vector>`, `<initial
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
 `<atomic>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<deque>`, `<expected>`, `<future>`, `<limits>`,
-`<list>`, `<map>`, `<mutex>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<stack>`, `<span>`,
+`<list>`, `<map>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<stack>`, `<span>`,
 `<string_view>`, `<thread>`, `<tuple>` and `<variant>` (no `<ranges>`, `<algorithm>`,
-`<shared_mutex>`, `<latch>`, `<semaphore>`, `std::jthread`, …), the calendar and time zones of `<chrono>`,
+`<latch>`, `<semaphore>`, `std::jthread`, …), the calendar and time zones of `<chrono>`,
 `thread_local` objects (classes) and `thread_local` with an initializer that is not constant,
 conversion of `std::reference_wrapper` to `T&` (use `get()`; thread arguments are unwrapped),
 `std::atomic<T>` for classes, `atomic_ref`, `wait`/`notify` of atomics other than by spinning,

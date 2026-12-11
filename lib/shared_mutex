@@ -1,0 +1,139 @@
+// <shared_mutex> of cpp2c: `std::shared_mutex`, `std::shared_timed_mutex` and
+// `std::shared_lock`, written in the C++ subset that cpp2c itself translates. A shared mutex
+// owns a `pthread_rwlock_t` of the C runtime: many threads may hold it shared (readers), or
+// one exclusively (a writer). `unique_lock`, `lock_guard` and `scoped_lock` of <mutex> lock
+// it exclusively, `shared_lock` shared.
+#pragma once
+
+#include <chrono>
+#include <mutex>
+
+/// nanoseconds of a duration for the C runtime (at least 0)
+template <typename Rep, typename Period>
+long __lock_wait_ns(const chrono::duration<Rep, Period>& d) {
+    if (d <= d.zero()) return 0;
+    return chrono::duration_cast<chrono::nanoseconds>(d).count();
+}
+
+class shared_mutex {
+public:
+    shared_mutex() : l_(cpp_rwlock_new()) {}
+    shared_mutex(const shared_mutex&) = delete;
+    shared_mutex& operator=(const shared_mutex&) = delete;
+    ~shared_mutex() { cpp_rwlock_free(l_); }
+
+    void lock() { cpp_rwlock_lock(l_, false); }
+    bool try_lock() { return cpp_rwlock_trylock(l_, false, -1); }
+    void unlock() { cpp_rwlock_unlock(l_); }
+    void lock_shared() { cpp_rwlock_lock(l_, true); }
+    bool try_lock_shared() { return cpp_rwlock_trylock(l_, true, -1); }
+    void unlock_shared() { cpp_rwlock_unlock(l_); }
+    void* native_handle() { return l_; }
+
+protected:
+    void* l_;
+};
+
+/// a shared mutex that can also wait a limited time for the lock
+class shared_timed_mutex : public shared_mutex {
+public:
+    template <typename Rep, typename Period>
+    bool try_lock_for(const chrono::duration<Rep, Period>& d) {
+        return cpp_rwlock_trylock(l_, false, __lock_wait_ns(d));
+    }
+    template <typename Rep, typename Period>
+    bool try_lock_shared_for(const chrono::duration<Rep, Period>& d) {
+        return cpp_rwlock_trylock(l_, true, __lock_wait_ns(d));
+    }
+    template <typename Clock, typename Dur>
+    bool try_lock_until(const chrono::time_point<Clock, Dur>& t) {
+        return try_lock_for(t - Clock::now());
+    }
+    template <typename Clock, typename Dur>
+    bool try_lock_shared_until(const chrono::time_point<Clock, Dur>& t) {
+        return try_lock_shared_for(t - Clock::now());
+    }
+};
+
+/// as `unique_lock`, but locks shared (`lock_shared`, `unlock_shared`)
+template <typename M>
+class shared_lock {
+public:
+    using mutex_type = M;
+    shared_lock() : m_(nullptr), owns_(false) {}
+    explicit shared_lock(M& m) : m_(&m), owns_(false) {
+        m.lock_shared();
+        owns_ = true;
+    }
+    shared_lock(M& m, defer_lock_t) : m_(&m), owns_(false) {}
+    shared_lock(M& m, try_to_lock_t) : m_(&m), owns_(m.try_lock_shared()) {}
+    shared_lock(M& m, adopt_lock_t) : m_(&m), owns_(true) {}
+    template <typename Rep, typename Period>
+    shared_lock(M& m, const chrono::duration<Rep, Period>& d) : m_(&m), owns_(m.try_lock_shared_for(d)) {}
+    shared_lock(const shared_lock&) = delete;
+    shared_lock(shared_lock&& other) : m_(other.m_), owns_(other.owns_) {
+        other.m_ = nullptr;
+        other.owns_ = false;
+    }
+    ~shared_lock() {
+        if (owns_) m_->unlock_shared();
+    }
+    shared_lock& operator=(const shared_lock&) = delete;
+    shared_lock& operator=(shared_lock&& other) {
+        if (owns_) m_->unlock_shared();
+        m_ = other.m_;
+        owns_ = other.owns_;
+        other.m_ = nullptr;
+        other.owns_ = false;
+        return *this;
+    }
+
+    void lock() {
+        if (!m_) throw system_error("Operation not permitted");
+        if (owns_) throw system_error("Resource deadlock avoided");
+        m_->lock_shared();
+        owns_ = true;
+    }
+    bool try_lock() {
+        if (!m_) throw system_error("Operation not permitted");
+        if (owns_) throw system_error("Resource deadlock avoided");
+        owns_ = m_->try_lock_shared();
+        return owns_;
+    }
+    template <typename Rep, typename Period>
+    bool try_lock_for(const chrono::duration<Rep, Period>& d) {
+        if (!m_) throw system_error("Operation not permitted");
+        if (owns_) throw system_error("Resource deadlock avoided");
+        owns_ = m_->try_lock_shared_for(d);
+        return owns_;
+    }
+    void unlock() {
+        if (!owns_) throw system_error("Operation not permitted");
+        m_->unlock_shared();
+        owns_ = false;
+    }
+    M* release() {
+        M* m = m_;
+        m_ = nullptr;
+        owns_ = false;
+        return m;
+    }
+    void swap(shared_lock& other) {
+        M* m = m_;
+        bool o = owns_;
+        m_ = other.m_;
+        owns_ = other.owns_;
+        other.m_ = m;
+        other.owns_ = o;
+    }
+    bool owns_lock() const { return owns_; }
+    explicit operator bool() const { return owns_; }
+    M* mutex() const { return m_; }
+
+private:
+    M* m_;
+    bool owns_;
+};
+
+template <typename M>
+shared_lock(M&) -> shared_lock<M>;

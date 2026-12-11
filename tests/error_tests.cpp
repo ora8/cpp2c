@@ -660,7 +660,7 @@ TEST(containers) {
         "<utility>, <any>, <array>, <atomic>, <bitset>, <chrono>, <condition_variable>, <deque>, <expected>, "
         "<future>, "
         "<limits>, "
-        "<list>, <map>, <mutex>, <set>, "
+        "<list>, <map>, <mutex>, <set>, <shared_mutex>, "
         "<unordered_map>, "
         "<unordered_set>, "
         "<queue>, <ratio>, <stack>, <span>, <string_view>, <thread>, <tuple>, <variant> and some C headers");
@@ -786,6 +786,9 @@ TEST(span) {
            "the template arguments of `S` cannot be deduced from (int, double)");
     expect("template <typename T>\nstruct S { S(T a) {} };\nS(int) -> int;\nint main() {}",
            "a deduction guide must end in `-> S<...>`");
+    // <shared_mutex>
+    expect("#include <shared_mutex>\nint main() { std::shared_mutex a; std::shared_mutex b = a; }",
+           "`shared_mutex` cannot be copied (its copy constructor is deleted)");
     // <future>
     expect("#include <future>\nint main() { std::promise<int> p; auto f = p.get_future(); auto g = f; }",
            "`future<int>` cannot be copied (its copy constructor is deleted)");
