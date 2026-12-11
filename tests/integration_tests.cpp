@@ -2876,6 +2876,102 @@ TEST(to_string_and_snprintf) {
     )cpp");
 }
 
+TEST(any) {
+    like_gpp("any",
+             R"cpp(#include <any>
+#include <iostream>
+#include <map>
+#include <string>
+#include <vector>
+
+                   struct Noisy {
+                       int id;
+                       Noisy(int i) : id(i) { std::cout << "make " << id << "\n"; }
+                       Noisy(const Noisy& o) : id(o.id) { std::cout << "copy " << id << "\n"; }
+                       ~Noisy() { std::cout << "drop " << id << "\n"; }
+                   };
+
+                   struct Point {
+                       int x, y;
+                   };
+
+                   std::string describe(const std::any& a) {
+                       if (!a.has_value()) return "empty";
+                       if (const int* i = std::any_cast<int>(&a)) return "int " + std::to_string(*i);
+                       if (const double* d = std::any_cast<double>(&a)) return "double " + std::to_string(*d);
+                       if (const std::string* s = std::any_cast<std::string>(&a)) return "string " + *s;
+                       if (const char* const* c = std::any_cast<const char*>(&a)) return std::string("chars"
+                                                                                                     " ") + *c;
+                       if (std::any_cast<Point>(&a)) return "point";
+                       return "other";
+                   }
+
+                   int main() {
+                       std::any a;
+                       std::cout << a.has_value() << " " << describe(a) << "\n";
+                       a = 42;
+                       std::cout << a.has_value() << " " << describe(a) << " " << std::any_cast<int>(a) << "\n";
+                       a = 2.5;
+                       std::cout << describe(a) << "\n";
+                       a = std::string("text");
+                       std::cout << describe(a) << " " << std::any_cast<std::string&>(a).size() << "\n";
+                       std::any_cast<std::string&>(a) += "!";
+                       std::cout << std::any_cast<const std::string&>(a) << "\n";
+                       a = "literal";
+                       std::cout << describe(a) << "\n";
+                       a = Point{3, 4};
+                       std::cout << describe(a) << " " << std::any_cast<Point>(a).y << "\n";
+
+                       try {
+                           std::any_cast<int>(a);
+                       } catch (const std::bad_any_cast& e) {
+                           std::cout << "caught: " << e.what() << "\n";
+                       }
+                       try {
+                           std::any empty;
+                           std::any_cast<double>(empty);
+                       } catch (const std::bad_cast& e) {
+                           std::cout << "caught as bad_cast: " << e.what() << "\n";
+                       }
+                       std::cout << (std::any_cast<int>(&a) == nullptr) << "\n";
+
+                       std::vector<std::any> bag = {1, std::string("two"), 3.0, 'c'};
+                       for (const auto& x : bag) std::cout << describe(x) << "; ";
+                       std::cout << "\n";
+
+                       std::any b = a;
+                       a.reset();
+                       std::cout << a.has_value() << b.has_value() << std::any_cast<Point&>(b).x << "\n";
+                       a.swap(b);
+                       std::cout << a.has_value() << b.has_value() << "\n";
+
+                       std::any c = std::make_any<std::string>(3, 'z');
+                       std::cout << std::any_cast<std::string>(c) << "\n";
+                       std::string& s = c.emplace<std::string>("emplaced");
+                       s += "?";
+                       std::cout << std::any_cast<std::string>(c) << "\n";
+
+                       std::map<std::string, std::any> props;
+                       props["width"] = 10;
+                       props["title"] = std::string("window");
+                       props["ratio"] = 1.5;
+                       for (const auto& [k, v] : props) std::cout << k << "=" << describe(v) << " ";
+                       std::cout << "\n";
+
+                       {
+                           std::any n = Noisy(1);
+                           std::any m = n;
+                           n = 5;
+                           std::cout << "switched\n";
+                           m.emplace<Noisy>(2);
+                           std::cout << "end of block\n";
+                       }
+                       const std::any ca = 7;
+                       std::cout << std::any_cast<int>(ca) + 1 << *std::any_cast<int>(&ca) << "\n";
+                   }
+             )cpp");
+}
+
 TEST(tuple) {
     like_gpp("tuple",
              R"cpp(#include <iostream>

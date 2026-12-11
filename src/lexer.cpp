@@ -68,7 +68,7 @@ constexpr KwEntry KEYWORDS[] = {
 };
 
 constexpr std::string_view UNSUPPORTED[] = {
-    "co_await", "co_return", "co_yield", "thread_local", "asm",
+    "co_await", "co_return", "co_yield", "thread_local", "asm", "typeid",
 };
 
 struct PEntry {

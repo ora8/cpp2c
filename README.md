@@ -162,10 +162,10 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `#include <file>` searches in the `-I` paths. Known standard headers (`<iostream>`,
   `<cmath>`, …) are skipped, the library is built in. `<string>`, `<vector>`,
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
-  `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<array>`,
-  `<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`,
+  `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
+  `<array>`, `<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`,
   `<stack>`, `<span>`, `<string_view>`, `<tuple>` and `<variant>` come from cpp2c's own library
-  (see below). Other standard headers (`<any>`, `<chrono>`, …) are reported as not supported.
+  (see below). Other standard headers (`<chrono>`, `<ranges>`, …) are reported as not supported.
 - `#pragma once` and classic include guards
 - `#define` / `#undef` for object-like and function-like macros, with `#` (stringizing), `##`
   (pasting) and `__VA_ARGS__`. Recursion is prevented with "hide sets" as in the standard
@@ -781,6 +781,13 @@ try {
 - `<optional>`: `optional<T>` with the value inside the object (an anonymous union, placement
   `new` and an explicit destructor call `value_.~T()`), `nullopt`, `has_value`, `value`,
   `value_or`, `*`, `->`, `emplace`, `reset`, comparisons, `make_optional`
+- `<any>`: `any` with type erasure through a virtual class: it owns a heap object
+  `__any_holder<T>` that holds the value and copies itself; `any_cast<T>` checks the type with
+  `dynamic_cast`. Construction and assignment from any copyable value (an array is stored as a
+  pointer, as in C++), `has_value`, `reset`, `swap`, `emplace<T>`, `make_any<T>`,
+  `any_cast<T>(a)` (also `T&` and `const T&`; `bad_any_cast` with libstdc++'s message) and
+  `any_cast<T>(&a)` (`nullptr` for another type). No `type()`, since cpp2c has no `typeid`; and
+  no small-object optimization (every value is on the heap).
 - `<tuple>`: `tuple<Ts...>` as a recursive struct `{ T0 head; __tstore<T1, …> tail; }`,
   construction from values (converted to the element types), from a `pair` and from another
   tuple, `make_tuple`, `tie` (a tuple of references; `std::ignore` drops a value),
@@ -1083,7 +1090,8 @@ Not supported: the standard library apart from `<string>`, `<vector>`, `<initial
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
 `<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`,
-`<stack>`, `<span>`, `<string_view>`, `<tuple>` and `<variant>` (no `<any>`, `<chrono>`, `<algorithm>`, …),
+`<stack>`, `<span>`, `<string_view>`, `<tuple>` and `<variant>` (no `<chrono>`, `<ranges>`, `<algorithm>`, …),
+`typeid` and `any::type()`,
 `forward_as_tuple`, class template argument deduction (`std::tuple t{1, 2.0};`),
 `visit` with more than one variant, the `overloaded` pattern (multiple inheritance),
 function pointer types,

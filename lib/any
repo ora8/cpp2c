@@ -1,0 +1,117 @@
+// <any> of cpp2c: `std::any`, `std::any_cast`, `std::make_any` and `std::bad_any_cast`,
+// written in the C++ subset that cpp2c itself translates.
+//
+// Type erasure through a virtual class: an `any` owns a heap object `__any_holder<T>`
+// (derived from `__any_base`) that holds the value and can copy itself (`clone`).
+// `any_cast<T>` checks the type with `dynamic_cast<__any_holder<T>*>`. Without `typeid`
+// in cpp2c there is no `type()`.
+#pragma once
+
+#include <type_traits>
+#include <typeinfo>
+
+class bad_any_cast : public bad_cast {
+public:
+    const char* what() const override { return "bad any_cast"; }
+};
+
+struct __any_base {
+    virtual ~__any_base() {}
+    virtual __any_base* clone() const = 0;
+};
+
+struct __any_emplace {};
+
+template <typename T>
+struct __any_holder : __any_base {
+    T value;
+    explicit __any_holder(const T& v) : value(v) {}
+    template <typename... Args>
+    __any_holder(__any_emplace, const Args&... args) : value(args...) {}
+    __any_base* clone() const override { return new __any_holder(value); }
+};
+
+class any {
+public:
+    any() : p_(nullptr) {}
+    any(const any& other) : p_(other.p_ ? other.p_->clone() : nullptr) {}
+    /// any value (an array as a pointer to its first element, as in C++)
+    template <typename T>
+        requires(!__is_same(decay_t<T>, any))
+    any(const T& v) : p_(new __any_holder<decay_t<T>>(v)) {}
+    ~any() { reset(); }
+
+    any& operator=(const any& other) {
+        if (this != &other) {
+            __any_base* copy = other.p_ ? other.p_->clone() : nullptr;
+            reset();
+            p_ = copy;
+        }
+        return *this;
+    }
+    template <typename T>
+        requires(!__is_same(decay_t<T>, any))
+    any& operator=(const T& v) {
+        __any_base* p = new __any_holder<decay_t<T>>(v);
+        reset();
+        p_ = p;
+        return *this;
+    }
+
+    bool has_value() const { return p_ != nullptr; }
+    void reset() {
+        delete p_;
+        p_ = nullptr;
+    }
+    void swap(any& other) {
+        __any_base* p = p_;
+        p_ = other.p_;
+        other.p_ = p;
+    }
+    /// a new `T` from `args`, in place of the old value
+    template <typename T, typename... Args>
+    T& emplace(const Args&... args) {
+        reset();
+        __any_holder<T>* h = new __any_holder<T>(__any_emplace(), args...);
+        p_ = h;
+        return h->value;
+    }
+
+    __any_base* p_;  // for `any_cast`; `nullptr`: empty
+};
+
+template <typename T, typename... Args>
+any make_any(const Args&... args) {
+    any a;
+    a.template emplace<T>(args...);
+    return a;
+}
+
+/// a pointer to the value if `a` holds a `T`, else `nullptr`
+template <typename T>
+T* any_cast(any* a) {
+    if (a == nullptr || a->p_ == nullptr) return nullptr;
+    __any_holder<T>* h = dynamic_cast<__any_holder<T>*>(a->p_);
+    return h ? &h->value : nullptr;
+}
+template <typename T>
+const T* any_cast(const any* a) {
+    if (a == nullptr || a->p_ == nullptr) return nullptr;
+    const __any_holder<T>* h = dynamic_cast<const __any_holder<T>*>(a->p_);
+    return h ? &h->value : nullptr;
+}
+
+/// the value as a `T` (`any_cast<int>(a)`, `any_cast<string&>(a)`): `bad_any_cast` if `a`
+/// does not hold a `remove_cvref_t<T>`
+template <typename T>
+T any_cast(any& a) {
+    remove_cvref_t<T>* p = any_cast<remove_cvref_t<T>>(&a);
+    if (p == nullptr) throw bad_any_cast();
+    return *p;
+}
+template <typename T>
+T any_cast(const any& a) {
+    const remove_cvref_t<T>* p = any_cast<remove_cvref_t<T>>(&a);
+    if (p == nullptr) throw bad_any_cast();
+    return *p;
+}
