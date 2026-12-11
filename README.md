@@ -887,6 +887,9 @@ try {
   `memory_order_relaxed`, …), `is_lock_free`, `is_always_lock_free`, `wait` (by yielding);
   `atomic_flag` (`test_and_set`, `clear`, `test`), `atomic_thread_fence`, `atomic_signal_fence`,
   `atomic_load`, `atomic_fetch_add`, …. In C these are GCC's `__atomic_…` builtins (gcc, clang).
+  `atomic_ref<T>` (C++20) does the same operations on an ordinary object
+  (`std::atomic_ref<long>(s.hits)++`); its copies refer to the same object,
+  `required_alignment`
 - `<future>`: `promise<T>` (`get_future`, `set_value`, `set_exception`), `future<T>` (`get`,
   which throws the exception of the other thread again, `valid`, `wait`, `wait_for`,
   `wait_until` with `future_status`, `share`), `shared_future<T>` (copies, `get` as `const T&`),
@@ -1081,7 +1084,7 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
   converts implicitly: `bool b = bits[0];`, `bits[0] + 1`, `std::cout << bits[0]`); prefix `++x` calls `operator++()`, postfix `x++` calls `operator++(int)`,
   conversion operators `operator T()` to a number, enum or pointer (`operator double()`,
   `operator const char*()`, `operator T()` in a class template, also `explicit` for
-  `static_cast`): used for initialization, arguments, built-in operators (`counter + 1`, `-x`),
+  `static_cast`, `(int)x` and `int(x)`): used for initialization, arguments, built-in operators (`counter + 1`, `-x`),
   conditions and `std::cout << x`; one per class apart from `operator bool`
   so classes can be iterators (also in range-based `for`)
 
@@ -1206,7 +1209,7 @@ Not supported: the standard library apart from `<string>`, `<vector>`, `<initial
 `<algorithm>`, …), the calendar and time zones of `<chrono>`,
 `thread_local` objects (classes) and `thread_local` with an initializer that is not constant,
 conversion of `std::reference_wrapper` to `T&` (use `get()`; thread arguments are unwrapped),
-`std::atomic<T>` for classes, `atomic_ref`, `wait`/`notify` of atomics other than by spinning,
+`std::atomic<T>` and `atomic_ref<T>` for classes, `wait`/`notify` of atomics other than by spinning,
 static local objects are not initialized thread-safely,
 `long double` (only as the parameter of a literal operator, where it is `double`),
 string literals with a suffix (`"abc"s`),

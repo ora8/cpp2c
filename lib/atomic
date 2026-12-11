@@ -1,7 +1,8 @@
-// <atomic> of cpp2c: `std::atomic<T>` for numbers, `bool`, enums and pointers, `std::atomic_flag`
-// and the fences, written in the C++ subset that cpp2c itself translates. The operations are
-// GCC's atomic builtins (`__atomic_load`, `__atomic_fetch_add`, …), which gcc and clang
-// translate to the processor's atomic instructions; `memory_order` has their numbering.
+// <atomic> of cpp2c: `std::atomic<T>` and `std::atomic_ref<T>` for numbers, `bool`, enums and
+// pointers, `std::atomic_flag` and the fences, written in the C++ subset that cpp2c itself
+// translates. The operations are GCC's atomic builtins (`__atomic_load`, `__atomic_fetch_add`,
+// …), which gcc and clang translate to the processor's atomic instructions; `memory_order` has
+// their numbering.
 #pragma once
 
 #include <bits/thread>
@@ -173,6 +174,123 @@ public:
 
 private:
     bool v_;
+};
+
+/// C++20: atomic operations on an object that is not an `atomic` (`int x; atomic_ref<int>(x)++`).
+/// It refers to the object (a pointer), so copies refer to the same one; as long as some
+/// `atomic_ref` to an object exists, the object must be accessed only through `atomic_ref`s.
+template <typename T>
+class atomic_ref {
+    static_assert(is_arithmetic_v<T> || is_enum_v<T> || is_pointer_v<T>,
+                  "cpp2c's std::atomic_ref<T> needs a number, bool, enum or pointer type");
+
+public:
+    using value_type = T;
+    using difference_type = typename __atom_difference<T>::type;
+    static constexpr bool is_always_lock_free = sizeof(T) <= 8;
+    static constexpr size_t required_alignment = sizeof(T);
+
+    explicit atomic_ref(T& obj) : p_(&obj) {}
+    atomic_ref(const atomic_ref& other) : p_(other.p_) {}
+    atomic_ref& operator=(const atomic_ref&) = delete;
+
+    T operator=(T v) const {
+        store(v);
+        return v;
+    }
+    operator T() const { return load(); }
+
+    bool is_lock_free() const { return sizeof(T) <= 8; }
+    T load(memory_order o = memory_order::seq_cst) const {
+        T r;
+        __atomic_load(p_, &r, static_cast<int>(o));
+        return r;
+    }
+    void store(T v, memory_order o = memory_order::seq_cst) const {
+        __atomic_store(p_, &v, static_cast<int>(o));
+    }
+    T exchange(T v, memory_order o = memory_order::seq_cst) const {
+        T r;
+        __atomic_exchange(p_, &v, &r, static_cast<int>(o));
+        return r;
+    }
+    bool compare_exchange_weak(T& expected, T desired, memory_order o = memory_order::seq_cst) const {
+        return __atomic_compare_exchange(p_, &expected, &desired, true, static_cast<int>(o),
+                                         __cas_failure_order(o));
+    }
+    bool compare_exchange_weak(T& expected, T desired, memory_order success, memory_order failure) const {
+        return __atomic_compare_exchange(p_, &expected, &desired, true, static_cast<int>(success),
+                                         static_cast<int>(failure));
+    }
+    bool compare_exchange_strong(T& expected, T desired, memory_order o = memory_order::seq_cst) const {
+        return __atomic_compare_exchange(p_, &expected, &desired, false, static_cast<int>(o),
+                                         __cas_failure_order(o));
+    }
+    bool compare_exchange_strong(T& expected, T desired, memory_order success, memory_order failure) const {
+        return __atomic_compare_exchange(p_, &expected, &desired, false, static_cast<int>(success),
+                                         static_cast<int>(failure));
+    }
+
+    /// waits until the value is no longer `old` (here by yielding the processor)
+    void wait(T old, memory_order o = memory_order::seq_cst) const {
+        while (load(o) == old) cpp_thread_yield();
+    }
+    void notify_one() const {}
+    void notify_all() const {}
+
+    T fetch_add(difference_type d, memory_order o = memory_order::seq_cst) const {
+        static_assert(!is_same_v<T, bool> && !is_enum_v<T>, "`fetch_add` needs a number or a pointer");
+        if constexpr (is_floating_point_v<T>) {
+            T old = load(memory_order::relaxed);
+            while (!compare_exchange_weak(old, old + d, o)) {
+            }
+            return old;
+        } else if constexpr (is_pointer_v<T>) {
+            return __atomic_fetch_add(p_, d * static_cast<long>(sizeof(remove_pointer_t<T>)),
+                                      static_cast<int>(o));
+        } else {
+            return __atomic_fetch_add(p_, d, static_cast<int>(o));
+        }
+    }
+    T fetch_sub(difference_type d, memory_order o = memory_order::seq_cst) const {
+        static_assert(!is_same_v<T, bool> && !is_enum_v<T>, "`fetch_sub` needs a number or a pointer");
+        if constexpr (is_floating_point_v<T>) {
+            T old = load(memory_order::relaxed);
+            while (!compare_exchange_weak(old, old - d, o)) {
+            }
+            return old;
+        } else if constexpr (is_pointer_v<T>) {
+            return __atomic_fetch_sub(p_, d * static_cast<long>(sizeof(remove_pointer_t<T>)),
+                                      static_cast<int>(o));
+        } else {
+            return __atomic_fetch_sub(p_, d, static_cast<int>(o));
+        }
+    }
+    T fetch_and(T x, memory_order o = memory_order::seq_cst) const {
+        static_assert(is_integral_v<T> && !is_same_v<T, bool>, "`fetch_and` needs an integer type");
+        return __atomic_fetch_and(p_, x, static_cast<int>(o));
+    }
+    T fetch_or(T x, memory_order o = memory_order::seq_cst) const {
+        static_assert(is_integral_v<T> && !is_same_v<T, bool>, "`fetch_or` needs an integer type");
+        return __atomic_fetch_or(p_, x, static_cast<int>(o));
+    }
+    T fetch_xor(T x, memory_order o = memory_order::seq_cst) const {
+        static_assert(is_integral_v<T> && !is_same_v<T, bool>, "`fetch_xor` needs an integer type");
+        return __atomic_fetch_xor(p_, x, static_cast<int>(o));
+    }
+
+    T operator++() const { return fetch_add(1) + 1; }
+    T operator++(int) const { return fetch_add(1); }
+    T operator--() const { return fetch_sub(1) - 1; }
+    T operator--(int) const { return fetch_sub(1); }
+    T operator+=(difference_type d) const { return fetch_add(d) + d; }
+    T operator-=(difference_type d) const { return fetch_sub(d) - d; }
+    T operator&=(T x) const { return fetch_and(x) & x; }
+    T operator|=(T x) const { return fetch_or(x) | x; }
+    T operator^=(T x) const { return fetch_xor(x) ^ x; }
+
+private:
+    T* p_;
 };
 
 inline void atomic_thread_fence(memory_order o) {

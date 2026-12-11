@@ -788,6 +788,13 @@ TEST(span) {
            "the template arguments of `S` cannot be deduced from (int, double)");
     expect("template <typename T>\nstruct S { S(T a) {} };\nS(int) -> int;\nint main() {}",
            "a deduction guide must end in `-> S<...>`");
+    // std::atomic_ref
+    expect("#include <atomic>\nstruct P { int a; };\nint main() { P p; std::atomic_ref<P> r(p); }",
+           "static assertion failed: cpp2c's std::atomic_ref<T> needs a number, bool, enum or pointer type");
+    expect("#include <atomic>\nint main() { int x = 1, y = 2; std::atomic_ref<int> a(x), b(y); a = b; }",
+           "`atomic_ref<int>` cannot be assigned (its `operator=` is deleted)");
+    expect("#include <atomic>\nint main() { std::atomic_ref<int> r(5); }",
+           "no matching overload of `atomic_ref<int>` for (int)");
     // std::condition_variable_any
     expect("#include <condition_variable>\nint main() { std::condition_variable_any a; auto b = a; }",
            "`condition_variable_any` cannot be copied (its copy constructor is deleted)");

@@ -1558,6 +1558,13 @@ TExprP Sema::expr_construct(const ast::Expr& e) {
     if (e.args.empty()) return mk_text(TKind::Lit, "0", ty);
     if (e.args.size() > 1) fail("too many arguments for a conversion", span);
     TExprP v = expr(*e.args[0]);
+    // `int(counter)`, `bool(stream)`: an explicit conversion, as `static_cast`
+    if (v->ty.unref().is_class()) {
+        if (ty == Type::of(Prim::Bool) && find_methods(v->ty.unref().cls, "operator bool"))
+            return truth(v, span);
+        if (auto ms = find_methods(v->ty.unref().cls, "operator cast")) v = conv_call(v, (*ms)[0], span);
+        if (ty == Type::of(Prim::Bool) && v->ty.unref().is_class()) return truth(v, span);
+    }
     if (!v->ty.is_scalar()) fail("invalid conversion", span);
     auto c = mk(TKind::Cast, ty);
     c->a = v;

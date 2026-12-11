@@ -4604,6 +4604,102 @@ TEST(condition_variable_any) {
              )cpp");
 }
 
+TEST(atomic_ref) {
+    like_gpp("atomic_ref",
+             R"cpp(#include <atomic>
+#include <iostream>
+#include <thread>
+#include <vector>
+
+                   struct Stats {
+                       long hits = 0;
+                       double total = 0;
+                       unsigned flags = 0;
+                   };
+
+                   enum class Mode { off, on };
+
+                   int main() {
+                       Stats s;
+                       std::vector<std::thread> ts;
+                       for (int t = 0; t < 4; ++t)
+                           ts.emplace_back([&s, t] {
+                               std::atomic_ref<long> hits(s.hits);
+                               std::atomic_ref<double> total(s.total);
+                               std::atomic_ref<unsigned> flags(s.flags);
+                               for (int i = 0; i < 1000; ++i) {
+                                   ++hits;
+                                   total.fetch_add(0.5);
+                               }
+                               flags |= 1u << t;
+                           });
+                       for (auto& t : ts) t.join();
+                       std::cout << s.hits << " " << s.total << " " << s.flags << "\n";
+
+                       int x = 5;
+                       std::atomic_ref<int> r(x);
+                       std::atomic_ref<int> r2 = r;  // copies refer to the same object
+                       r2 = 7;
+                       std::cout << x << " " << r.load() << " " << int(r) << " " << r.exchange(9) << " " << x << "\n";
+                       int expected = 1;
+                       std::cout << r.compare_exchange_strong(expected, 2) << " " << expected << " ";
+                       std::cout << r.compare_exchange_weak(expected, 3, std::memory_order_acq_rel,
+                                                            std::memory_order_acquire)
+                                 << " " << x << "\n";
+                       std::cout << (r += 10) << " " << (r -= 3) << " " << r++ << " " << --r << " "
+                                 << (r &= 6) << " " << (r ^= 3) << " " << r.fetch_or(8) << " " << x << "\n";
+                       std::cout << std::atomic_ref<int>::is_always_lock_free << r.is_lock_free() << " "
+                                 << std::atomic_ref<int>::required_alignment
+                                 << std::atomic_ref<double>::required_alignment << " " << sizeof(r) << "\n";
+
+                       int arr[4] = {10, 20, 30, 40};
+                       int* p = arr;
+                       std::atomic_ref<int*> pr(p);
+                       pr += 2;
+                       std::cout << *p << " " << *pr.fetch_sub(1) << " " << *p << "\n";
+
+                       Mode m = Mode::off;
+                       std::atomic_ref<Mode> mr(m);
+                       mr.store(Mode::on, std::memory_order_release);
+                       bool b = false;
+                       std::atomic_ref<bool> br(b);
+                       std::cout << (m == Mode::on) << br.exchange(true) << b << "\n";
+
+                       int flag = 0;
+                       std::thread waker([&flag] {
+                           std::atomic_ref<int>(flag).store(1);
+                           std::atomic_ref<int>(flag).notify_one();
+                       });
+                       std::atomic_ref<int>(flag).wait(0);
+                       waker.join();
+                       std::cout << "woken " << flag << "\n";
+                       const std::atomic_ref<int> cr(x);
+                       cr.store(100);
+                       std::cout << cr.fetch_add(1) << " " << x << "\n";
+                   }
+             )cpp");
+}
+
+TEST(functional_cast_with_conversion_operator) {
+    like_gpp("functional_cast_with_conversion_operator",
+             R"cpp(#include <iostream>
+#include <optional>
+                   struct W {
+                       int v;
+                       operator int() const { return v; }
+                   };
+                   struct E {
+                       explicit operator double() const { return 2.5; }
+                   };
+                   int main() {
+                       W w{3};
+                       std::optional<int> o = 4, none;
+                       std::cout << static_cast<int>(w) << (int)w << int(w) << long(w) << " " << double(E{})
+                                 << " " << bool(o) << bool(none) << "\n";
+                   }
+             )cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>
