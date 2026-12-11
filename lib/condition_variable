@@ -1,0 +1,56 @@
+// <condition_variable> of cpp2c: `std::condition_variable` (a `pthread_cond_t` of the C
+// runtime), written in the C++ subset that cpp2c itself translates. It works with
+// `unique_lock<mutex>`.
+#pragma once
+
+#include <chrono>
+#include <mutex>
+
+enum class cv_status { no_timeout, timeout };
+
+class condition_variable {
+public:
+    condition_variable() : c_(cpp_cond_new()) {}
+    condition_variable(const condition_variable&) = delete;
+    condition_variable& operator=(const condition_variable&) = delete;
+    ~condition_variable() { cpp_cond_free(c_); }
+
+    void notify_one() { cpp_cond_signal(c_); }
+    void notify_all() { cpp_cond_broadcast(c_); }
+
+    /// releases the lock until notified (or woken spuriously), then takes it again
+    void wait(unique_lock<mutex>& l) { cpp_cond_wait(c_, l.mutex()->native_handle(), -1); }
+    template <typename Pred>
+    void wait(unique_lock<mutex>& l, Pred pred) {
+        while (!pred()) wait(l);
+    }
+
+    template <typename Rep, typename Period>
+    cv_status wait_for(unique_lock<mutex>& l, const chrono::duration<Rep, Period>& d) {
+        long ns = d <= d.zero() ? 0 : chrono::duration_cast<chrono::nanoseconds>(d).count();
+        return cpp_cond_wait(c_, l.mutex()->native_handle(), ns) ? cv_status::no_timeout : cv_status::timeout;
+    }
+    template <typename Rep, typename Period, typename Pred>
+    bool wait_for(unique_lock<mutex>& l, const chrono::duration<Rep, Period>& d, Pred pred) {
+        auto end = chrono::steady_clock::now() + d;
+        return wait_until(l, end, pred);
+    }
+    template <typename Clock, typename Dur>
+    cv_status wait_until(unique_lock<mutex>& l, const chrono::time_point<Clock, Dur>& t) {
+        auto now = Clock::now();
+        if (!(now < t)) return cv_status::timeout;
+        wait_for(l, t - now);
+        return Clock::now() < t ? cv_status::no_timeout : cv_status::timeout;
+    }
+    template <typename Clock, typename Dur, typename Pred>
+    bool wait_until(unique_lock<mutex>& l, const chrono::time_point<Clock, Dur>& t, Pred pred) {
+        while (!pred())
+            if (wait_until(l, t) == cv_status::timeout) return pred();
+        return true;
+    }
+
+    void* native_handle() { return c_; }
+
+private:
+    void* c_;
+};

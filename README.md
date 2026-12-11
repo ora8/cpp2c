@@ -163,9 +163,10 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<cmath>`, …) are skipped, the library is built in. `<string>`, `<vector>`,
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
-  `<array>`, `<bitset>`, `<chrono>`, `<deque>`, `<expected>`, `<limits>`, `<list>`, `<map>`, `<set>`,
-  `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<stack>`, `<span>`, `<string_view>`,
-  `<tuple>` and `<variant>` come from cpp2c's own library (see below). Other standard headers
+  `<array>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<deque>`, `<expected>`, `<limits>`,
+  `<list>`, `<map>`, `<mutex>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`,
+  `<stack>`, `<span>`, `<string_view>`, `<thread>`, `<tuple>` and `<variant>` come from cpp2c's
+  own library (see below). Other standard headers
   (`<ranges>`, `<regex>`, …) are reported as not supported.
 - `#pragma once` and classic include guards
 - `#define` / `#undef` for object-like and function-like macros, with `#` (stringizing), `##`
@@ -743,6 +744,7 @@ static void lambda__1_op_call(struct lambda__1 *this, int x) { (*this->total) +=
 - `std::plus`, `minus`, `multiplies`, `divides`, `modulus`, `negate`, `equal_to`, `not_equal_to`,
   `less`, `greater`, `less_equal`, `greater_equal` (also as `std::plus<>`), `logical_and`/`or`/`not`,
   `std::invoke(f, args...)`
+- `std::ref(x)`, `std::cref(x)` (`reference_wrapper<T>`: `get()`, calling it)
 
 The language features underneath can be used directly as well: `operator()` for any class,
 function types such as `int(int, double)` as template arguments (also in partial
@@ -840,6 +842,22 @@ try {
   `system_clock` and `steady_clock` (`now()`, nanoseconds from `clock_gettime`),
   `high_resolution_clock`, `sys_time`/`sys_seconds`/`sys_days`. No calendar (`year_month_day`),
   no time zones, no `std::format` of durations, no `to_time_t`.
+- `<thread>`: `std::thread` (a POSIX thread) from a function, lambda or function object and its
+  arguments (copied, or by reference with `std::ref`), `join`, `detach`, `joinable`, `get_id`,
+  move, `swap`, `hardware_concurrency`; `std::this_thread::get_id`, `yield`, `sleep_for`,
+  `sleep_until`. As in C++, a joinable thread that is destroyed, and an exception that leaves the
+  thread's function, end the program (`terminate called …`); `join` of a thread that is not
+  joinable throws `std::system_error`. The run time of exceptions is per thread (`_Thread_local`).
+  The generated C uses `<pthread.h>` (glibc ≥ 2.34 needs no `-pthread`, older ones do).
+- `<mutex>`: `mutex`, `recursive_mutex` (`lock`, `try_lock`, `unlock`), `lock_guard`,
+  `unique_lock` (`defer_lock`, `try_to_lock`, `adopt_lock`, `unlock`/`lock` again, move,
+  `owns_lock`), `scoped_lock` with one or two mutexes, `std::lock(a, b)` (without deadlock),
+  `once_flag` and `call_once`
+- `<condition_variable>`: `condition_variable` with `unique_lock<mutex>`: `wait` (also with a
+  predicate), `wait_for`, `wait_until` (`cv_status`), `notify_one`, `notify_all`; it waits on the
+  monotonic clock, as libstdc++
+- `thread_local` for global and local variables (numbers, pointers, arrays of numbers) with a
+  constant initializer: C11 `_Thread_local`
 - `<expected>` (C++23): `expected<T, E>` with the value or the error inside the object (an
   anonymous union), `expected<void, E>`, `unexpected<E>` (deduced: `return
   std::unexpected(Error::NotFound);`), `unexpect`, `has_value`, `operator bool`, `*`, `->`,
@@ -1134,9 +1152,13 @@ UndefinedBehaviorSanitizer.
 Not supported: the standard library apart from `<string>`, `<vector>`, `<initializer_list>`,
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
-`<bitset>`, `<chrono>`, `<deque>`, `<expected>`, `<limits>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`,
-`<unordered_set>`, `<queue>`, `<ratio>`, `<stack>`, `<span>`, `<string_view>`, `<tuple>` and `<variant>`
-(no `<ranges>`, `<algorithm>`, `<thread>`, …), the calendar and time zones of `<chrono>`,
+`<bitset>`, `<chrono>`, `<condition_variable>`, `<deque>`, `<expected>`, `<limits>`, `<list>`, `<map>`,
+`<mutex>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<stack>`, `<span>`,
+`<string_view>`, `<thread>`, `<tuple>` and `<variant>` (no `<ranges>`, `<algorithm>`, `<atomic>`,
+`<future>`, `<shared_mutex>`, `std::jthread`, …), the calendar and time zones of `<chrono>`,
+`thread_local` objects (classes) and `thread_local` with an initializer that is not constant,
+conversion of `std::reference_wrapper` to `T&` (use `get()`; thread arguments are unwrapped),
+static local objects are not initialized thread-safely,
 `long double` (only as the parameter of a literal operator, where it is `double`),
 string literals with a suffix (`"abc"s`),
 `typeid` and `any::type()`,

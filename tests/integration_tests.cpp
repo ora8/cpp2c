@@ -3592,6 +3592,225 @@ TEST(alias_scoped_members) {
              )cpp");
 }
 
+TEST(threads_mutexes_and_condition_variables) {
+    like_gpp("threads_mutexes_and_condition_variables",
+             R"cpp(#include <chrono>
+#include <condition_variable>
+#include <iostream>
+#include <mutex>
+#include <queue>
+#include <string>
+#include <thread>
+#include <vector>
+
+                   using namespace std::chrono_literals;
+
+                   std::mutex m;
+                   int counter = 0;
+
+                   void add(int n) {
+                       for (int i = 0; i < n; ++i) {
+                           std::lock_guard<std::mutex> g(m);
+                           ++counter;
+                       }
+                   }
+
+                   struct Worker {
+                       int id;
+                       void operator()(int times, std::string tag) const {
+                           std::scoped_lock lock(m);
+                           counter += times * id;
+                           (void)tag;
+                       }
+                   };
+
+                   int main() {
+                       std::vector<std::thread> ts;
+                       for (int i = 0; i < 4; ++i) ts.emplace_back(add, 1000);
+                       for (auto& t : ts) t.join();
+                       std::cout << "counter " << counter << "\n";
+
+                       std::thread w(Worker{3}, 2, std::string("x"));
+                       w.join();
+                       std::cout << "counter " << counter << " joinable " << w.joinable() << "\n";
+
+                       int sum = 0;
+                       std::thread l([&sum] {
+                           for (int i = 1; i <= 10; ++i) sum += i;
+                       });
+                       l.join();
+                       std::cout << "sum " << sum << "\n";
+
+                       // producer / consumer
+                       std::queue<int> q;
+                       std::condition_variable cv;
+                       bool done = false;
+                       std::thread producer([&] {
+                           for (int i = 0; i < 5; ++i) {
+                               {
+                                   std::lock_guard<std::mutex> g(m);
+                                   q.push(i * i);
+                               }
+                               cv.notify_one();
+                               std::this_thread::sleep_for(1ms);
+                           }
+                           {
+                               std::lock_guard<std::mutex> g(m);
+                               done = true;
+                           }
+                           cv.notify_one();
+                       });
+                       int total = 0, got = 0;
+                       for (;;) {
+                           std::unique_lock<std::mutex> lk(m);
+                           cv.wait(lk, [&] { return !q.empty() || done; });
+                           while (!q.empty()) {
+                               total += q.front();
+                               q.pop();
+                               ++got;
+                           }
+                           if (done) break;
+                       }
+                       producer.join();
+                       std::cout << "got " << got << " total " << total << "\n";
+
+                       std::unique_lock<std::mutex> lk(m);
+                       auto st = cv.wait_for(lk, 2ms);
+                       std::cout << "timeout " << (st == std::cv_status::timeout) << "\n";
+                       lk.unlock();
+                       std::cout << "owns " << lk.owns_lock() << " try " << m.try_lock() << "\n";
+                       m.unlock();
+
+                       std::once_flag once;
+                       int calls = 0;
+                       std::vector<std::thread> os;
+                       for (int i = 0; i < 3; ++i) os.emplace_back([&] { std::call_once(once, [&] { ++calls; }); });
+                       for (auto& t : os) t.join();
+                       std::cout << "calls " << calls << "\n";
+
+                       std::recursive_mutex rm;
+                       rm.lock();
+                       rm.lock();
+                       rm.unlock();
+                       rm.unlock();
+
+                       std::thread e;
+                       std::cout << "empty " << e.joinable() << " " << e.get_id() << " "
+                                 << (e.get_id() == std::thread::id()) << "\n";
+                       std::cout << "self differs " << (std::this_thread::get_id() != std::thread::id()) << "\n";
+                       try {
+                           e.join();
+                       } catch (const std::system_error& x) {
+                           std::cout << "caught " << x.what() << "\n";
+                       }
+                       std::thread a([] {}), b;
+                       b = std::move(a);
+                       std::cout << a.joinable() << b.joinable() << "\n";
+                       b.join();
+                       std::cout << "hw>0 " << (std::thread::hardware_concurrency() > 0) << "\n";
+
+                       std::mutex m2;
+                       {
+                           std::scoped_lock both(m, m2);
+                           std::cout << "both " << m.try_lock() << "\n";
+                       }
+                       auto t0 = std::chrono::steady_clock::now();
+                       std::this_thread::sleep_for(5ms);
+                       std::cout << "slept " << (std::chrono::steady_clock::now() - t0 >= 5ms) << "\n";
+                   }
+             )cpp");
+}
+
+TEST(thread_ref_arguments_and_thread_local) {
+    like_gpp("thread_ref_arguments_and_thread_local",
+             R"cpp(#include <functional>
+#include <iostream>
+#include <string>
+#include <thread>
+#include <vector>
+
+                   thread_local int tl = 5;
+                   static thread_local int arr[3];
+
+                   void inc(int& x, int by) {
+                       x += by;
+                   }
+                   void show(const std::string& s, int& out) {
+                       out = static_cast<int>(s.size());
+                   }
+                   int bump() {
+                       thread_local int n = 0;
+                       return ++n;
+                   }
+
+                   int main() {
+                       int v = 1;
+                       std::thread t(inc, std::ref(v), 41);
+                       t.join();
+                       std::cout << v << "\n";
+                       int len = 0;
+                       std::string s = "hello";
+                       std::thread u(show, std::cref(s), std::ref(len));
+                       u.join();
+                       std::cout << len << "\n";
+                       auto r = std::ref(v);
+                       r.get() += 1;
+                       int& back = r.get();
+                       back += 1;
+                       std::cout << v << "\n";
+
+                       tl = 100;
+                       arr[0] = 9;
+                       int seen = 0, seen_arr = 0, b1 = 0;
+                       std::thread w([&] {
+                           seen = tl;
+                           seen_arr = arr[0];
+                           tl = 7;
+                           bump();
+                           b1 = bump();
+                       });
+                       w.join();
+                       std::cout << tl << " " << seen << " " << arr[0] << " " << seen_arr << " " << b1 << " " << bump() << "\n";
+                       std::vector<int> outs(3);
+                       std::vector<std::thread> ts;
+                       for (int i = 0; i < 3; ++i)
+                           ts.emplace_back([&outs, i] {
+                               for (int k = 0; k <= i; ++k) tl += k;
+                               outs[i] = tl;
+                           });
+                       for (auto& x : ts) x.join();
+                       std::cout << outs[0] << " " << outs[1] << " " << outs[2] << " " << tl << "\n";
+                   }
+             )cpp");
+}
+
+TEST(thread_terminates_like_gpp) {
+    // an exception that leaves the thread's function, and a joinable thread that is destroyed
+    const std::pair<const char*, const char*> cases[] = {
+        {R"(#include <stdexcept>
+            #include <thread>
+            int main() {
+                std::thread t([] { throw std::logic_error("escapes"); });
+                t.join();
+            })",
+         "terminate called after throwing an instance of 'std::logic_error'\n  what():  escapes\n"},
+        {R"(#include <thread>
+            int main() { std::thread t([] {}); })",
+         "terminate called without an active exception\n"},
+    };
+    for (const auto& [src, msg] : cases) {
+        fs::path d = work_dir("thread_terminate");
+        write_file(d / "prog.c", cpp2c::compile(src));
+        RunResult build =
+            run(quote(cc()) + " -std=c11 -Wall -Wextra -Werror -o " + quote((d / "prog").string()) + " " +
+                quote((d / "prog.c").string()) + " -lm 2>&1");
+        CHECK_EQ(build.out, std::string(""));
+        RunResult r = run("(" + quote((d / "prog").string()) + ") 2>&1");
+        CHECK(r.code != 0);  // abort
+        CHECK_EQ(r.out, std::string(msg));
+    }
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

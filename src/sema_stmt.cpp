@@ -673,9 +673,15 @@ void Sema::static_local(const ast::VarDecl& d, std::vector<TStmt>& out) {
     bool literal = init->kind == VIK::None || (init->kind == VIK::Expr && init->e->kind == TKind::Lit);
     if (!ty.is_class() && literal) {
         static_globals_.push_back(TGlobal{c, ty, init->kind == VIK::None ? nullptr : init->e, d.ty.vol,
-                                          explicit_align(d.aligns, size_align(ty).second, d.span)});
+                                          explicit_align(d.aligns, size_align(ty).second, d.span),
+                                          d.is_thread_local});
         return;
     }
+    if (d.is_thread_local)  // each thread would need its own construction (and destruction)
+        fail(
+            "`thread_local` is only supported for numbers, pointers and arrays of numbers with a constant "
+            "initializer",
+            span);
     static_globals_.push_back(
         TGlobal{c, ty, nullptr, d.ty.vol, explicit_align(d.aligns, size_align(ty).second, d.span)});
     static_globals_.push_back(TGlobal{c + "_done", Type::of(Prim::Bool), nullptr});

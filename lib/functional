@@ -74,6 +74,48 @@ private:
     __callable<R, Args...>* c_;
 };
 
+// ----- reference_wrapper ---------------------------------------------------------------
+// `std::ref(x)` passes `x` by reference where a copy would be made (`std::thread`): there
+// it is unwrapped again (`__unwrap`); elsewhere `get()` gives the `T&` (cpp2c has no
+// conversion operators apart from `operator bool`).
+
+template <typename T>
+class reference_wrapper {
+public:
+    using type = T;
+    reference_wrapper(T& x) : p_(&x) {}
+    T& get() const { return *p_; }
+    template <typename... Args>
+    auto operator()(Args... args) const {
+        return (*p_)(args...);
+    }
+
+private:
+    T* p_;
+};
+
+template <typename T>
+reference_wrapper<T> ref(T& x) {
+    return reference_wrapper<T>(x);
+}
+template <typename T>
+reference_wrapper<T> ref(reference_wrapper<T> r) {
+    return r;
+}
+template <typename T>
+reference_wrapper<const T> cref(const T& x) {
+    return reference_wrapper<const T>(x);
+}
+
+template <typename T>
+struct __unwrap {
+    static T& get(T& x) { return x; }
+};
+template <typename T>
+struct __unwrap<reference_wrapper<T>> {
+    static T& get(reference_wrapper<T>& r) { return r.get(); }
+};
+
 // ----- function objects ----------------------------------------------------------------
 // `std::plus<int>` adds two `int`; `std::plus<>` (`T = void`) adds any two values.
 
@@ -84,7 +126,9 @@ struct plus {
 template <>
 struct plus<void> {
     template <typename A, typename B>
-    auto operator()(const A& a, const B& b) const { return a + b; }
+    auto operator()(const A& a, const B& b) const {
+        return a + b;
+    }
 };
 
 template <typename T = void>
@@ -94,7 +138,9 @@ struct minus {
 template <>
 struct minus<void> {
     template <typename A, typename B>
-    auto operator()(const A& a, const B& b) const { return a - b; }
+    auto operator()(const A& a, const B& b) const {
+        return a - b;
+    }
 };
 
 template <typename T = void>
@@ -104,7 +150,9 @@ struct multiplies {
 template <>
 struct multiplies<void> {
     template <typename A, typename B>
-    auto operator()(const A& a, const B& b) const { return a * b; }
+    auto operator()(const A& a, const B& b) const {
+        return a * b;
+    }
 };
 
 template <typename T = void>
@@ -114,7 +162,9 @@ struct divides {
 template <>
 struct divides<void> {
     template <typename A, typename B>
-    auto operator()(const A& a, const B& b) const { return a / b; }
+    auto operator()(const A& a, const B& b) const {
+        return a / b;
+    }
 };
 
 template <typename T = void>
@@ -124,7 +174,9 @@ struct modulus {
 template <>
 struct modulus<void> {
     template <typename A, typename B>
-    auto operator()(const A& a, const B& b) const { return a % b; }
+    auto operator()(const A& a, const B& b) const {
+        return a % b;
+    }
 };
 
 template <typename T = void>
@@ -134,7 +186,9 @@ struct negate {
 template <>
 struct negate<void> {
     template <typename A>
-    auto operator()(const A& a) const { return -a; }
+    auto operator()(const A& a) const {
+        return -a;
+    }
 };
 
 template <typename T = void>
@@ -144,7 +198,9 @@ struct equal_to {
 template <>
 struct equal_to<void> {
     template <typename A, typename B>
-    bool operator()(const A& a, const B& b) const { return a == b; }
+    bool operator()(const A& a, const B& b) const {
+        return a == b;
+    }
 };
 
 template <typename T = void>
@@ -154,7 +210,9 @@ struct not_equal_to {
 template <>
 struct not_equal_to<void> {
     template <typename A, typename B>
-    bool operator()(const A& a, const B& b) const { return a != b; }
+    bool operator()(const A& a, const B& b) const {
+        return a != b;
+    }
 };
 
 template <typename T = void>
@@ -164,7 +222,9 @@ struct less {
 template <>
 struct less<void> {
     template <typename A, typename B>
-    bool operator()(const A& a, const B& b) const { return a < b; }
+    bool operator()(const A& a, const B& b) const {
+        return a < b;
+    }
 };
 
 template <typename T = void>
@@ -174,7 +234,9 @@ struct greater {
 template <>
 struct greater<void> {
     template <typename A, typename B>
-    bool operator()(const A& a, const B& b) const { return a > b; }
+    bool operator()(const A& a, const B& b) const {
+        return a > b;
+    }
 };
 
 template <typename T = void>
@@ -184,7 +246,9 @@ struct less_equal {
 template <>
 struct less_equal<void> {
     template <typename A, typename B>
-    bool operator()(const A& a, const B& b) const { return a <= b; }
+    bool operator()(const A& a, const B& b) const {
+        return a <= b;
+    }
 };
 
 template <typename T = void>
@@ -194,7 +258,9 @@ struct greater_equal {
 template <>
 struct greater_equal<void> {
     template <typename A, typename B>
-    bool operator()(const A& a, const B& b) const { return a >= b; }
+    bool operator()(const A& a, const B& b) const {
+        return a >= b;
+    }
 };
 
 template <typename T = void>

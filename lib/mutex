@@ -1,0 +1,201 @@
+// <mutex> of cpp2c: `std::mutex`, `std::recursive_mutex`, `std::lock_guard`, `std::unique_lock`,
+// `std::scoped_lock`, `std::lock`, `std::call_once`, written in the C++ subset that cpp2c itself
+// translates. A mutex owns a `pthread_mutex_t` of the C runtime (on the heap: `void*`).
+#pragma once
+
+#include <thread>
+
+class mutex {
+public:
+    mutex() : m_(cpp_mutex_new(false)) {}
+    mutex(const mutex&) = delete;
+    mutex& operator=(const mutex&) = delete;
+    ~mutex() { cpp_mutex_free(m_); }
+    void lock() { cpp_mutex_lock(m_); }
+    bool try_lock() { return cpp_mutex_trylock(m_); }
+    void unlock() { cpp_mutex_unlock(m_); }
+    void* native_handle() { return m_; }
+
+private:
+    void* m_;
+};
+
+/// may be locked again by the thread that holds it
+class recursive_mutex {
+public:
+    recursive_mutex() : m_(cpp_mutex_new(true)) {}
+    recursive_mutex(const recursive_mutex&) = delete;
+    recursive_mutex& operator=(const recursive_mutex&) = delete;
+    ~recursive_mutex() { cpp_mutex_free(m_); }
+    void lock() { cpp_mutex_lock(m_); }
+    bool try_lock() { return cpp_mutex_trylock(m_); }
+    void unlock() { cpp_mutex_unlock(m_); }
+    void* native_handle() { return m_; }
+
+private:
+    void* m_;
+};
+
+struct defer_lock_t {};
+struct try_to_lock_t {};
+struct adopt_lock_t {};
+const defer_lock_t defer_lock = defer_lock_t();
+const try_to_lock_t try_to_lock = try_to_lock_t();
+const adopt_lock_t adopt_lock = adopt_lock_t();
+
+/// locks in the constructor, unlocks in the destructor
+template <typename M>
+class lock_guard {
+public:
+    using mutex_type = M;
+    explicit lock_guard(M& m) : m_(&m) { m.lock(); }
+    lock_guard(M& m, adopt_lock_t) : m_(&m) {}
+    lock_guard(const lock_guard&) = delete;
+    lock_guard& operator=(const lock_guard&) = delete;
+    ~lock_guard() { m_->unlock(); }
+
+private:
+    M* m_;
+};
+
+/// a lock that may be unlocked and locked again, moved, and used with `condition_variable`
+template <typename M>
+class unique_lock {
+public:
+    using mutex_type = M;
+    unique_lock() : m_(nullptr), owns_(false) {}
+    explicit unique_lock(M& m) : m_(&m), owns_(false) {
+        m.lock();
+        owns_ = true;
+    }
+    unique_lock(M& m, defer_lock_t) : m_(&m), owns_(false) {}
+    unique_lock(M& m, try_to_lock_t) : m_(&m), owns_(m.try_lock()) {}
+    unique_lock(M& m, adopt_lock_t) : m_(&m), owns_(true) {}
+    unique_lock(const unique_lock&) = delete;
+    unique_lock(unique_lock&& other) : m_(other.m_), owns_(other.owns_) {
+        other.m_ = nullptr;
+        other.owns_ = false;
+    }
+    ~unique_lock() {
+        if (owns_) m_->unlock();
+    }
+    unique_lock& operator=(const unique_lock&) = delete;
+    unique_lock& operator=(unique_lock&& other) {
+        if (owns_) m_->unlock();
+        m_ = other.m_;
+        owns_ = other.owns_;
+        other.m_ = nullptr;
+        other.owns_ = false;
+        return *this;
+    }
+
+    void lock() {
+        if (!m_) throw system_error("Operation not permitted");
+        if (owns_) throw system_error("Resource deadlock avoided");
+        m_->lock();
+        owns_ = true;
+    }
+    bool try_lock() {
+        if (!m_) throw system_error("Operation not permitted");
+        if (owns_) throw system_error("Resource deadlock avoided");
+        owns_ = m_->try_lock();
+        return owns_;
+    }
+    void unlock() {
+        if (!owns_) throw system_error("Operation not permitted");
+        m_->unlock();
+        owns_ = false;
+    }
+    M* release() {
+        M* m = m_;
+        m_ = nullptr;
+        owns_ = false;
+        return m;
+    }
+    bool owns_lock() const { return owns_; }
+    explicit operator bool() const { return owns_; }
+    M* mutex() const { return m_; }
+
+private:
+    M* m_;
+    bool owns_;
+};
+
+/// locks both without deadlock: takes the first, tries the second, else starts over
+template <typename M1, typename M2>
+void lock(M1& a, M2& b) {
+    for (;;) {
+        a.lock();
+        if (b.try_lock()) return;
+        a.unlock();
+        cpp_thread_yield();
+        b.lock();
+        if (a.try_lock()) return;
+        b.unlock();
+        cpp_thread_yield();
+    }
+}
+
+/// `std::scoped_lock lock(m);` or `std::scoped_lock lock(a, b);` (without deadlock)
+template <typename... Ms>
+class scoped_lock;
+
+template <typename M>
+class scoped_lock<M> {
+public:
+    explicit scoped_lock(M& m) : m_(&m) { m.lock(); }
+    scoped_lock(adopt_lock_t, M& m) : m_(&m) {}
+    scoped_lock(const scoped_lock&) = delete;
+    scoped_lock& operator=(const scoped_lock&) = delete;
+    ~scoped_lock() { m_->unlock(); }
+
+private:
+    M* m_;
+};
+
+template <typename M1, typename M2>
+class scoped_lock<M1, M2> {
+public:
+    scoped_lock(M1& a, M2& b) : a_(&a), b_(&b) { lock(a, b); }
+    scoped_lock(adopt_lock_t, M1& a, M2& b) : a_(&a), b_(&b) {}
+    scoped_lock(const scoped_lock&) = delete;
+    scoped_lock& operator=(const scoped_lock&) = delete;
+    ~scoped_lock() {
+        a_->unlock();
+        b_->unlock();
+    }
+
+private:
+    M1* a_;
+    M2* b_;
+};
+
+template <typename M>
+scoped_lock(M&) -> scoped_lock<M>;
+template <typename M1, typename M2>
+scoped_lock(M1&, M2&) -> scoped_lock<M1, M2>;
+
+/// `call_once(flag, f, args...)`: `f` runs once, even if several threads get here
+struct once_flag {
+    once_flag() : done_(false) {}
+    once_flag(const once_flag&) = delete;
+    once_flag& operator=(const once_flag&) = delete;
+    bool done_;
+};
+
+template <typename F, typename... Args>
+void call_once(once_flag& flag, F f, Args... args) {
+    cpp_once_lock();
+    if (flag.done_) {
+        cpp_once_unlock();
+        return;
+    }
+    try {
+        f(args...);
+    } catch (...) {
+        cpp_once_unlock();
+        throw;
+    }
+    flag.done_ = true;
+    cpp_once_unlock();
+}

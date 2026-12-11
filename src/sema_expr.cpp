@@ -1544,7 +1544,10 @@ TExprP Sema::expr_cond(const ast::Expr& e) {
     };
     const Type x = decay(av), y = decay(bv);
     Type ty;
-    if (x.is_arith() && y.is_arith()) ty = Type::of(common(x.prim, y.prim));
+    if (x.is_enum() && x.enm == y.enm)
+        ty = x;  // `c ? E::a : E::b` is an `E`
+    else if (x.is_arith() && y.is_arith())
+        ty = Type::of(common(x.prim, y.prim));
     else if (x.is(TypeKind::Ptr) && y.is(TypeKind::Ptr) && x.elem() == y.elem() && x.konst != y.konst)
         ty = Type::ptr(x.elem(), true);  // `char*` and `const char*` → `const char*`
     else if (x.is(TypeKind::Ptr) && y.is(TypeKind::NullPtr)) ty = x;

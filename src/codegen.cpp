@@ -608,6 +608,97 @@ static CPP_UNUSED void cpp_statics_run(void) {
 }
 )";
 
+const char* const THREADS = R"(
+/* ---- Threads (<thread>, <mutex>, <condition_variable>) ----
+   A `std::thread` is a POSIX thread: cpp_thread_entry calls `__thread_run` of lib/thread with
+   the heap object that holds the function and its arguments. Mutexes and condition variables
+   live on the heap; the C++ objects hold `void*`. The run time of exceptions is per thread
+   (_Thread_local). */
+#include <pthread.h>
+#include <sched.h>
+#include <unistd.h>
+
+static void *cpp_thread_entry(void *state);
+
+static CPP_UNUSED void cpp_thread_oom(void) {
+    fputs("cpp2c: out of memory\n", stderr);
+    abort();
+}
+static CPP_UNUSED unsigned long cpp_thread_start(void *state) {
+    pthread_t t;
+    if (pthread_create(&t, NULL, cpp_thread_entry, state) != 0) return 0;
+    return (unsigned long)t;
+}
+static CPP_UNUSED unsigned long cpp_thread_self(void) { return (unsigned long)pthread_self(); }
+static CPP_UNUSED void cpp_thread_join(unsigned long t) { pthread_join((pthread_t)t, NULL); }
+static CPP_UNUSED void cpp_thread_detach(unsigned long t) { pthread_detach((pthread_t)t); }
+static CPP_UNUSED void cpp_thread_yield(void) { sched_yield(); }
+static CPP_UNUSED unsigned cpp_thread_cpus(void) {
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? (unsigned)n : 0u;
+}
+static CPP_UNUSED void cpp_sleep_ns(long ns) {
+    struct timespec ts = {ns / 1000000000L, ns % 1000000000L};
+    while (nanosleep(&ts, &ts) != 0) {
+    }
+}
+/* a joinable `std::thread` is destroyed: as g++ */
+static CPP_UNUSED _Noreturn void cpp_terminate_running(void) {
+    fputs("terminate called without an active exception\n", stderr);
+    abort();
+}
+static CPP_UNUSED void *cpp_mutex_new(bool recursive) {
+    pthread_mutex_t *m = malloc(sizeof *m);
+    if (!m) cpp_thread_oom();
+    pthread_mutexattr_t a;
+    pthread_mutexattr_init(&a);
+    if (recursive) pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(m, &a);
+    pthread_mutexattr_destroy(&a);
+    return m;
+}
+static CPP_UNUSED void cpp_mutex_free(void *m) {
+    pthread_mutex_destroy(m);
+    free(m);
+}
+static CPP_UNUSED void cpp_mutex_lock(void *m) { pthread_mutex_lock(m); }
+static CPP_UNUSED bool cpp_mutex_trylock(void *m) { return pthread_mutex_trylock(m) == 0; }
+static CPP_UNUSED void cpp_mutex_unlock(void *m) { pthread_mutex_unlock(m); }
+static pthread_mutex_t cpp_once_mutex = PTHREAD_MUTEX_INITIALIZER;
+static CPP_UNUSED void cpp_once_lock(void) { pthread_mutex_lock(&cpp_once_mutex); }
+static CPP_UNUSED void cpp_once_unlock(void) { pthread_mutex_unlock(&cpp_once_mutex); }
+/* waits on the monotonic clock, as std::condition_variable of libstdc++ */
+static CPP_UNUSED void *cpp_cond_new(void) {
+    pthread_cond_t *c = malloc(sizeof *c);
+    if (!c) cpp_thread_oom();
+    pthread_condattr_t a;
+    pthread_condattr_init(&a);
+    pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+    pthread_cond_init(c, &a);
+    pthread_condattr_destroy(&a);
+    return c;
+}
+static CPP_UNUSED void cpp_cond_free(void *c) {
+    pthread_cond_destroy(c);
+    free(c);
+}
+static CPP_UNUSED void cpp_cond_signal(void *c) { pthread_cond_signal(c); }
+static CPP_UNUSED void cpp_cond_broadcast(void *c) { pthread_cond_broadcast(c); }
+/* ns < 0: without a time limit; false: the time ran out */
+static CPP_UNUSED bool cpp_cond_wait(void *c, void *m, long ns) {
+    if (ns < 0) return pthread_cond_wait(c, m) == 0;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    ts.tv_sec += ns / 1000000000L;
+    ts.tv_nsec += ns % 1000000000L;
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_sec++;
+        ts.tv_nsec -= 1000000000L;
+    }
+    return pthread_cond_timedwait(c, m, &ts) == 0;
+}
+)";
+
 const char* const EXCEPTIONS = R"(
 /* ---- Exceptions ----
    `throw` hands a copy of the value on the heap to cpp_throw. It destroys the objects that were
@@ -630,8 +721,8 @@ struct cpp_cleanup {
     void *obj;
     void (*dtor)(void *);
 };
-static struct cpp_cleanup *cpp_cl; /* objects with a destructor, in the order of construction */
-static size_t cpp_cl_n, cpp_cl_cap;
+static _Thread_local struct cpp_cleanup *cpp_cl; /* objects with a destructor, in the order of construction */
+static _Thread_local size_t cpp_cl_n, cpp_cl_cap;
 
 static CPP_UNUSED void cpp_cl_push(void *obj, void (*dtor)(void *)) {
     if (cpp_cl_n == cpp_cl_cap) {
@@ -673,9 +764,9 @@ struct cpp_try {
     size_t depth; /* cpp_cl_n when the `try` block started */
 };
 
-static struct cpp_try *cpp_try_top;   /* innermost `try` block that is running */
-static struct cpp_exc *cpp_in_flight; /* thrown, on its way to a handler */
-static struct cpp_exc *cpp_handling;  /* caught: its handler is running */
+static _Thread_local struct cpp_try *cpp_try_top;   /* innermost `try` block that is running */
+static _Thread_local struct cpp_exc *cpp_in_flight; /* thrown, on its way to a handler */
+static _Thread_local struct cpp_exc *cpp_handling;  /* caught: its handler is running */
 
 static CPP_UNUSED void cpp_try_enter(struct cpp_try *t) {
     t->prev = cpp_try_top;
@@ -795,7 +886,13 @@ public:
         out_ = PRELUDE;
         if (p_.exceptions) out_ += EXCEPTIONS;
         if (p_.statics) out_ += STATICS;
+        if (!p_.thread_entry.empty()) out_ += THREADS;
         program();
+        if (!p_.thread_entry.empty())
+            out_ += "\nstatic void *cpp_thread_entry(void *state) {\n    " + p_.thread_entry + "(state);\n" +
+                    (p_.exceptions ? "    free(cpp_cl); /* the thread's own list of objects to destroy */\n"
+                                   : "") +
+                    "    return NULL;\n}\n";
         return out_;
     }
 
@@ -959,8 +1056,11 @@ private:
             out_ += "\n/* ---- Global and static variables ---- */\n";
             for (const auto& g : p_.globals) {
                 std::string d = alignas_c(g.align) + decl(g.ty, (g.vol ? "volatile " : "") + g.c_name);
-                if (g.init) line("static CPP_UNUSED " + d + " = " + expr(g.init) + ";");
-                else line("static CPP_UNUSED " + d + ";");
+                std::string st = g.tls ? "static _Thread_local CPP_UNUSED " : "static CPP_UNUSED ";
+                if (g.init)
+                    line(st + d + " = " + expr(g.init) + ";");
+                else
+                    line(st + d + ";");
             }
         }
 

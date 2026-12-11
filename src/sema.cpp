@@ -232,6 +232,30 @@ void Sema::add_builtins() {
         {"__builtin_nanf", {cstr}, Type::of(Prim::Float), false},
         {"__builtin_nans", {cstr}, d, false},
         {"cpp_clock_ns", {Type::of(Prim::Bool)}, Type::of(Prim::Long), false},  // <chrono>
+        // <thread>, <mutex>, <condition_variable> (THREADS in codegen.cpp)
+        {"cpp_thread_start", {Type::ptr(Type::void_(), false)}, Type::of(Prim::ULong), false},
+        {"cpp_thread_self", {}, Type::of(Prim::ULong), false},
+        {"cpp_thread_join", {Type::of(Prim::ULong)}, Type::void_(), false},
+        {"cpp_thread_detach", {Type::of(Prim::ULong)}, Type::void_(), false},
+        {"cpp_thread_yield", {}, Type::void_(), false},
+        {"cpp_thread_cpus", {}, Type::of(Prim::UInt), false},
+        {"cpp_sleep_ns", {Type::of(Prim::Long)}, Type::void_(), false},
+        {"cpp_terminate_running", {}, Type::void_(), false},
+        {"cpp_mutex_new", {Type::of(Prim::Bool)}, Type::ptr(Type::void_(), false), false},
+        {"cpp_mutex_free", {Type::ptr(Type::void_(), false)}, Type::void_(), false},
+        {"cpp_mutex_lock", {Type::ptr(Type::void_(), false)}, Type::void_(), false},
+        {"cpp_mutex_trylock", {Type::ptr(Type::void_(), false)}, Type::of(Prim::Bool), false},
+        {"cpp_mutex_unlock", {Type::ptr(Type::void_(), false)}, Type::void_(), false},
+        {"cpp_once_lock", {}, Type::void_(), false},
+        {"cpp_once_unlock", {}, Type::void_(), false},
+        {"cpp_cond_new", {}, Type::ptr(Type::void_(), false), false},
+        {"cpp_cond_free", {Type::ptr(Type::void_(), false)}, Type::void_(), false},
+        {"cpp_cond_signal", {Type::ptr(Type::void_(), false)}, Type::void_(), false},
+        {"cpp_cond_broadcast", {Type::ptr(Type::void_(), false)}, Type::void_(), false},
+        {"cpp_cond_wait",
+         {Type::ptr(Type::void_(), false), Type::ptr(Type::void_(), false), Type::of(Prim::Long)},
+         Type::of(Prim::Bool),
+         false},
         {"__builtin_nansf", {cstr}, Type::of(Prim::Float), false},
     };
     // runtime of the string streams (lib/sstream), see the C prelude in codegen.cpp
@@ -667,6 +691,12 @@ void Sema::declare_item(const ast::Item& item) {
                 // `extern int x;`: only a declaration; the definition follows (names in function bodies
                 // are resolved after all declarations)
                 if (d.is_extern) continue;
+                if (d.is_thread_local && ty.is_class())
+                    fail(
+                        "`thread_local` is only supported for numbers, pointers and arrays of numbers, not "
+                        "for `" +
+                            type_name(ty) + "`",
+                        d.span);
                 if (ty.is_class()) {
                     // global object: constructed at the start of `main`, destroyed at its end
                     require_complete(ty, d.span);
@@ -684,6 +714,7 @@ void Sema::declare_item(const ast::Item& item) {
                 auto file = static_cast<size_t>(d.span.file);
                 globals_[d.name].used = !(file < library_files.size() && library_files[file]);
                 globals_[d.name].vol = d.ty.vol;
+                globals_[d.name].tls = d.is_thread_local;
                 globals_[d.name].align = explicit_align(d.aligns, size_align(ty).second, d.span);
                 global_order_.push_back(d.name);
             }
@@ -1572,7 +1603,7 @@ TProgram Sema::check_all() {
                 enter_ns(ns_of(name), g.span);
                 guarded([&] {
                     prog.globals.push_back(TGlobal{
-                        g.c_name, g.ty, constant_init(g.ty, g.init, g.konst, g.span), g.vol, g.align});
+                        g.c_name, g.ty, constant_init(g.ty, g.init, g.konst, g.span), g.vol, g.align, g.tls});
                 });
             }
         }
@@ -1636,6 +1667,8 @@ TProgram Sema::check_all() {
     for (ClassId id = 0; id < classes_.size(); ++id) prog.classes.push_back(layout(id));
     prog.class_order = class_order_;
     prog.exceptions = exceptions_;
+    if (auto t = free_fns_.find("__thread_run"); t != free_fns_.end() && !t->second.empty())
+        prog.thread_entry = funcs_[t->second[0]].c_name;
     prog.dyncasts = dyncasts_;
     prog.exc_types = exc_types_;
     return prog;

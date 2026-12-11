@@ -128,6 +128,7 @@ struct Specifiers {
     bool is_extern = false;
     bool is_constexpr = false;  // `constexpr` (and `consteval`, `constinit`): `const` for variables
     bool is_mutable = false;
+    bool is_thread_local = false;
     std::vector<ref_count_ptr<const Expr>> aligns;  // `alignas(...)`
 };
 
@@ -1246,6 +1247,8 @@ private:
                 s.is_explicit = true;
             else if (eat_word("extern"))
                 s.is_extern = true;
+            else if (eat_word("thread_local"))
+                s.is_thread_local = true;
             else if (eat_word("constexpr") || eat_word("consteval") || eat_word("constinit"))
                 s.is_constexpr = true;
             else if (eat_word("mutable"))
@@ -1413,6 +1416,7 @@ private:
             it.func.is_static = spec.is_static;
             it.func.ns = cur_ns();
             if (!spec.aligns.empty()) fail("`alignas` is not allowed for functions", sp);
+            if (spec.is_thread_local) fail("`thread_local` is only allowed for variables", sp);
             if (it.func.is_const || it.func.is_override || it.func.is_pure || it.func.is_final) {
                 fail("`const`, `override`, `final` and `= 0` are only allowed for methods", sp);
             }
@@ -1429,6 +1433,7 @@ private:
             d.is_extern = spec.is_extern && d.init.kind == Init::None;
             if (spec.is_extern) extern_names_.insert(d.name);
             d.is_static = false;
+            d.is_thread_local = spec.is_thread_local;
             d.aligns = spec.aligns;
         }
         return it;
@@ -2265,7 +2270,8 @@ private:
             m.func.is_virtual = spec.is_virtual;
             m.func.is_static = spec.is_static;
             m.func.is_explicit = spec.is_explicit;
-            if (spec.is_mutable || spec.is_extern) fail("methods cannot be `mutable` or `extern`", sp);
+            if (spec.is_mutable || spec.is_extern || spec.is_thread_local)
+                fail("methods cannot be `mutable`, `extern` or `thread_local`", sp);
             if (!spec.aligns.empty()) fail("`alignas` is not allowed for functions", sp);
             if (m.func.is_pure && !m.func.is_virtual) fail("`= 0` only for virtual methods", sp);
             out.push_back(std::move(m));
@@ -2276,6 +2282,8 @@ private:
         if (spec.is_mutable && (spec.is_static || konst))
             error("a `mutable` field cannot be `static` or `const`");
         if (spec.is_extern) error("fields cannot be `extern`");
+        if (spec.is_thread_local)
+            error("`thread_local` fields are not supported (use a `thread_local` global)");
         for (auto& d :
              var_decls_rest(name.name, ty, konst || spec.is_constexpr, base, k0 || spec.is_constexpr, sp)) {
             Member m;
@@ -2413,7 +2421,7 @@ private:
                    t.kw == Kw::Typename;
         }
         if (t.is_ident("constexpr") || t.is_ident("constinit") || t.is_ident("volatile") ||
-            t.is_ident("alignas") || t.is_ident("extern") ||
+            t.is_ident("alignas") || t.is_ident("extern") || t.is_ident("thread_local") ||
             (t.is_ident("decltype") && peek(1).is_p(P::LParen)) || constrained_auto())
             return true;
         auto decl_follows = [](const Token& n) {
@@ -2455,8 +2463,10 @@ private:
     StmtP decl_stmt(bool for_init = false) {
         Span ssp = span();
         Specifiers spec = specifiers();
-        bool is_static = spec.is_static;
-        if (is_static && for_init) error("`static` is not allowed here");
+        bool is_static = spec.is_static || spec.is_thread_local;  // a `thread_local` local is static
+        if (is_static && for_init)
+            error(spec.is_thread_local ? "`thread_local` is not allowed here"
+                                       : "`static` is not allowed here");
         if (spec.is_virtual || spec.is_explicit || spec.is_mutable)
             fail("this specifier is not allowed here", ssp);
         Span sp = span();
@@ -2526,6 +2536,7 @@ private:
         }
         for (auto& d : s->decls) {
             d.is_static = is_static;
+            d.is_thread_local = spec.is_thread_local;
             d.aligns = spec.aligns;
         }
         return s;

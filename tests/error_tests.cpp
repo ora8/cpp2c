@@ -99,7 +99,16 @@ TEST(type_errors) {
 
 TEST(unsupported) {
     expect("int main() { co_return; }", "`co_return` is not supported by this C++ subset");
-    expect("thread_local int x = 1;", "`thread_local`");
+    expect("#include <string>\nthread_local std::string s;\nint main() {}",
+           "`thread_local` is only supported for numbers, pointers and arrays of numbers, not for `string`");
+    expect("int f() { return 3; }\nint main() { thread_local int x = f(); return x; }",
+           "`thread_local` is only supported for numbers, pointers and arrays of numbers with a constant "
+           "initializer");
+    expect("thread_local int f() { return 1; }\nint main() {}",
+           "`thread_local` is only allowed for variables");
+    expect("struct K { thread_local int x; };\nint main() {}", "`thread_local` fields are not supported");
+    expect("int main() { for (thread_local int i = 0; i < 2; ++i) {} }",
+           "`thread_local` is not allowed here");
     expect("template<> struct Z {}; int main() {}", "explicit specializations");
     expect("struct A { template <typename T> class B {}; }; int main() {}", "member class templates");
     expect("#pragma once\n#line 3\n#foo\nint main() {}", "unknown preprocessor directive `#foo`");
@@ -648,10 +657,11 @@ TEST(containers) {
     expect("#include <ranges>\n", "standard header <ranges> is not supported");
     expect(
         "#include <regex>\n",
-        "<utility>, <any>, <array>, <bitset>, <chrono>, <deque>, <expected>, <limits>, <list>, <map>, <set>, "
+        "<utility>, <any>, <array>, <bitset>, <chrono>, <condition_variable>, <deque>, <expected>, <limits>, "
+        "<list>, <map>, <mutex>, <set>, "
         "<unordered_map>, "
         "<unordered_set>, "
-        "<queue>, <ratio>, <stack>, <span>, <string_view>, <tuple>, <variant> and some C headers");
+        "<queue>, <ratio>, <stack>, <span>, <string_view>, <thread>, <tuple>, <variant> and some C headers");
     expect(
         "#include <unordered_set>\nstruct P { int x; };\nint main() { std::unordered_set<P> s; "
         "s.insert(P{1}); }",
@@ -774,6 +784,11 @@ TEST(span) {
            "the template arguments of `S` cannot be deduced from (int, double)");
     expect("template <typename T>\nstruct S { S(T a) {} };\nS(int) -> int;\nint main() {}",
            "a deduction guide must end in `-> S<...>`");
+    // <thread>, <mutex>
+    expect("#include <thread>\nint main() { std::thread a([] {}); std::thread b = a; }",
+           "`thread` cannot be copied (its copy constructor is deleted)");
+    expect("#include <mutex>\nint main() { std::mutex m; std::mutex n = m; }",
+           "`mutex` cannot be copied (its copy constructor is deleted)");
     // <chrono>, user-defined literals
     expect(
         "#include <chrono>\nusing namespace std::chrono_literals;\nint main() { std::chrono::seconds s = "

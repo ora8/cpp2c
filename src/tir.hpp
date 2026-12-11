@@ -212,6 +212,7 @@ struct TGlobal {
     TExprP init;  // may be missing
     bool vol = false;  // `volatile`
     uint64_t align = 0;  // `alignas` (0: none)
+    bool tls = false;    // `thread_local`
 };
 
 struct TFunction {
@@ -236,6 +237,7 @@ struct TProgram {
     bool exceptions = false;         // `throw` or `try` is used: the run time of exceptions is needed
     std::vector<ExcType> exc_types;  // bases before derived classes
     std::set<ClassId> dyncasts;      // targets of `dynamic_cast`: a check function `cpp_dyncast_K` each
+    std::string thread_entry;  // <thread>: the C name of `__thread_run` (the threads' run time is needed)
 };
 
 // ----- Building blocks --------------------------------------------------------

@@ -277,6 +277,7 @@ struct GlobalVar {
     uint64_t align = 0;     // `alignas` (0: none)
     bool used = false;      // objects: only used ones are created
     bool prepared = false;  // objects: initialization already translated
+    bool tls = false;       // `thread_local`
 };
 
 /// A value computed at compile time: an integer or a floating point number.

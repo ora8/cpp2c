@@ -233,6 +233,7 @@ struct VarDecl {
     bool konst = false;
     bool is_static = false;  // static local variable
     bool is_extern = false;  // `extern T x;`: declaration only
+    bool is_thread_local = false;  // `thread_local`: one variable per thread (C11 `_Thread_local`)
     bool is_mutable = false;  // `mutable` field: can be modified through a `const` object
     std::vector<ref_count_ptr<const Expr>> aligns;  // `alignas(16)`, `alignas(T)` (as `alignof(T)`)
     Init init;
