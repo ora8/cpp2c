@@ -164,8 +164,8 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<array>`,
   `<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`,
-  `<stack>`, `<span>`, `<string_view>` and `<variant>` come from cpp2c's own library (see below).
-  Other standard headers (`<any>`, `<tuple>`, …) are reported as not supported.
+  `<stack>`, `<span>`, `<string_view>`, `<tuple>` and `<variant>` come from cpp2c's own library
+  (see below). Other standard headers (`<any>`, `<chrono>`, …) are reported as not supported.
 - `#pragma once` and classic include guards
 - `#define` / `#undef` for object-like and function-like macros, with `#` (stringizing), `##`
   (pasting) and `__VA_ARGS__`. Recursion is prevented with "hide sets" as in the standard
@@ -213,7 +213,9 @@ largest<double>(1, 2.5);    // explicit: → largest_d
 - deduction of template arguments from the call arguments, also through `T*`, `const T&`,
   references to arrays (`template <typename T, size_t N> size_t len(T (&)[N])`) and template
   IDs (`template <typename T, int N> int length(const Array<T, N>&)`)
-- `const` types as template arguments (`Ref<const int>`): `T*` and `T&` then point to `const`
+- `const` types as template arguments (`Ref<const int>`): `T*` and `T&` then point to `const`;
+  `T&` deduces `T = const X` from a `const` lvalue; of two otherwise equal templates `f(const T&)`
+  is preferred to `f(T&)` with such a `T`, as partial ordering does in C++
 - explicit arguments (`largest<double>(…)`), nested (`List<Pair<int, int>>`;
   `>>` is split correctly)
 - methods, constructors and static fields outside the class:
@@ -678,7 +680,11 @@ if (!seen.insert(name).second) std::cout << "again: " << name << "\n";
   equal keys, which follow each other when iterating; `insert`/`emplace` return the iterator
   to the new element, `count`, `equal_range` and `erase` of a key cover all equal elements
 - structured bindings `auto [a, b] = x;`, `auto& [k, v] = *it;`, `for (const auto& [k, v] : m)`
-  for classes without a base class (each name refers to one member, in declaration order)
+  for classes without a base class (each name refers to one member, in declaration order);
+  for "tuple-like" classes (a specialization `tuple_size<E>` with `value`, as `std::tuple` or
+  one's own) each name is `get<i>(x)` instead, as in C++ (a copy when `get` returns a value)
+- a brace list as the right side of `=` (`p = {3, 4};`, `x = {5};`) and as a subscript
+  (`m[{1, 2}]`)
 - nested brace lists: `{{"a", 1}, {"b", 2}}` initializes elements, also in `vector`
 
 Differences to the real library: `map` and `set` are treaps instead of red-black trees (a
@@ -775,6 +781,12 @@ try {
 - `<optional>`: `optional<T>` with the value inside the object (an anonymous union, placement
   `new` and an explicit destructor call `value_.~T()`), `nullopt`, `has_value`, `value`,
   `value_or`, `*`, `->`, `emplace`, `reset`, comparisons, `make_optional`
+- `<tuple>`: `tuple<Ts...>` as a recursive struct `{ T0 head; __tstore<T1, …> tail; }`,
+  construction from values (converted to the element types), from a `pair` and from another
+  tuple, `make_tuple`, `tie` (a tuple of references; `std::ignore` drops a value),
+  `std::tie(a, b) = f();` (also from a `pair`), `get<I>`/`get<T>`, `apply`, `tuple_cat`,
+  `tuple_size_v`, `tuple_element_t`, `swap`, lexicographic comparisons (also between
+  different element types), and structured bindings `auto [x, y] = t;`
 - `<variant>`: `variant<Ts...>` with the value inside the object, as a recursive union
   `{ T0 head; __vstore<T1, …> tail; }` (the size of the largest alternative plus the index).
   Construction and assignment from a value choose the alternative as C++20 does: the same type,
@@ -1071,7 +1083,8 @@ Not supported: the standard library apart from `<string>`, `<vector>`, `<initial
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
 `<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`,
-`<stack>`, `<span>`, `<string_view>` and `<variant>` (no `<any>`, `<tuple>`, `<algorithm>`, …),
+`<stack>`, `<span>`, `<string_view>`, `<tuple>` and `<variant>` (no `<any>`, `<chrono>`, `<algorithm>`, …),
+`forward_as_tuple`, class template argument deduction (`std::tuple t{1, 2.0};`),
 `visit` with more than one variant, the `overloaded` pattern (multiple inheritance),
 function pointer types,
 methods of partial specializations outside the class, forward declarations of

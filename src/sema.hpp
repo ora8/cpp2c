@@ -245,6 +245,8 @@ struct Func {
     bool builtin = false, variadic = false;
     bool from_template = false;  // instance of a function template
     bool from_variadic = false;  // ... of a variadic function template
+    bool const_through_ref = false;  // ... whose `T&` parameter has `T = const X` (less specialized
+                                     // than a template with `const T&`)
     bool auto_ret = false;       // return type `auto`: deduced from the first `return`
     uint8_t auto_ref = 0;        // with `auto_ret`: 1 for `auto&`, 2 for `const auto&`
     bool ret_deducing = false;
@@ -784,6 +786,7 @@ private:
                            const std::vector<TExprP>& args);
     TExprP brace_range(const ast::Expr& list, const std::string& name, std::vector<TStmt>& out);
     void bind_members(const ast::VarDecl& d, std::vector<TStmt>& out);
+    std::optional<size_t> tuple_like_size(const Type& ty, Span span);
     void no_array_binding(const TExprP& v, Span span);
     void static_local(const ast::VarDecl& d, std::vector<TStmt>& out);
     std::vector<TGlobal> static_globals_;  // storage of static local variables (and their guards)

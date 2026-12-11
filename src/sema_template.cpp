@@ -27,6 +27,36 @@ using namespace ast;
 
 namespace {
 
+/// The template parameter names a type pattern uses (`T`, `Us` in `tuple<T, Us...>*`).
+void tparam_names(const AType& t, std::set<std::string>& out) {
+    if (t.kind == AType::TParam) out.insert(t.name);
+    if (!t.len_param.empty()) out.insert(t.len_param);
+    if (t.inner) tparam_names(*t.inner, out);
+    for (const auto& a : t.targs) {
+        if (a.is_type)
+            tparam_names(a.type, out);
+        else if (a.value && a.value->kind == EK::Name)
+            out.insert(a.value->s1);
+    }
+}
+
+/// Does a parameter `T&` (not `const T&`) of the template get a `const` type for `T`?
+bool const_through_ref(const std::vector<ParamDecl>& ps, const std::vector<TemplateParam>& tps,
+                       const std::vector<TemplateValue>& vals) {
+    for (const ParamDecl& p : ps) {
+        const AType& t = p.ty;
+        if (t.kind != AType::Ref || t.rvalue || t.konst || !t.inner || t.inner->kind != AType::TParam)
+            continue;
+        for (size_t i = 0; i < tps.size() && i < vals.size(); ++i) {
+            if (tps[i].name != t.inner->name) continue;
+            if (vals[i].konst) return true;
+            for (const TemplateValue& e : vals[i].elems)
+                if (e.konst) return true;
+        }
+    }
+    return false;
+}
+
 /// Copies syntax trees, replacing template parameters on the way.
 struct Subst {
     std::map<std::string, TemplateValue> b;
@@ -187,7 +217,20 @@ struct Subst {
         std::vector<TemplateArg> out;
         for (const auto& a : v) {
             std::set<std::string> packs = a.pack_expand ? packs_in(a) : std::set<std::string>{};
-            if (a.pack_expand && packs.empty()) fail("`...` follows a template argument without a parameter pack", Span{});
+            if (a.pack_expand && packs.empty()) {
+                // `tuple<Us...>` in a class template whose member template has the pack `Us`:
+                // expanded later, by the member template's instantiation
+                std::set<std::string> names;
+                if (a.is_type)
+                    tparam_names(a.type, names);
+                else if (a.value && a.value->kind == EK::Name)
+                    names.insert(a.value->s1);
+                if (std::ranges::any_of(names, [&](const std::string& n) { return !b.count(n); })) {
+                    out.push_back(targ(a));
+                    continue;
+                }
+                fail("`...` follows a template argument without a parameter pack", Span{});
+            }
             if (packs.empty()) {
                 out.push_back(targ(a));
                 continue;
@@ -1622,6 +1665,7 @@ FnId Sema::instantiate_function(const std::string& name, size_t index, const std
     f.name = name;
     f.kind = FnKind::Free;
     f.span = fd.span;
+    f.const_through_ref = const_through_ref(tdecl.params, tparams, vals);
     try {
         f.params = resolve_params(fd.params);
         int ar = auto_return(fd.ret);
@@ -1757,7 +1801,18 @@ std::optional<std::vector<TemplateValue>> Sema::deduce_args(const std::vector<Pa
     bool fn_pack = !fparams.empty() && fparams.back().is_pack;
     size_t fixed_n = fn_pack ? fparams.size() - 1 : fparams.size();
     if (args.size() > fparams.size() && !fn_pack) return std::nullopt;
-    for (size_t i = 0; i < args.size() && i < fixed_n && ok; ++i) ok = deduce(fparams[i].ty, args[i]->ty, fixed, b, true);
+    // `T&` from a `const` lvalue: `T` is `const X` (C++), so the parameter is `const X&`
+    auto const_lvalue = [&](const AType& pat, const TExprP& arg, std::map<std::string, TemplateValue>& m) {
+        if (pat.kind != AType::Ref || pat.rvalue || pat.konst || !pat.inner ||
+            pat.inner->kind != AType::TParam)
+            return;
+        if (!arg->lvalue || !arg->konst || fixed.count(pat.inner->name)) return;
+        if (auto it = m.find(pat.inner->name); it != m.end() && it->second.is_type) it->second.konst = true;
+    };
+    for (size_t i = 0; i < args.size() && i < fixed_n && ok; ++i) {
+        ok = deduce(fparams[i].ty, args[i]->ty, fixed, b, true);
+        if (ok) const_lvalue(fparams[i].ty, args[i], b);
+    }
     if (ok && fn_pack) {
         // `Ts... args`: every further argument yields one element of the pack
         std::set<std::string> used;
@@ -1775,6 +1830,7 @@ std::optional<std::vector<TemplateValue>> Sema::deduce_args(const std::vector<Pa
                 tmp.erase(pn);
                 ok = deduce(fparams.back().ty, args[i]->ty, fixed, tmp, true) && tmp.count(pn);
                 if (!ok) break;
+                const_lvalue(fparams.back().ty, args[i], tmp);
                 pack.elems.push_back(tmp[pn]);
                 for (const auto& [kk, v] : tmp)
                     if (kk != pn) b[kk] = v;
@@ -2310,6 +2366,7 @@ FnId Sema::instantiate_member_template(ClassId c, size_t k, const std::vector<Te
     f.name = mt.name;
     f.cls = c;
     f.self_class = c;
+    f.const_through_ref = const_through_ref(mt.is_ctor ? mt.ctor->params : mt.func->params, *mt.params, vals);
     f.access = mt.access;
     f.span = mt.is_ctor ? mt.ctor->span : mt.func->span;
     try {

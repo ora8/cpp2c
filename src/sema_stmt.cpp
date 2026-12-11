@@ -703,16 +703,43 @@ void Sema::no_array_binding(const TExprP& v, Span span) {
     if (v->ty.is(TypeKind::Array)) fail("structured bindings of arrays are not supported", span);
 }
 
+/// `tuple_size<E>::value` if the class `E` is "tuple-like" (as `std::tuple`): a structured
+/// binding then binds `get<i>(e)` instead of the members
+std::optional<size_t> Sema::tuple_like_size(const Type& ty, Span span) {
+    if (!ty.is_class() || !class_templates_.count("tuple_size")) return std::nullopt;
+    auto e = ast_node(ast::EK::Scoped, span);
+    ast::AType tid = ast::AType::simple(ast::AType::TemplateId);
+    tid.name = "tuple_size";
+    ast::TemplateArg a;
+    a.type = ast::AType::simple(ast::AType::Resolved);
+    a.type.resolved = make_ref_count_ptr<const Type>(Type::class_(ty.cls));
+    tid.targs.push_back(std::move(a));
+    e->s1 = "tuple_size";
+    e->set_type(tid);
+    e->s2 = "value";
+    size_t errors = diag_.size();
+    try {
+        int64_t n = const_value(*e);
+        if (diag_.size() == errors && n >= 0) return static_cast<size_t>(n);
+    } catch (const CompileError&) {
+    }
+    return std::nullopt;
+}
+
 void Sema::bind_members(const ast::VarDecl& d, std::vector<TStmt>& out) {
     TExprP hidden = expr(*ast_name(d.name, d.span));
     const Type& ty = hidden->ty;
     std::vector<std::string> fields;
     size_t len = 0;
     size_t elems = 0;  // `std::array<T, N>`: binds its N elements
+    bool tuple_like = false;  // `std::tuple<...>`: binds `get<i>(x)`
     if (ty.is_class() && classes_[ty.cls].name.starts_with("array<") && classes_[ty.cls].fields.size() == 1 &&
         classes_[ty.cls].fields[0].name == "elems_") {
         elems = classes_[ty.cls].fields[0].ty.len;
         len = elems;
+    } else if (auto n = tuple_like_size(ty, d.span)) {
+        tuple_like = true;
+        len = *n;
     } else if (ty.is_class()) {
         const Class& k = classes_[ty.cls];
         if (k.base || k.is_union || k.is_closure)
@@ -733,7 +760,7 @@ void Sema::bind_members(const ast::VarDecl& d, std::vector<TStmt>& out) {
             return std::to_string(n) + " " + what + (n == 1 ? "" : "s");
         };
         fail("the structured binding has " + count(d.bindings.size(), "name") + ", but `" + type_name(ty) +
-                 "` has " + count(len, elems ? "element" : "member"),
+                 "` has " + count(len, elems || tuple_like ? "element" : "member"),
              d.span);
     }
     for (size_t i = 0; i < len; ++i) {
@@ -742,7 +769,21 @@ void Sema::bind_members(const ast::VarDecl& d, std::vector<TStmt>& out) {
         r.span = d.bindings[i].second;
         r.ty = ast::AType::wrap(ast::AType::Ref, ast::AType::simple(ast::AType::Auto), false);
         r.init.kind = ast::Init::Assign;
-        if (elems) {  // `__bind1.elems_[i]`
+        if (tuple_like) {  // `get<i>(__bind1)`
+            auto f = ast_name("get", r.span);
+            f->has_targs = true;
+            ast::TemplateArg a;
+            a.is_type = false;
+            auto idx = ast_node(ast::EK::Int, r.span);
+            idx->ival = static_cast<int64_t>(i);
+            a.value = ast::share(std::move(idx));
+            f->targs.push_back(std::move(a));
+            r.init.expr = ast_node(ast::EK::Call, r.span);
+            r.init.expr->a = std::move(f);
+            r.init.expr->args.push_back(ast_name(d.name, r.span));
+            // a `get` that returns a value (not a reference): the name holds that value
+            if (!expr(*r.init.expr)->lvalue) r.ty = ast::AType::simple(ast::AType::Auto);
+        } else if (elems) {  // `__bind1.elems_[i]`
             auto m = ast_node(ast::EK::Member, r.span);
             m->a = ast_name(d.name, r.span);
             m->s1 = "elems_";

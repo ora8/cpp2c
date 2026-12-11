@@ -2740,8 +2740,16 @@ private:
         e->has_bop = has_op;
         e->bop = op;
         e->a = std::move(lhs);
-        e->b = assign();
+        e->b = assign_rhs();
         return e;
+    }
+
+    /// right side of an assignment: also `{a, b}` (`obj = {1, 2};` assigns a temporary)
+    ExprP assign_rhs() {
+        if (!at(P::LBrace)) return assign();
+        ExprP b = mk(EK::BraceList, span());
+        b->args = brace_list();
+        return b;
     }
 
     ExprP cond() {
@@ -2775,7 +2783,7 @@ private:
         e->has_bop = has_op;
         e->bop = op;
         e->a = std::move(c);
-        e->b = assign();
+        e->b = assign_rhs();
         return e;
     }
 
@@ -2990,7 +2998,12 @@ private:
             } else if (eat(P::LBracket)) {
                 n = mk(EK::Index, sp);
                 n->a = std::move(e);
-                n->b = expr();
+                if (at(P::LBrace)) {  // `m[{1, 2}]`: initializes the parameter of `operator[]`
+                    n->b = mk(EK::BraceList, span());
+                    n->b->args = brace_list();
+                } else {
+                    n->b = expr();
+                }
                 expect(P::RBracket);
             } else if (at(P::Dot) || at(P::Arrow)) {
                 bool arrow = bump().is_p(P::Arrow);

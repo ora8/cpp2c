@@ -2876,6 +2876,233 @@ TEST(to_string_and_snprintf) {
     )cpp");
 }
 
+TEST(tuple) {
+    like_gpp("tuple",
+             R"cpp(#include <iostream>
+#include <map>
+#include <string>
+#include <tuple>
+#include <type_traits>
+#include <vector>
+
+                   std::tuple<int, std::string, double> record(int id) {
+                       return std::make_tuple(id, std::string("item"), id * 1.5);
+                   }
+
+                   std::tuple<int, int> divmod(int a, int b) {
+                       return {a / b, a % b};
+                   }
+
+                   struct Point {
+                       int x, y;
+                   };
+
+                   int add3(int a, int b, int c) {
+                       return a + b + c;
+                   }
+
+                   int main() {
+                       std::tuple<int, std::string, double> t(1, "one", 1.5);
+                       std::cout << std::get<0>(t) << " " << std::get<1>(t) << " " << std::get<2>(t) << "\n";
+                       std::get<0>(t) = 7;
+                       std::get<std::string>(t) += "!";
+                       std::cout << std::get<int>(t) << " " << std::get<1>(t) << " " << std::tuple_size_v<decltype(t)> << "\n";
+
+                       auto r = record(4);
+                       std::cout << std::get<0>(r) << std::get<1>(r) << std::get<2>(r) << "\n";
+
+                       auto [q, rem] = divmod(17, 5);
+                       std::cout << q << " " << rem << "\n";
+                       auto& [id, name, value] = t;
+                       id = 9;
+                       name = "renamed";
+                       std::cout << std::get<0>(t) << " " << std::get<1>(t) << " " << value << "\n";
+                       const auto& [ci, cn, cv] = r;
+                       std::cout << ci << cn << cv << "\n";
+
+                       int a = 0, b = 0;
+                       std::tie(a, b) = divmod(23, 4);
+                       std::cout << a << " " << b << "\n";
+                       std::tie(a, std::ignore) = std::make_tuple(100, std::string("dropped"));
+                       std::cout << a << "\n";
+                       std::tie(a, b) = std::make_pair(5, 6);
+                       std::cout << a << b << "\n";
+
+                       std::tuple<int, int> p1(1, 2), p2(1, 3), p3(1, 2);
+                       std::cout << (p1 == p3) << (p1 != p2) << (p1 < p2) << (p2 < p1) << (p1 <= p3)
+                                 << (p2 > p1) << (p1 >= p2) << "\n";
+                       std::cout << (std::tie(a, b) < std::tie(b, a)) << "\n";
+
+                       std::vector<std::tuple<std::string, int, int>> people = {
+                           {"ann", 30, 170}, {"bob", 25, 180}, std::make_tuple(std::string("cy"), 30, 160)};
+                       for (const auto& [n, age, h] : people) std::cout << n << ":" << age << ":" << h << " ";
+                       std::cout << "\n";
+
+                       std::map<std::tuple<int, int>, std::string> grid;
+                       grid[std::make_tuple(1, 2)] = "a";
+                       grid[std::make_tuple(0, 5)] = "b";
+                       grid[{1, 0}] = "c";
+                       for (const auto& [k, v] : grid) std::cout << std::get<0>(k) << std::get<1>(k) << v << " ";
+                       std::cout << "\n";
+
+                       std::cout << std::apply(add3, std::make_tuple(1, 2, 3)) << " "
+                                 << std::apply([](const std::string& s, int n) { return s.size() + n; },
+                                               std::make_tuple(std::string("abc"), 4))
+                                 << "\n";
+                       auto printer = [](const auto&... xs) { ((std::cout << xs << ";"), ...); };
+                       std::apply([](int x, const std::string& s, double d) { std::cout << x << s << d << "\n"; }, t);
+
+                       std::tuple<> empty;
+                       std::cout << std::tuple_size_v<decltype(empty)> << (empty == std::tuple<>()) << "\n";
+                       std::tuple<Point, char> pc(Point{1, 2}, 'z');
+                       std::cout << std::get<0>(pc).x << std::get<Point>(pc).y << std::get<char>(pc) << "\n";
+                       std::cout << std::is_same_v<std::tuple_element_t<1, decltype(t)>, std::string> << "\n";
+                       std::tuple<int, int> s1(1, 2), s2(3, 4);
+                       s1.swap(s2);
+                       std::cout << std::get<0>(s1) << std::get<0>(s2) << "\n";
+                       std::tuple<long, std::string> conv(3, "conv");
+                       std::tuple<int, int> fromPair = std::make_pair(8, 9);
+                       std::cout << std::get<0>(conv) << std::get<1>(conv) << std::get<1>(fromPair) << "\n";
+                       std::tuple<int, std::string> dflt;
+                       std::cout << std::get<0>(dflt) << "[" << std::get<1>(dflt) << "]\n";
+                       (void)printer;
+                   }
+             )cpp");
+}
+
+TEST(tuple_like_bindings_and_tie) {
+    like_gpp("tuple2",
+             R"cpp(#include <iostream>
+#include <map>
+#include <string>
+#include <tuple>
+
+                   // a class of its own made tuple-like: structured bindings use `tuple_size` and `get`
+                   struct Version {
+                       int major, minor, patch;
+                   };
+                   namespace std {
+                   template <>
+                   struct tuple_size<Version> {
+                       static constexpr size_t value = 2;
+                   };
+                   template <size_t I>
+                   struct tuple_element<I, Version> {
+                       using type = int;
+                   };
+                   }  // namespace std
+                   template <size_t I>
+                   int get(const Version& v) {
+                       if constexpr (I == 0)
+                           return v.major;
+                       else
+                           return v.minor * 100 + v.patch;
+                   }
+
+                   std::tuple<bool, std::string> parse(const std::string& s) {
+                       if (s.empty()) return {false, "empty"};
+                       return {true, s + s};
+                   }
+
+                   int main() {
+                       Version v{1, 2, 3};
+                       auto [maj, rest] = v;
+                       std::cout << maj << " " << rest << "\n";
+
+                       for (const std::string s : {"", "ab"}) {
+                           auto [ok, text] = parse(s);
+                           std::cout << ok << ":" << text << " ";
+                       }
+                       std::cout << "\n";
+
+                       std::map<std::string, std::tuple<int, double>> stats;
+                       stats["a"] = std::make_tuple(1, 0.5);
+                       stats["b"] = {2, 1.5};
+                       for (const auto& [key, val] : stats) {
+                           const auto& [count, avg] = val;
+                           std::cout << key << count << avg << " ";
+                       }
+                       std::cout << "\n";
+
+                       std::tuple<std::tuple<int, char>, std::string> nested(std::make_tuple(4, 'q'), "out");
+                       std::cout << std::get<1>(std::get<0>(nested)) << std::get<1>(nested) << "\n";
+
+                       const auto ct = std::make_tuple(2, 3);
+                       std::apply([](int a, int b) { std::cout << a * b << "\n"; }, ct);
+                       int total = 0;
+                       std::apply([&](int a, int b) { total = a + b; }, ct);
+                       std::cout << total << " " << std::get<0>(ct) << "\n";
+
+                       int x = 1;
+                       std::string y = "y";
+                       auto refs = std::tie(x, y);
+                       std::get<0>(refs) = 42;
+                       std::get<1>(refs) += "z";
+                       std::cout << x << y << "\n";
+                       std::tuple<int, std::string> copy = refs;
+                       x = 0;
+                       std::cout << std::get<0>(copy) << std::get<1>(copy) << "\n";
+                   }
+             )cpp");
+}
+
+TEST(tuple_cat_and_mixed_comparisons) {
+    like_gpp("tuple3",
+             R"cpp(#include <iostream>
+#include <string>
+#include <tuple>
+                   int main() {
+                       auto t = std::tuple_cat(std::make_tuple(1, 'c'), std::make_tuple(std::string("s")), std::make_tuple(2.5));
+                       std::cout << std::tuple_size_v<decltype(t)> << std::get<0>(t) << std::get<1>(t)
+                                 << std::get<2>(t) << std::get<3>(t) << "\n";
+                       auto [a, b, c, d] = t;
+                       std::cout << a << b << c << d << "\n";
+                       auto e = std::tuple_cat(std::tuple<>(), std::make_tuple(7));
+                       std::cout << std::get<0>(e) << "\n";
+                       std::tuple<int> x(1);
+                       std::tuple<long> y(2);
+                       std::cout << (x == y) << (x < y) << (x != y) << (y > x) << (x <= y) << (x >= y) << "\n";
+                       std::tuple<int, std::string> p(1, "a"), q(1, "b");
+                       std::cout << (p < q) << (q <= p) << (p == q) << "\n";
+                   }
+             )cpp");
+}
+
+TEST(brace_assignment_const_deduction_and_ordering) {
+    like_gpp("brace_assign",
+             R"cpp(#include <iostream>
+#include <map>
+#include <string>
+                   struct P {
+                       int a, b;
+                   };
+                   template <typename T>
+                   int size_of(T& x) {
+                       return sizeof(x);
+                   }
+                   template <typename T>
+                   const char* which(T&) {
+                       return "T&";
+                   }
+                   template <typename T>
+                   const char* which(const T&) {
+                       return "const T&";
+                   }
+                   int main() {
+                       P p{1, 2};
+                       p = {3, 4};
+                       int x = 1;
+                       x = {5};
+                       std::map<std::pair<int, int>, std::string> m;
+                       m[{1, 2}] = "one-two";
+                       const char c = 'a';
+                       int i = 0;
+                       const int ci = 1;
+                       std::cout << p.a << p.b << x << m[{1, 2}] << size_of(c) << which(i) << which(ci) << "\n";
+                   }
+             )cpp");
+}
+
 TEST(variant) {
     like_gpp(
         "variant",

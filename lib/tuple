@@ -1,0 +1,291 @@
+// <tuple> of cpp2c: `std::tuple`, `std::make_tuple`, `std::tie`, `std::ignore`, `std::get`,
+// `std::apply`, `std::tuple_cat`, `std::tuple_size` and `std::tuple_element`, written in the C++ subset that
+// cpp2c itself translates.
+//
+// The elements are a recursive struct `__tstore<T0, T1, ...> = { T0 head; __tstore<T1, ...> tail; }`
+// (libstdc++ uses inheritance instead; the order and the members are the same). An element
+// may be a reference (`std::tie(a, b)` is a `tuple<int&, int&>`): it is a reference field.
+// `auto [a, b] = t;` binds the elements through `tuple_size` and `get`, as in C++.
+#pragma once
+
+#include <type_traits>
+#include <utility>
+
+struct __tuple_exact {};
+
+template <typename... Ts>
+struct __tstore {
+    __tstore() {}
+    __tstore(__tuple_exact, const __tstore&) {}
+    template <typename... Us>
+    void assign(const __tstore<Us...>&) {}
+    template <typename... Us>
+    bool equal(const __tstore<Us...>&) const {
+        return true;
+    }
+    template <typename... Us>
+    bool less(const __tstore<Us...>&) const {
+        return false;
+    }
+    /// the elements of `o` after these (none): `tuple_cat`
+    template <typename... Us>
+    __tstore<Us...> cat(const __tstore<Us...>& o) const {
+        return o;
+    }
+    template <typename F, typename... Done>
+    auto call(F& f, Done&... done) {
+        return f(done...);
+    }
+    template <typename F, typename... Done>
+    auto call(F& f, Done&... done) const {
+        return f(done...);
+    }
+};
+template <typename T, typename... Rest>
+struct __tstore<T, Rest...> {
+    T head;
+    __tstore<Rest...> tail;
+
+    __tstore() : head(), tail() {}
+    /// from the elements of another tuple
+    template <typename U, typename... Us>
+    __tstore(__tuple_exact, const __tstore<U, Us...>& o) : head(o.head), tail(__tuple_exact(), o.tail) {}
+    /// exactly the element types: also for references (`const T&` is `int&` for `T = int&`)
+    __tstore(const T& h, const Rest&... r) : head(h), tail(r...) {}
+    template <typename U, typename... Us>
+    __tstore(const U& h, const Us&... r) : head(h), tail(r...) {}
+
+    template <size_t I>
+    auto& at() {
+        if constexpr (I == 0)
+            return head;
+        else
+            return tail.template at<I - 1>();
+    }
+    template <size_t I>
+    const auto& at() const {
+        if constexpr (I == 0)
+            return head;
+        else
+            return tail.template at<I - 1>();
+    }
+    /// element by element (through references: `tie(a, b) = ...` assigns `a` and `b`)
+    template <typename U, typename... Us>
+    void assign(const __tstore<U, Us...>& o) {
+        head = o.head;
+        tail.assign(o.tail);
+    }
+    __tstore(__tuple_exact, const T& h, const __tstore<Rest...>& t) : head(h), tail(t) {}
+
+    template <typename U, typename... Us>
+    bool equal(const __tstore<U, Us...>& o) const {
+        return head == o.head && tail.equal(o.tail);
+    }
+    template <typename U, typename... Us>
+    bool less(const __tstore<U, Us...>& o) const {
+        if (head < o.head) return true;
+        if (o.head < head) return false;
+        return tail.less(o.tail);
+    }
+    /// these elements, then those of `o`: `tuple_cat`
+    template <typename... Us>
+    __tstore<T, Rest..., Us...> cat(const __tstore<Us...>& o) const {
+        return __tstore<T, Rest..., Us...>(__tuple_exact(), head, tail.cat(o));
+    }
+    /// `f(e0, e1, ...)`: collects the elements as references, then calls `f`
+    template <typename F, typename... Done>
+    auto call(F& f, Done&... done) {
+        return tail.call(f, done..., head);
+    }
+    template <typename F, typename... Done>
+    auto call(F& f, Done&... done) const {
+        return tail.call(f, done..., head);
+    }
+};
+
+template <typename... Ts>
+class tuple {
+public:
+    tuple() {}
+    /// from one value per element, each converted to its type: `tuple<int, string> t(1, "one");`
+    template <typename... Us>
+        requires(sizeof...(Us) == sizeof...(Ts) && sizeof...(Us) > 0)
+    tuple(const Us&... args) : store_(args...) {}
+    template <typename A, typename B>
+        requires(sizeof...(Ts) == 2)
+    tuple(const pair<A, B>& p) : store_(p.first, p.second) {}
+    /// from a tuple with other element types: `tuple<int, string> t = std::tie(n, s);`
+    template <typename... Us>
+        requires(sizeof...(Us) == sizeof...(Ts) && sizeof...(Us) > 0)
+    tuple(const tuple<Us...>& other) : store_(__tuple_exact(), other.store_) {}
+    /// for `tie`: exactly the element types (references stay references)
+    tuple(__tuple_exact, const Ts&... args) : store_(args...) {}
+    tuple(__tuple_exact, const __tstore<Ts...>& store) : store_(store) {}
+
+    tuple& operator=(const tuple& other) {
+        store_.assign(other.store_);
+        return *this;
+    }
+    /// from a tuple with other element types (`tie(a, b) = make_tuple(1, 2);`)
+    template <typename... Us>
+        requires(sizeof...(Us) == sizeof...(Ts))
+    tuple& operator=(const tuple<Us...>& other) {
+        store_.assign(other.store_);
+        return *this;
+    }
+    template <typename A, typename B>
+        requires(sizeof...(Ts) == 2)
+    tuple& operator=(const pair<A, B>& p) {
+        store_.head = p.first;
+        store_.tail.head = p.second;
+        return *this;
+    }
+    void swap(tuple& other) {
+        tuple tmp = *this;
+        *this = other;
+        other = tmp;
+    }
+
+    // lexicographic, as in C++; also with other element types (`tuple<int>` and `tuple<long>`)
+    template <typename... Us>
+        requires(sizeof...(Us) == sizeof...(Ts))
+    bool operator==(const tuple<Us...>& o) const {
+        return store_.equal(o.store_);
+    }
+    template <typename... Us>
+        requires(sizeof...(Us) == sizeof...(Ts))
+    bool operator!=(const tuple<Us...>& o) const {
+        return !store_.equal(o.store_);
+    }
+    template <typename... Us>
+        requires(sizeof...(Us) == sizeof...(Ts))
+    bool operator<(const tuple<Us...>& o) const {
+        return store_.less(o.store_);
+    }
+    template <typename... Us>
+        requires(sizeof...(Us) == sizeof...(Ts))
+    bool operator>(const tuple<Us...>& o) const {
+        return o.store_.less(store_);
+    }
+    template <typename... Us>
+        requires(sizeof...(Us) == sizeof...(Ts))
+    bool operator<=(const tuple<Us...>& o) const {
+        return !o.store_.less(store_);
+    }
+    template <typename... Us>
+        requires(sizeof...(Us) == sizeof...(Ts))
+    bool operator>=(const tuple<Us...>& o) const {
+        return !store_.less(o.store_);
+    }
+
+    /// `tuple_cat(*this, o)`
+    template <typename... Us>
+    tuple<Ts..., Us...> __cat(const tuple<Us...>& o) const {
+        return tuple<Ts..., Us...>(__tuple_exact(), store_.cat(o.store_));
+    }
+
+    __tstore<Ts...> store_;  // for `get`, `apply` and the comparisons
+};
+
+/// `std::ignore`: in `std::tie(a, std::ignore) = ...` it takes any value and drops it
+struct __ignore_t {
+    template <typename T>
+    const __ignore_t& operator=(const T&) const {
+        return *this;
+    }
+};
+const __ignore_t ignore = __ignore_t();
+
+template <typename... Ts>
+tuple<Ts...> make_tuple(Ts... args) {
+    return tuple<Ts...>(args...);
+}
+/// a tuple of references to the arguments: `std::tie(a, b) = f();` assigns `a` and `b`
+template <typename... Ts>
+tuple<Ts&...> tie(Ts&... args) {
+    return tuple<Ts&...>(__tuple_exact(), args...);
+}
+
+/// `tuple_size_v<T>`: the number of elements; `tuple_element_t<I, T>`: the type of element `I`
+template <typename T>
+struct tuple_size {};
+template <typename... Ts>
+struct tuple_size<tuple<Ts...>> {
+    static constexpr size_t value = sizeof...(Ts);
+};
+template <typename T>
+constexpr size_t tuple_size_v = tuple_size<T>::value;
+
+template <size_t I, typename... Ts>
+struct __telem {};
+template <typename T, typename... Rest>
+struct __telem<0, T, Rest...> {
+    using type = T;
+};
+template <size_t I, typename T, typename... Rest>
+struct __telem<I, T, Rest...> {
+    using type = typename __telem<I - 1, Rest...>::type;
+};
+template <size_t I, typename T>
+struct tuple_element {};
+template <size_t I, typename... Ts>
+struct tuple_element<I, tuple<Ts...>> {
+    using type = typename __telem<I, Ts...>::type;
+};
+template <size_t I, typename T>
+using tuple_element_t = typename tuple_element<I, T>::type;
+
+/// position of the first of `Ts` that is `U` (`sizeof...(Ts)` when none is)
+template <typename U, typename... Ts>
+struct __tfirst {
+    static constexpr size_t value = 0;
+};
+template <typename U, typename T, typename... Rest>
+struct __tfirst<U, T, Rest...> {
+    static constexpr size_t value = __is_same(U, T) ? 0 : 1 + __tfirst<U, Rest...>::value;
+};
+
+template <size_t I, typename... Ts>
+auto& get(tuple<Ts...>& t) {
+    static_assert(I < sizeof...(Ts), "tuple index must be in range");
+    if constexpr (I < sizeof...(Ts)) return t.store_.template at<I>();
+}
+template <size_t I, typename... Ts>
+const auto& get(const tuple<Ts...>& t) {
+    static_assert(I < sizeof...(Ts), "tuple index must be in range");
+    if constexpr (I < sizeof...(Ts)) return t.store_.template at<I>();
+}
+template <typename T, typename... Ts>
+T& get(tuple<Ts...>& t) {
+    static_assert((0 + ... + (__is_same(T, Ts) ? 1 : 0)) == 1,
+                  "the type T must occur exactly once in the tuple");
+    if constexpr ((0 + ... + (__is_same(T, Ts) ? 1 : 0)) == 1)
+        return t.store_.template at<__tfirst<T, Ts...>::value>();
+}
+template <typename T, typename... Ts>
+const T& get(const tuple<Ts...>& t) {
+    static_assert((0 + ... + (__is_same(T, Ts) ? 1 : 0)) == 1,
+                  "the type T must occur exactly once in the tuple");
+    if constexpr ((0 + ... + (__is_same(T, Ts) ? 1 : 0)) == 1)
+        return t.store_.template at<__tfirst<T, Ts...>::value>();
+}
+
+/// `f(get<0>(t), get<1>(t), ...)`
+template <typename F, typename... Ts>
+auto apply(F f, tuple<Ts...>& t) {
+    return t.store_.call(f);
+}
+template <typename F, typename... Ts>
+auto apply(F f, const tuple<Ts...>& t) {
+    return t.store_.call(f);
+}
+
+/// one tuple of the elements of all arguments
+template <typename... Ts>
+tuple<Ts...> tuple_cat(const tuple<Ts...>& t) {
+    return t;
+}
+template <typename A, typename B, typename... More>
+auto tuple_cat(const A& a, const B& b, const More&... more) {
+    return tuple_cat(a.__cat(b), more...);
+}

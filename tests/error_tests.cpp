@@ -329,7 +329,7 @@ TEST(preprocessor) {
     expect("#error This is a test\n", "#error This is a test");
     expect("#include \"doesnotexist.h\"\n", "Header \"doesnotexist.h\" not found");
     expect("#include <doesnotexist>\n", "Header <doesnotexist> not found");
-    expect("#include <tuple>\n", "standard header <tuple> is not supported: cpp2c's library has");
+    expect("#include <any>\n", "standard header <any> is not supported: cpp2c's library has");
     expect("int main() { const char* s = R\"x(abc)\"; }\n", "unterminated raw string literal");
     expect("#if 1\nint main() {}\n", "`#if` without `#endif`");
     expect("#endif\n", "`#endif` without matching `#if`");
@@ -642,9 +642,9 @@ TEST(containers) {
     expect("#include <unordered_map>\nint main() { std::unordered_map<int, int> m; m.at(1, 2); }",
            "no matching overload of `at` for (int, int)");
     expect("#include <any>\n", "standard header <any> is not supported");
-    expect("#include <tuple>\n",
+    expect("#include <chrono>\n",
            "<utility>, <array>, <deque>, <list>, <map>, <set>, <unordered_map>, <unordered_set>, "
-           "<queue>, <stack>, <span>, <string_view>, <variant> and some C headers");
+           "<queue>, <stack>, <span>, <string_view>, <tuple>, <variant> and some C headers");
     expect(
         "#include <unordered_set>\nstruct P { int x; };\nint main() { std::unordered_set<P> s; "
         "s.insert(P{1}); }",
@@ -671,6 +671,23 @@ TEST(unordered_multimap_and_multiset) {
     expect(
         "#include <unordered_set>\nint main() { std::unordered_multiset<int> s; return s.insert(1).second; }",
         "`__uset_iterator<int>` has no member `second`");
+}
+
+TEST(tuple) {
+    const std::string h = "#include <string>\n#include <tuple>\n";
+    expect(h + "int main() { std::tuple<int, std::string> t(1, \"a\"); return std::get<2>(t); }",
+           "static assertion failed: tuple index must be in range");
+    expect(h + "int main() { std::tuple<int, int> t(1, 2); return std::get<int>(t); }",
+           "static assertion failed: the type T must occur exactly once in the tuple");
+    expect(h + "int main() { std::tuple<int, std::string> t(1, \"a\"); auto [a, b, c] = t; }",
+           "the structured binding has 3 names, but `tuple<int, string>` has 2 elements");
+    expect(h + "int main() { std::tuple<int, std::string> t(1); }",
+           "no matching overload of `tuple<int, string>` for (int)");
+    expect(h + "int main() { int a; std::tie(a) = std::make_tuple(std::string(\"x\")); }",
+           "`string` cannot be converted to `int`");
+    expect(h + "int main() { std::tuple t{1, 2.0}; }", "class template `tuple` needs template arguments");
+    expect("struct P { int a; };\nint main() { P p{1}; p = {1, 2, 3}; }", "too many");
+    expect("int main() { int x = 1; x += {2}; }", "`{...}` cannot be used with `+=`");
 }
 
 TEST(variant) {

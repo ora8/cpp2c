@@ -813,6 +813,13 @@ FnId Sema::pick(const std::vector<Scored>& cands, const std::string& what, const
                                                  : f.from_template && f.from_variadic;
                     if (in_level) pick_set.push_back(c.f);
                 }
+                // `f(T&)` with `T = const X` against `f(const T&)`: the latter is more specialized
+                if (level > 0 && pick_set.size() > 1) {
+                    std::vector<FnId> specific;
+                    for (FnId f : pick_set)
+                        if (!funcs_[f].const_through_ref) specific.push_back(f);
+                    if (!specific.empty()) pick_set = std::move(specific);
+                }
                 if (pick_set.size() == 1) return pick_set[0];
                 if (!pick_set.empty()) {
                     // equally good templates: the more constrained one (C++20)
@@ -991,12 +998,16 @@ TExprP Sema::overloaded(const std::string& sym, const TExprP& l, const TExprP* r
 
 TExprP Sema::assign_class(const TExprP& dst, const TExprP& src, Span span) {
     ClassId c = dst->ty.cls;
-    if (!dst->lvalue) fail("assignment to a temporary object", span);
-    if (dst->konst) fail("assignment to a `const` object", span);
     auto f = find_operator("=", dst, &src, span);
+    // a `const` object only through a `const` operator= (as `std::ignore` has)
+    if (dst->konst && (!f || !funcs_[*f].is_const)) fail("assignment to a `const` object", span);
     if (!f) {
+        if (!dst->lvalue) fail("assignment to a temporary object", span);
         fail("no matching `operator=` for `" + type_name(dst->ty) + "` and `" + type_name(src->ty) + "`", span);
     }
+    // a temporary has no implicit assignment in cpp2c; an own `operator=` is a method call
+    // like any other (`std::tie(a, b) = f();`)
+    if (!dst->lvalue && funcs_[*f].implicit) fail("assignment to a temporary object", span);
     if (funcs_[*f].is_deleted) {
         fail("`" + classes_[c].name + "` cannot be assigned (its `operator=` is deleted)", span);
     }
@@ -2185,6 +2196,12 @@ TExprP Sema::assign(const ast::Expr& e) {
     TExprP lv = expr(*e.a);
     TExprP rv = expr(*e.b);
     std::string sym = e.has_bop ? std::string(ast::binop_symbol(e.bop)) + "=" : "=";
+    if (rv->kind == TKind::BraceArgs) {  // `x = {a, b};`: a temporary of the type of `x`
+        if (e.has_bop) fail("`{...}` cannot be used with `" + sym + "`", span);
+        if (lv->ty.is(TypeKind::Array) || lv->ty.is(TypeKind::Ostream) || lv->ty.is_void())
+            fail("this expression cannot be assigned to", span);
+        rv = convert_arg(rv, lv->ty, e.b->span).e;
+    }
     if (lv->ty.is_class()) {
         if (!e.has_bop) return assign_class(lv, rv, span);
         return overloaded(sym, lv, &rv, span);
