@@ -1376,11 +1376,16 @@ TExprP Sema::expr_var_template_id(const ast::Expr& e) {
     return mk_text(TKind::Lit, const_text(v, ty, e.span), ty);
 }
 
-std::string Sema::const_text(const ConstNum& v, const Type& ty, Span span) const {
+std::string Sema::const_text(const ConstNum& v, const Type& ty, Span /*span*/) const {
     if (ty.is_prim(Prim::Bool)) return v.truthy() ? "true" : "false";
     if (ty.is_arith() && is_floating(ty.prim)) {
         double d = v.as_double();
-        if (!std::isfinite(d)) fail("the constant is not a finite number", span);
+        if (!std::isfinite(d)) {  // GCC's builtins, as in libstdc++
+            const char* f = ty.prim == Prim::Float ? "f" : "";
+            if (std::isnan(d))
+                return std::string(std::signbit(d) ? "(-__builtin_nan" : "(__builtin_nan") + f + "(\"\"))";
+            return std::string(d < 0 ? "(-__builtin_inf" : "__builtin_inf") + f + (d < 0 ? "())" : "()");
+        }
         std::string s = ty.prim == Prim::Float ? float_text(static_cast<float>(d)) + "f" : float_text(d);
         return s[0] == '-' ? "(" + s + ")" : s;
     }

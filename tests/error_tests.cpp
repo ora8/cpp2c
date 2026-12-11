@@ -607,6 +607,10 @@ TEST(constexpr_floating_point) {
            "division by zero in a constant expression");
     expect("constexpr double big = 1e308 * 10;\nint main() { return big > 0; }",
            "the constant is not a finite number");
+    expect("#include <limits>\nconstexpr double big = std::numeric_limits<double>::max() * 2;\nint main() {}",
+           "the constant is not a finite number");
+    expect("#include <limits>\nstatic_assert(std::numeric_limits<unsigned>::max() < 0);\nint main() {}",
+           "static assertion failed");
     expect("constexpr double x = 2.0;\nint a[x];\nint main() {}",
            "a constant integer expression is required here, not a floating point number");
     expect(
@@ -643,7 +647,8 @@ TEST(containers) {
            "no matching overload of `at` for (int, int)");
     expect("#include <ranges>\n", "standard header <ranges> is not supported");
     expect("#include <chrono>\n",
-           "<utility>, <any>, <array>, <bitset>, <deque>, <expected>, <list>, <map>, <set>, <unordered_map>, "
+           "<utility>, <any>, <array>, <bitset>, <deque>, <expected>, <limits>, <list>, <map>, <set>, "
+           "<unordered_map>, "
            "<unordered_set>, "
            "<queue>, <stack>, <span>, <string_view>, <tuple>, <variant> and some C headers");
     expect(

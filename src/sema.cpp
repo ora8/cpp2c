@@ -222,6 +222,15 @@ void Sema::add_builtins() {
         {"exit", {i}, Type::void_(), false},
         {"abort", {}, Type::void_(), false},
         {"strlen", {cstr}, Type::of(Prim::ULong), false},
+        // GCC's, also in C; constants at compile time (`numeric_limits<double>::infinity()`)
+        {"__builtin_huge_val", {}, d, false},
+        {"__builtin_huge_valf", {}, Type::of(Prim::Float), false},
+        {"__builtin_inf", {}, d, false},
+        {"__builtin_inff", {}, Type::of(Prim::Float), false},
+        {"__builtin_nan", {cstr}, d, false},
+        {"__builtin_nanf", {cstr}, Type::of(Prim::Float), false},
+        {"__builtin_nans", {cstr}, d, false},
+        {"__builtin_nansf", {cstr}, Type::of(Prim::Float), false},
     };
     // runtime of the string streams (lib/sstream), see the C prelude in codegen.cpp
     Type vp = Type::ptr(Type::void_(), false);
@@ -1650,7 +1659,8 @@ TExprP Sema::constant_init(const Type& ty, const ast::Init* init, bool konst, Sp
             const std::string& m = err.msg();
             if (m.find("nested too deeply") != std::string::npos ||
                 m.find("at compile time") != std::string::npos ||
-                m.find("division by zero") != std::string::npos)
+                m.find("division by zero") != std::string::npos ||
+                m.find("not a finite number") != std::string::npos)
                 throw;
             constant = false;
         }

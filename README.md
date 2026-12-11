@@ -163,7 +163,7 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<cmath>`, …) are skipped, the library is built in. `<string>`, `<vector>`,
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
-  `<array>`, `<bitset>`, `<deque>`, `<expected>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`,
+  `<array>`, `<bitset>`, `<deque>`, `<expected>`, `<limits>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`,
   `<stack>`, `<span>`, `<string_view>`, `<tuple>` and `<variant>` come from cpp2c's own library
   (see below). Other standard headers (`<chrono>`, `<ranges>`, …) are reported as not supported.
 - `#pragma once` and classic include guards
@@ -247,7 +247,7 @@ template <> void Crate<double>::describe() const { ... }                    // o
   As in C++, their methods are defined outside the class *without* `template <>`
   (`void K<int>::f() { … }`).
 - **partial specializations** of class templates, with patterns such as `K<T*>`, `K<T, T>`,
-  `K<T, int>`, `K<T, 0>`, `K<Box<T>>`. If several match, the most specialized one wins,
+  `K<T, int>`, `K<T, 0>`, `K<Box<T>>`, `K<const T>`. If several match, the most specialized one wins,
   as in C++ (partial ordering). If two are equally specialized, an error is reported.
 - **explicit specializations of function templates**, with arguments (`f<int>(…)`) or
   deduced (`template <> void print(const bool& b)`). As in C++, overload resolution
@@ -464,7 +464,11 @@ static_assert(0.1 + 0.2 != 0.3, "but not in double");
 
 Floating point constants are computed as at run time: `float` with the precision of `float`,
 `double` with that of `double`, and conversions as with casts (`constexpr int n = 7.9;` is 7).
-`%`, bit operations, `switch` and array lengths need integers. A `constexpr double` global
+`%`, bit operations, `switch` and array lengths need integers. Integers are computed with
+64 bits, `unsigned long` and `unsigned long long` as unsigned (`static_cast<size_t>(-1) > 0`).
+An overflow of a floating point constant is an error, as with g++; infinity and NaN come from
+GCC's `__builtin_huge_val()`, `__builtin_nan("")` (and their `f` versions), which are
+constants. A `constexpr double` global
 whose value comes from a function call becomes a literal in C (`static double r = 1.414213562373095;`).
 Unlike g++, cpp2c also accepts a plain `const double` in constant expressions.
 
@@ -818,6 +822,11 @@ try {
   `any`, `none`, `all`, `to_ulong`, `to_ullong`, `to_string`, `std::cout << b` and
   `hash<bitset<N>>` (libstdc++'s values). The checks throw `out_of_range`, `invalid_argument`
   and `overflow_error` with libstdc++'s messages. No `std::cin >> b`.
+- `<limits>`: `numeric_limits<T>` for `bool`, the character and integer types, `float` and
+  `double` (also `const T`), with all members and the values of GCC on x86-64: `min`, `max`,
+  `lowest`, `epsilon`, `infinity`, `quiet_NaN`, `signaling_NaN`, `denorm_min`, `digits`,
+  `digits10`, `is_signed`, `is_integer`, … (usable in `static_assert` and template arguments);
+  for other types `is_specialized` is false. No `long double`.
 - `<expected>` (C++23): `expected<T, E>` with the value or the error inside the object (an
   anonymous union), `expected<void, E>`, `unexpected<E>` (deduced: `return
   std::unexpected(Error::NotFound);`), `unexpect`, `has_value`, `operator bool`, `*`, `->`,
@@ -1109,8 +1118,8 @@ UndefinedBehaviorSanitizer.
 Not supported: the standard library apart from `<string>`, `<vector>`, `<initializer_list>`,
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
-`<bitset>`, `<deque>`, `<expected>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`,
-`<stack>`, `<span>`, `<string_view>`, `<tuple>` and `<variant>` (no `<chrono>`, `<ranges>`, `<algorithm>`, …),
+`<bitset>`, `<deque>`, `<expected>`, `<limits>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`,
+`<queue>`, `<stack>`, `<span>`, `<string_view>`, `<tuple>` and `<variant>` (no `<chrono>`, `<ranges>`, `<algorithm>`, …),
 `typeid` and `any::type()`,
 `forward_as_tuple`, deduction from constructor templates (`std::tuple t;` for `tuple<>`),
 `visit` with more than one variant, the `overloaded` pattern (multiple inheritance),

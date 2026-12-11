@@ -14,8 +14,10 @@
 //    arguments (deduction, without conversions).
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <utility>
 
@@ -809,7 +811,12 @@ public:
         return static_cast<int64_t>(e.ival == 1 ? align : size);
     }
 
-    ConstNum expr_int(const Expr& e) { return static_cast<int64_t>(e.ival); }
+    ConstNum expr_int(const Expr& e) {
+        ConstNum n(static_cast<int64_t>(e.ival));
+        // the literal's type is `unsigned long` or `unsigned long long` (see `int_literal`)
+        n.uns = e.ival > INT64_MAX || (e.suf.is_unsigned && (e.suf.longs > 0 || e.ival > UINT32_MAX));
+        return n;
+    }
     ConstNum expr_char(const Expr& e) { return static_cast<int64_t>(e.ival); }
     ConstNum expr_bool(const Expr& e) { return e.flag ? 1 : 0; }
     // `2.5` (double) or `2.5f` (float: computed with float precision)
@@ -823,10 +830,19 @@ public:
             return inc(e);
         ConstNum v = visit_expr(*e.a);
         switch (e.uop) {
-            case UnOp::Neg: return v.is_float ? ConstNum::real(-v.d, v.single) : ConstNum(wrap_neg(v.i));
+            case UnOp::Neg: {
+                if (v.is_float) return ConstNum::real(-v.d, v.single);
+                ConstNum n(wrap_neg(v.i));
+                n.uns = v.uns;
+                return n;
+            }
             case UnOp::Plus: return v;
             case UnOp::Not: return !v.truthy();
-            case UnOp::BitNot: return ~integer(v, e);
+            case UnOp::BitNot: {
+                ConstNum n(~integer(v, e));
+                n.uns = v.uns;
+                return n;
+            }
             default: return expr_default(e);
         }
     }
@@ -847,7 +863,11 @@ public:
             bool single = (!l.is_float || l.single) && (!r.is_float || r.single);
             double a = l.as_double(), b = r.as_double();
             auto num = [&](double v) {
-                return single ? ConstNum::real(static_cast<float>(v), true) : ConstNum::real(v);
+                ConstNum n = single ? ConstNum::real(static_cast<float>(v), true) : ConstNum::real(v);
+                // as g++: an overflow is an error (infinity itself comes from `__builtin_huge_val()`)
+                if (!std::isfinite(n.d) && std::isfinite(a) && std::isfinite(b))
+                    fail("the constant is not a finite number", e.span);
+                return n;
             };
             switch (op) {
                 case BinOp::Add: return num(a + b);
@@ -871,6 +891,35 @@ public:
         // with wrap-around: `INT64_MAX + 1` or `INT64_MIN / -1` must not be undefined behavior
         // of the compiler (safety.hpp)
         int64_t a = l.i, b = r.i;
+        if (l.uns || r.uns) {  // 64-bit unsigned (the usual arithmetic conversions)
+            uint64_t ua = static_cast<uint64_t>(a), ub = static_cast<uint64_t>(b);
+            auto u = [](uint64_t v) {
+                ConstNum n(static_cast<int64_t>(v));
+                n.uns = true;
+                return n;
+            };
+            switch (op) {
+                case BinOp::Add: return u(ua + ub);
+                case BinOp::Sub: return u(ua - ub);
+                case BinOp::Mul: return u(ua * ub);
+                case BinOp::Div:
+                case BinOp::Rem:
+                    if (ub == 0) fail("division by zero in a constant expression", e.span);
+                    return u(op == BinOp::Div ? ua / ub : ua % ub);
+                case BinOp::Shl: return u(ua << (ub & 63));
+                case BinOp::Shr: return u(ua >> (ub & 63));
+                case BinOp::Lt: return ua < ub;
+                case BinOp::Le: return ua <= ub;
+                case BinOp::Gt: return ua > ub;
+                case BinOp::Ge: return ua >= ub;
+                case BinOp::Eq: return ua == ub;
+                case BinOp::Ne: return ua != ub;
+                case BinOp::BitAnd: return u(ua & ub);
+                case BinOp::BitOr: return u(ua | ub);
+                case BinOp::BitXor: return u(ua ^ ub);
+                default: break;
+            }
+        }
         switch (op) {
             case BinOp::Add: return wrap_add(a, b);
             case BinOp::Sub: return wrap_sub(a, b);
@@ -909,6 +958,12 @@ public:
     ConstNum expr_call(const Expr& e) {
         FnId fid = callee(e);
         const Func f = s_.funcs_[fid];
+        if (f.builtin && f.name.starts_with("__builtin_")) {  // infinity and NaN
+            bool single = f.name.back() == 'f';
+            double v = f.name.starts_with("__builtin_nan") ? std::numeric_limits<double>::quiet_NaN()
+                                                           : std::numeric_limits<double>::infinity();
+            return single ? ConstNum::real(static_cast<float>(v), true) : ConstNum::real(v);
+        }
         const Type ret_ty = f.ret.is(TypeKind::Ref) ? f.ret.elem() : f.ret;
         if (!ret_ty.is_arith())
             fail(
@@ -954,8 +1009,14 @@ public:
         }
         if (t.is_prim(Prim::Bool)) return v.truthy();
         int64_t i = v.as_int();
+        if (v.is_float && is_unsigned(t.prim) && v.d >= 9223372036854775808.0)  // above INT64_MAX
+            i = static_cast<int64_t>(static_cast<uint64_t>(v.d));
         uint64_t bits = s_.size_align(t).first * 8;
-        if (bits == 0 || bits >= 64) return i;
+        if (bits == 0 || bits >= 64) {
+            ConstNum n(i);
+            n.uns = is_unsigned(t.prim);
+            return n;
+        }
         uint64_t mask = (uint64_t{1} << bits) - 1, u = static_cast<uint64_t>(i) & mask;
         if (!is_unsigned(t.prim) && ((u >> (bits - 1)) & 1)) u |= ~mask;
         return static_cast<int64_t>(u);
@@ -2629,7 +2690,17 @@ bool Sema::match_spec(const AType& pat, const Type& t, const std::set<std::strin
 
 bool Sema::match_spec_arg(const TemplateArg& pat, const TemplateValue& v, const std::set<std::string>& names,
                           std::map<std::string, TemplateValue>& b, Span span) {
-    if (pat.is_type) return v.is_type && match_spec(pat.type, v.type, names, b, span);
+    if (pat.is_type) {
+        if (!v.is_type) return false;
+        // `K<const T>` takes only a `const` argument (types carry no top-level `const`, the
+        // template value does); `T` against `const int` keeps the `const`
+        bool pat_const = atype_const(pat.type);
+        if (pat_const && !v.konst) return false;
+        if (!match_spec(pat.type, v.type, names, b, span)) return false;
+        if (!pat_const && v.konst && pat.type.kind == AType::TParam)
+            if (auto it = b.find(pat.type.name); it != b.end()) it->second.konst = true;
+        return true;
+    }
     if (v.is_type) return false;
     if (pat.value->kind == EK::Name && names.count(pat.value->s1)) {
         auto it = b.find(pat.value->s1);

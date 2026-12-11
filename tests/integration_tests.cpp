@@ -3242,6 +3242,144 @@ TEST(operator_compl_and_shift_assign) {
              )cpp");
 }
 
+TEST(numeric_limits) {
+    like_gpp("numeric_limits",
+             R"cpp(#include <cstddef>
+#include <iostream>
+#include <limits>
+#include <string>
+
+                   template <typename T>
+                   void show(const char* name) {
+                       using L = std::numeric_limits<T>;
+                       std::cout << name << ": " << L::is_specialized << L::is_signed << L::is_integer
+                                 << L::is_exact << L::has_infinity << L::has_quiet_NaN << L::has_signaling_NaN
+                                 << L::is_iec559 << L::is_bounded << L::is_modulo << L::traps
+                                 << L::tinyness_before << " " << L::digits << " " << L::digits10 << " "
+                                 << L::max_digits10 << " " << L::radix << " " << L::min_exponent << " "
+                                 << L::min_exponent10 << " " << L::max_exponent << " " << L::max_exponent10
+                                 << " " << L::round_style << " " << +L::min() << " " << +L::max() << " "
+                                 << +L::lowest() << " " << +L::epsilon() << " " << +L::round_error() << " "
+                                 << +L::infinity() << " " << +L::denorm_min() << "\n";
+                   }
+
+                   struct Point {
+                       int x = 0;
+                   };
+
+                   template <typename T>
+                   T clamp_add(T a, T b) {
+                       if (b > 0 && a > std::numeric_limits<T>::max() - b) return std::numeric_limits<T>::max();
+                       if (b < 0 && a < std::numeric_limits<T>::min() - b) return std::numeric_limits<T>::min();
+                       return a + b;
+                   }
+
+                   static_assert(std::numeric_limits<int>::max() == 2147483647);
+                   static_assert(std::numeric_limits<unsigned long long>::max() == 18446744073709551615ull);
+                   static_assert(std::numeric_limits<long>::min() < 0);
+                   static_assert(std::numeric_limits<size_t>::max() > 0);
+                   static_assert(std::numeric_limits<double>::infinity() > std::numeric_limits<double>::max());
+                   static_assert(std::numeric_limits<char>::is_signed);
+                   static_assert(!std::numeric_limits<Point>::is_specialized);
+
+                   int main() {
+                       show<bool>("bool");
+                       show<char>("char");
+                       show<signed char>("signed char");
+                       show<unsigned char>("unsigned char");
+                       show<short>("short");
+                       show<unsigned short>("unsigned short");
+                       show<int>("int");
+                       show<unsigned>("unsigned");
+                       show<long>("long");
+                       show<unsigned long>("unsigned long");
+                       show<long long>("long long");
+                       show<unsigned long long>("unsigned long long");
+                       show<float>("float");
+                       show<double>("double");
+                       show<const int>("const int");
+                       std::cout << std::numeric_limits<double>::epsilon() << " "
+                                 << std::numeric_limits<float>::max() << " "
+                                 << std::numeric_limits<double>::denorm_min() << "\n";
+                       double nan = std::numeric_limits<double>::quiet_NaN();
+                       float snan = std::numeric_limits<float>::signaling_NaN();
+                       std::cout << (nan != nan) << (snan != snan) << " " << -std::numeric_limits<float>::infinity() << "\n";
+                       std::cout << clamp_add(2147483000, 1000) << " " << clamp_add(-2147483000, -1000) << " "
+                                 << clamp_add(5, 6) << "\n";
+                       std::cout << clamp_add<unsigned char>(250, 10) << "|" << +clamp_add<unsigned char>(250, 10) << "\n";
+                       int smallest = std::numeric_limits<int>::max();
+                       for (int v : {7, 3, 9}) smallest = v < smallest ? v : smallest;
+                       std::cout << smallest << " " << std::numeric_limits<Point>::max().x << " "
+                                 << std::numeric_limits<Point>::digits << "\n";
+                       constexpr int bits = std::numeric_limits<unsigned>::digits;
+                       unsigned mask[bits / 8] = {};
+                       std::cout << sizeof(mask) << " " << std::to_string(std::numeric_limits<long long>::min()) << "\n";
+                   }
+             )cpp");
+}
+
+TEST(const_partial_specialization) {
+    like_gpp("const_partial_specialization",
+             R"cpp(#include <iostream>
+#include <limits>
+                   template <typename T>
+                   struct Kind {
+                       static constexpr int value = 0;
+                   };
+                   template <typename T>
+                   struct Kind<const T> {
+                       static constexpr int value = 1;
+                   };
+                   template <typename T>
+                   struct Kind<T*> {
+                       static constexpr int value = 2;
+                   };
+                   template <typename T>
+                   struct Kind<const T*> {
+                       static constexpr int value = 3;
+                   };
+                   static_assert(std::numeric_limits<const unsigned>::max() == 4294967295u);
+                   int main() {
+                       std::cout << Kind<int>::value << Kind<const int>::value << Kind<int*>::value
+                                 << Kind<const int*>::value << "\n";
+                   }
+             )cpp");
+}
+
+TEST(unsigned_and_infinite_constants) {
+    like_gpp("unsigned_and_infinite_constants",
+             R"cpp(#include <cstddef>
+#include <iostream>
+                   struct L {
+                       static constexpr unsigned long long umax = 18446744073709551615ULL;
+                       static constexpr long lmin = -9223372036854775807L - 1;
+                   };
+                   static_assert(L::umax > 5);
+                   static_assert(L::lmin < 0);
+                   static_assert(static_cast<size_t>(-1) > 0);
+                   static_assert(~0ull / 2 == 9223372036854775807ull);
+                   static_assert((L::umax >> 63) == 1);
+                   static_assert(0xFFFFFFFFFFFFFFFF > 1);
+                   constexpr size_t half(size_t x) {
+                       return x / 2;
+                   }
+                   static_assert(half(static_cast<size_t>(-2)) == 9223372036854775807ul);
+                   static_assert(static_cast<double>(L::umax) > 1e19);
+                   constexpr double inf = __builtin_huge_val();
+                   constexpr float finf = __builtin_huge_valf();
+                   constexpr double nan_ = __builtin_nan("");
+                   static_assert(inf > 1e308);
+                   static_assert(nan_ != nan_);
+                   static_assert(-inf < 0);
+                   constexpr unsigned long long big = L::umax - 1;
+                   int main() {
+                       double m = -inf;
+                       std::cout << inf << " " << finf << " " << nan_ << " " << m << " " << (nan_ == nan_)
+                                 << " " << big << " " << L::umax % 1000 << "\n";
+                   }
+             )cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

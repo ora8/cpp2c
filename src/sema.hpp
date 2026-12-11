@@ -283,6 +283,7 @@ struct GlobalVar {
 struct ConstNum {
     bool is_float = false;
     bool single = false;  // floating point: `float` (computed with its precision), else `double`
+    bool uns = false;     // integer: a 64-bit unsigned value (`i` holds its bits)
     int64_t i = 0;
     double d = 0;
     ConstNum() = default;
@@ -294,7 +295,9 @@ struct ConstNum {
         n.d = v;
         return n;
     }
-    double as_double() const { return is_float ? d : static_cast<double>(i); }
+    double as_double() const {
+        return is_float ? d : uns ? static_cast<double>(static_cast<uint64_t>(i)) : static_cast<double>(i);
+    }
     int64_t as_int() const { return is_float ? static_cast<int64_t>(d) : i; }  // truncates, as a cast
     bool truthy() const { return is_float ? d != 0 : i != 0; }
 };
