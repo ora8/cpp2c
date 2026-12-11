@@ -420,6 +420,8 @@ struct ClassDecl {
     std::vector<Member> members;
     ExprP constraint;  // class template: its constraints
     std::vector<ref_count_ptr<const Expr>> aligns;  // `struct alignas(16) S`
+    // `using type = T;` in the class body: each (partial) specialization has its own
+    std::map<std::string, AType> member_aliases;
     Span span;
 };
 

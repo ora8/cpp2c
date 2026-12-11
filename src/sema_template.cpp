@@ -1323,6 +1323,7 @@ ClassId Sema::instantiate_class(const std::string& name, const std::vector<Templ
         chosen = e->second;
         classes_[id].explicit_spec = true;
         classes_[id].from_primary = false;
+        classes_[id].spec_decl = chosen;
     } else {
         std::vector<std::pair<size_t, std::map<std::string, TemplateValue>>> matches;
         for (size_t k = 0; k < ct.partials.size(); ++k) {
@@ -1352,6 +1353,8 @@ ClassId Sema::instantiate_class(const std::string& name, const std::vector<Templ
                 if (m.first == best[0]) s.b = m.second;
             chosen = ct.partials[best[0]].decl;
             classes_[id].from_primary = false;
+            classes_[id].spec_decl = chosen;
+            classes_[id].spec_bindings = s.b;
         } else {
             for (size_t i = 0; i < vals.size(); ++i) s.b[(*ct.params)[i].name] = vals[i];
         }
@@ -1621,7 +1624,9 @@ FnId Sema::instantiate_function(const std::string& name, size_t index, const std
     f.span = fd.span;
     try {
         f.params = resolve_params(fd.params);
-        f.auto_ret = fd.ret.kind == AType::Auto;
+        int ar = auto_return(fd.ret);
+        f.auto_ret = ar != 0;
+        f.auto_ref = static_cast<uint8_t>(ar > 1 ? ar - 1 : 0);
         f.ret = f.auto_ret ? Type::void_() : ret_type(fd, f.params);
     } catch (const CompileError& e) {
         throw with_context(e, ctx);
@@ -1874,6 +1879,13 @@ struct SavedCtx {
 
 Type Sema::member_type(ClassId c, const std::string& name, Span span) {
     const Class& k = classes_[c];
+    if (k.spec_decl) {  // a specialization: its own `using name = ...;` with its own parameters
+        if (auto a = k.spec_decl->member_aliases.find(name); a != k.spec_decl->member_aliases.end()) {
+            Subst s;
+            s.b = k.spec_bindings;
+            return resolve_type(s.type(a->second), span);
+        }
+    }
     std::string owner = k.tmpl ? *k.tmpl : k.key;
     auto it = member_types_ ? member_types_->find(owner + "::" + name) : decltype(member_types_->end()){};
     if (!member_types_ || it == member_types_->end())
@@ -1986,7 +1998,7 @@ bool Sema::signature_ok(const FuncDecl& fd, const std::vector<TemplateParam>& pa
         sig.ret = s.type(fd.ret);
         sig.span = fd.span;
         std::vector<Param> ps = resolve_params(sig.params);
-        if (sig.ret.kind != AType::Auto) ret_type(sig, ps);
+        if (auto_return(sig.ret) == 0) ret_type(sig, ps);
         return true;
     } catch (const CompileError& e) {
         constraint_failure_ = "`" + what + "` is not possible: " + e.msg();
@@ -2195,6 +2207,15 @@ bool Sema::trait_value(const Expr& e) {
     if (n == "__is_enum") return t.is_enum();
     if (n == "__is_pointer") return t.is(TypeKind::Ptr);
     if (n == "__is_reference") return t.is(TypeKind::Ref);
+    if (n == "__is_trivially_copyable") {  // numbers, pointers, and classes copied byte by byte
+        Type b = u;
+        while (b.is(TypeKind::Array)) b = b.elem();
+        if (t.is(TypeKind::Ref) || b.is_void()) return false;
+        if (!b.is_class()) return true;
+        require_complete(b, e.span);
+        const Class& k = classes_[b.cls];
+        return k.trivial_copy && k.trivial_assign && k.trivial_dtor;
+    }
     if (n == "__is_default_constructible") {
         if (!t.is_class()) return !t.is(TypeKind::Ref) && !t.is_void();
         for (FnId f : classes_[t.cls].ctors)
@@ -2306,7 +2327,9 @@ FnId Sema::instantiate_member_template(ClassId c, size_t k, const std::vector<Te
             item->func = s.func(src);
             f.kind = FnKind::Method;
             f.params = resolve_params(item->func.params);
-            f.auto_ret = item->func.ret.kind == AType::Auto;
+            int ar = auto_return(item->func.ret);
+            f.auto_ret = ar != 0;
+            f.auto_ref = static_cast<uint8_t>(ar > 1 ? ar - 1 : 0);
             f.ret = f.auto_ret ? Type::void_() : ret_type(item->func, f.params);
             f.is_static = mt.func->is_static;
             f.is_const = mt.func->is_const;

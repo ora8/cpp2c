@@ -642,9 +642,9 @@ TEST(containers) {
     expect("#include <unordered_map>\nint main() { std::unordered_map<int, int> m; m.at(1, 2); }",
            "no matching overload of `at` for (int, int)");
     expect("#include <any>\n", "standard header <any> is not supported");
-    expect("#include <variant>\n",
+    expect("#include <tuple>\n",
            "<utility>, <array>, <deque>, <list>, <map>, <set>, <unordered_map>, <unordered_set>, "
-           "<queue>, <stack>, <span>, <string_view> and some C headers");
+           "<queue>, <stack>, <span>, <string_view>, <variant> and some C headers");
     expect(
         "#include <unordered_set>\nstruct P { int x; };\nint main() { std::unordered_set<P> s; "
         "s.insert(P{1}); }",
@@ -671,6 +671,28 @@ TEST(unordered_multimap_and_multiset) {
     expect(
         "#include <unordered_set>\nint main() { std::unordered_multiset<int> s; return s.insert(1).second; }",
         "`__uset_iterator<int>` has no member `second`");
+}
+
+TEST(variant) {
+    const std::string h = "#include <string>\n#include <variant>\n#include <vector>\n";
+    expect(h + "int main() { std::variant<int, std::string> v = std::vector<int>{}; }",
+           "no constructor of `variant<int, string>` converts `vector<int>`");
+    expect(h + "int main() { std::variant<int, std::string> v; return (int)std::get<double>(v); }",
+           "static assertion failed: T must occur exactly once in the alternatives");
+    expect(h + "int main() { std::variant<int, std::string> v; return std::get<5>(v); }",
+           "static assertion failed: the index must be less than the number of alternatives");
+    expect(h + "int main() { std::variant<int, int> v; return std::get<int>(v); }",
+           "T must occur exactly once in the alternatives");
+    expect(h + "int main() { std::variant<int, std::string> v; v = 2.5; }",
+           "no matching `operator=` for `variant<int, string>` and `double`");
+    expect(h + "int main() { std::variant<double, std::string> v = 1; }",
+           "the constraints of `variant<double, string><int>` are not satisfied");
+    expect(h + "struct ND { ND(int) {} };\nint main() { std::variant<ND, int> v; }",
+           "`ND` has no default constructor");
+    expect(h + "int main() { std::variant<int, std::string> a, b; std::visit([](auto, auto) {}, a, b); }",
+           "no matching overload of `visit`");
+    expect("auto& f() { return 1; }\nint main() { return f(); }",
+           "`auto&` cannot bind to a temporary: the function would return a dangling reference");
 }
 
 TEST(string_view) {

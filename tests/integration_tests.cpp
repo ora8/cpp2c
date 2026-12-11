@@ -2876,6 +2876,311 @@ TEST(to_string_and_snprintf) {
     )cpp");
 }
 
+TEST(variant) {
+    like_gpp(
+        "variant",
+        R"cpp(#include <iostream>
+#include <string>
+#include <type_traits>
+#include <variant>
+#include <vector>
+
+              struct Circle {
+                  double r;
+              };
+              struct Rect {
+                  double w, h;
+              };
+              using Shape = std::variant<Circle, Rect>;
+
+              struct Area {
+                  double operator()(const Circle& c) const { return 3 * c.r * c.r; }
+                  double operator()(const Rect& r) const { return r.w * r.h; }
+              };
+
+              struct Noisy {
+                  int id;
+                  Noisy(int i) : id(i) { std::cout << "make " << id << "\n"; }
+                  Noisy(const Noisy& o) : id(o.id) { std::cout << "copy " << id << "\n"; }
+                  ~Noisy() { std::cout << "drop " << id << "\n"; }
+              };
+
+              using Value = std::variant<int, double, std::string, bool>;
+
+              std::string describe(const Value& v) {
+                  return std::visit(
+                      [](const auto& x) -> std::string {
+                          using T = std::remove_cvref_t<decltype(x)>;
+                          if constexpr (std::is_same_v<T, int>)
+                              return "int " + std::to_string(x);
+                          else if constexpr (std::is_same_v<T, double>)
+                              return "double";
+                          else if constexpr (std::is_same_v<T, std::string>)
+                              return "string " + x;
+                          else
+                              return x ? "true" : "false";
+                      },
+                      v);
+              }
+
+              int main() {
+                  Value v;
+                  std::cout << v.index() << " " << std::get<int>(v) << " " << describe(v) << "\n";
+                  v = 3.5;
+                  std::cout << v.index() << " " << std::get<1>(v) << " " << describe(v) << "\n";
+                  v = std::string("text");
+                  std::cout << v.index() << " " << std::get<std::string>(v) << " " << describe(v) << "\n";
+                  v = "chars";
+                  std::cout << v.index() << " " << describe(v) << "\n";
+                  v = true;
+                  std::cout << v.index() << " " << describe(v) << "\n";
+                  v = 42;
+                  std::cout << std::holds_alternative<int>(v) << std::holds_alternative<double>(v) << "\n";
+
+                  try {
+                      std::get<std::string>(v);
+                  } catch (const std::bad_variant_access& e) {
+                      std::cout << "caught: " << e.what() << "\n";
+                  }
+                  try {
+                      std::get<2>(v);
+                  } catch (const std::exception& e) {
+                      std::cout << "caught: " << e.what() << "\n";
+                  }
+
+                  if (int* p = std::get_if<int>(&v)) std::cout << "get_if " << *p << "\n";
+                  std::cout << (std::get_if<double>(&v) == nullptr) << (std::get_if<0>(&v) != nullptr) << "\n";
+                  std::get<int>(v) += 8;
+                  std::get<0>(v) *= 2;
+                  std::cout << std::get<int>(v) << "\n";
+
+                  std::vector<Shape> shapes = {Circle{1}, Rect{2, 3}, Circle{2}};
+                  double total = 0;
+                  for (const Shape& s : shapes) total += std::visit(Area{}, s);
+                  std::cout << "total " << total << "\n";
+                  int circles = 0;
+                  for (const auto& s : shapes)
+                      std::visit(
+                          [&](const auto& x) {
+                              circles += std::is_same_v<std::remove_cvref_t<decltype(x)>, Circle>;
+                          },
+                          s);
+                  std::cout << "circles " << circles << "\n";
+
+                  std::variant<int, std::string> a = 5, b = std::string("x"), c = 7;
+                  std::cout << (a == c) << (a != c) << (a < c) << (a < b) << (b < a) << (a <= c) << (b >= a)
+                            << (a > b) << "\n";
+                  c = a;
+                  std::cout << (a == c) << "\n";
+                  a.swap(b);
+                  std::cout << a.index() << b.index() << " " << std::get<std::string>(a) << std::get<int>(b) << "\n";
+
+                  std::variant<std::monostate, int, std::string> m;
+                  std::cout << m.index() << std::holds_alternative<std::monostate>(m) << "\n";
+                  m.emplace<2>("built");
+                  std::cout << std::get<2>(m) << "\n";
+                  m.emplace<int>(9);
+                  std::cout << std::get<int>(m) << " " << std::variant_size_v<decltype(m)> << " "
+                            << std::is_same_v<std::variant_alternative_t<2, decltype(m)>, std::string> << " "
+                            << std::variant_npos + 1 << m.valueless_by_exception() << "\n";
+
+                  {
+                      std::variant<int, Noisy> n = Noisy(1);
+                      std::variant<int, Noisy> n2 = n;
+                      n = 4;
+                      std::cout << "switched\n";
+                      n2.emplace<Noisy>(2);
+                      std::cout << "end of block\n";
+                  }
+
+                  const Value cv = std::string("const");
+                  std::cout << std::get<std::string>(cv) << " " << *std::get_if<2>(&cv) << " " << describe(cv) << "\n";
+                  std::variant<long, std::string> l = 3;
+                  std::cout << l.index() << "\n";
+              }
+        )cpp");
+}
+
+TEST(variant_valueless_and_auto_ref) {
+    like_gpp(
+        "variant2",
+        R"cpp(#include <iostream>
+#include <map>
+#include <type_traits>
+#include <string>
+#include <variant>
+#include <vector>
+
+              struct Thrower {
+                  Thrower(int n) {
+                      if (n < 0) throw std::string("negative");
+                  }
+              };
+
+              struct Heavy {
+                  std::string name;
+                  Heavy(int n) : name("heavy") {
+                      if (n < 0) throw std::string("heavy failed");
+                  }
+              };
+
+              struct Counter {
+                  std::vector<int> items;
+                  int calls = 0;
+                  auto& data() {
+                      ++calls;
+                      return items;
+                  }
+                  const auto& first() const { return items[0]; }
+              };
+
+              using Token = std::variant<std::monostate, long, char, std::string>;
+
+              std::vector<Token> lex(const std::string& s) {
+                  std::vector<Token> out;
+                  size_t i = 0;
+                  while (i < s.size()) {
+                      char c = s[i];
+                      if (c == ' ') {
+                          ++i;
+                      } else if (c >= '0' && c <= '9') {
+                          long n = 0;
+                          while (i < s.size() && s[i] >= '0' && s[i] <= '9') n = n * 10 + (s[i++] - '0');
+                          out.push_back(n);
+                      } else if (c >= 'a' && c <= 'z') {
+                          std::string w;
+                          while (i < s.size() && s[i] >= 'a' && s[i] <= 'z') w += s[i++];
+                          out.push_back(w);
+                      } else {
+                          out.push_back(c);
+                          ++i;
+                      }
+                  }
+                  out.push_back(std::monostate{});
+                  return out;
+              }
+
+              struct Printer {
+                  void operator()(std::monostate) const { std::cout << "<end>"; }
+                  void operator()(long n) const { std::cout << "num(" << n << ")"; }
+                  void operator()(char c) const { std::cout << "op(" << c << ")"; }
+                  void operator()(const std::string& s) const { std::cout << "id(" << s << ")"; }
+              };
+
+              int main() {
+                  for (const Token& t : lex("x1 + 42*(y - 7)")) std::visit(Printer{}, t);
+                  std::cout << "\n";
+
+                  std::variant<int, Thrower> v = 5;
+                  try {
+                      v.emplace<Thrower>(-1);
+                  } catch (const std::string& e) {
+                      std::cout << "thrown: " << e << " valueless " << v.valueless_by_exception() << " "
+                                << (v.index() == std::variant_npos) << "\n";
+                  }
+                  try {
+                      std::get<int>(v);
+                  } catch (const std::bad_variant_access& e) {
+                      std::cout << e.what() << "\n";
+                  }
+                  try {
+                      std::visit([](const auto&) { return 0; }, v);
+                  } catch (const std::bad_variant_access& e) {
+                      std::cout << e.what() << "\n";
+                  }
+                  std::variant<std::string, Heavy> h = std::string("before");
+                  try {
+                      h.emplace<Heavy>(-1);
+                  } catch (const std::string& e) {
+                      std::cout << e << " valueless " << h.valueless_by_exception() << " "
+                                << (h.index() == std::variant_npos) << "\n";
+                  }
+                  try {
+                      std::get<std::string>(h);
+                  } catch (const std::bad_variant_access& e) {
+                      std::cout << e.what() << "\n";
+                  }
+                  try {
+                      std::visit([](const auto&) { return 0; }, h);
+                  } catch (const std::bad_variant_access& e) {
+                      std::cout << e.what() << "\n";
+                  }
+                  auto h3 = h;
+                  std::cout << h3.valueless_by_exception() << "\n";
+                  h = std::string("after");
+                  std::cout << h.valueless_by_exception() << std::get<0>(h) << "\n";
+                  std::cout
+                      << std::is_trivially_copyable_v<
+                             int> << std::is_trivially_copyable_v<Thrower> << std::is_trivially_copyable_v<Heavy> << std::is_trivially_copyable_v<std::string> << std::is_trivially_copyable_v<int[3]> << std::is_trivially_copyable_v<int*> << "\n";
+                  v = 8;
+                  std::cout << v.valueless_by_exception() << std::get<0>(v) << "\n";
+
+                  Counter c;
+                  c.data().push_back(3);
+                  c.data().push_back(4);
+                  std::cout << c.items.size() << c.calls << c.first() << "\n";
+
+                  std::map<std::string, std::variant<int, std::string>> config;
+                  config["port"] = 8080;
+                  config["host"] = std::string("example");
+                  for (const auto& [k, val] : config) {
+                      std::cout << k << "=";
+                      if (const int* p = std::get_if<int>(&val))
+                          std::cout << *p;
+                      else
+                          std::cout << std::get<std::string>(val);
+                      std::cout << " ";
+                  }
+                  std::cout << "\n";
+                  std::variant<int, double> num = 2;
+                  num = 2.5;
+                  double sum = std::visit([](auto x) { return static_cast<double>(x) * 2; }, num);
+                  std::cout << sum << " " << std::get<double>(num) << "\n";
+              }
+        )cpp");
+}
+
+TEST(variant_alternative_choice) {
+    // as in C++20: the same type, else a conversion that does not narrow
+    like_gpp("variant_choice",
+             R"cpp(#include <iostream>
+#include <string>
+#include <variant>
+                   int main() {
+                       std::variant<long, std::string> a = 1;
+                       std::variant<double, std::string> b = 2.5f;
+                       std::variant<long, std::string> c = 1u;
+                       std::variant<int, std::string> d = (short)1;
+                       std::variant<long, double> e = 1;
+                       std::variant<bool, std::string> f = "x";
+                       std::variant<bool, int> g = 1;
+                       std::cout << a.index() << b.index() << c.index() << d.index() << e.index() << f.index()
+                                 << g.index() << "\n";
+                   }
+             )cpp");
+}
+
+TEST(alias_in_partial_specialization) {
+    like_gpp("alias_partial",
+             R"cpp(#include <iostream>
+                   template <unsigned long I, typename... Ts>
+                   struct At {};
+                   template <typename T, typename... Rest>
+                   struct At<0, T, Rest...> {
+                       using type = T;
+                   };
+                   template <unsigned long I, typename T, typename... Rest>
+                   struct At<I, T, Rest...> {
+                       using type = typename At<I - 1, Rest...>::type;
+                   };
+                   int main() {
+                       typename At<1, int, double, char>::type d = 2.5;
+                       typename At<2, int, double, char>::type c = 'x';
+                       std::cout << d << c << "\n";
+                   }
+             )cpp");
+}
+
 TEST(string_view) {
     like_gpp("string_view",
              R"cpp(#include <format>

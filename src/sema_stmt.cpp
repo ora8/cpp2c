@@ -526,6 +526,18 @@ void Sema::stmt_return(const ast::Stmt& s, std::vector<TStmt>& out) {
         Type t = probe->ty;
         if (t.is(TypeKind::Array)) t = Type::ptr(t.elem(), probe->konst);
         if (t.is(TypeKind::NullPtr) || t.is(TypeKind::Ostream)) fail("return type cannot be deduced", s.span);
+        if (cx_.auto_ref) {  // `auto&`, `const auto&`: a reference to the object of the first `return`
+            t = probe->ty;
+            if (t.is(TypeKind::Ref)) {
+                bool k = t.konst;
+                t = t.elem();
+                probe->konst = probe->konst || k;
+            }
+            if (cx_.auto_ref == 1 && !probe->lvalue)
+                fail("`auto&` cannot bind to a temporary: the function would return a dangling reference",
+                     s.span);
+            t = Type::ref(t, cx_.auto_ref == 2 || probe->konst);
+        }
         cx_.ret = t;
         cx_.auto_ret = false;
     } else if (cx_.auto_ret) {
@@ -925,6 +937,7 @@ TFunction Sema::check_function_body(FnId fid) {
     cx_ = Ctx{};
     cx_.fid = fid;
     cx_.auto_ret = f.auto_ret;
+    cx_.auto_ref = f.auto_ref;
     cx_.cls = f.cls;
     cx_.has_this = has_this;
     cx_.this_const = f.is_const;

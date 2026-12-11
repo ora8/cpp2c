@@ -1,0 +1,436 @@
+// <variant> of cpp2c: `std::variant`, `std::monostate`, `std::visit`, `std::get`,
+// `std::get_if` and `std::holds_alternative`, written in the C++ subset that cpp2c itself
+// translates.
+//
+// As in the real library, the value lives inside the `variant` (no heap): `__vstore<Ts...>`
+// is a recursive union `{ T0 head; __vstore<T1, ...> tail; }`, so its size is that of the
+// largest alternative. `index_` says which member is alive; it is constructed with placement
+// `new` and destroyed explicitly. Operations on the alive member walk the union at run time
+// (`destroy`, `equal`, `visit`, …) or at compile time (`at<I>`, `emplace<I>`).
+// A wrong `get` throws `std::bad_variant_access` with libstdc++'s messages.
+#pragma once
+
+#include <exception>
+#include <type_traits>
+
+const size_t variant_npos = 18446744073709551615ul;  // (size_t)-1: no alternative
+
+class bad_variant_access : public exception {
+public:
+    bad_variant_access() : reason_("bad variant access") {}
+    explicit bad_variant_access(const char* reason) : reason_(reason) {}
+    const char* what() const override { return reason_; }
+
+private:
+    const char* reason_;
+};
+
+/// the empty alternative: `variant<monostate, A, B>` can be empty and default constructed
+struct monostate {};
+inline bool operator==(monostate, monostate) {
+    return true;
+}
+inline bool operator!=(monostate, monostate) {
+    return false;
+}
+inline bool operator<(monostate, monostate) {
+    return false;
+}
+inline bool operator<=(monostate, monostate) {
+    return true;
+}
+inline bool operator>(monostate, monostate) {
+    return false;
+}
+inline bool operator>=(monostate, monostate) {
+    return true;
+}
+
+/// position of the first of `Ts` that is `U` (`sizeof...(Ts)` when none is)
+template <typename U, typename... Ts>
+struct __vfirst_same {
+    static constexpr size_t value = 0;
+};
+template <typename U, typename T, typename... Rest>
+struct __vfirst_same<U, T, Rest...> {
+    static constexpr size_t value = __is_same(U, T) ? 0 : 1 + __vfirst_same<U, Rest...>::value;
+};
+
+/// would `T x{u}` narrow a `U` (as for a value not known at compile time)? Then `variant`
+/// does not choose `T` for it (C++20): `variant<int, string> v = 2.5;` is an error
+template <typename U, typename T>
+constexpr bool __vnarrowing() {
+    if (!__is_arithmetic(U) || !__is_arithmetic(T)) return false;
+    if (__is_floating_point(U) != __is_floating_point(T)) return true;  // int ↔ floating point
+    if (__is_floating_point(U)) return sizeof(T) < sizeof(U);           // double → float
+    if (__is_signed(U) == __is_signed(T)) return sizeof(T) < sizeof(U);
+    if (__is_signed(U)) return true;  // a negative value does not fit an unsigned type
+    return sizeof(T) <= sizeof(U);    // unsigned → signed: needs a larger type
+}
+
+/// position of the first of `Ts` that a `const U&` converts to without narrowing
+/// (`bool` only for a `bool`)
+template <typename U, typename... Ts>
+struct __vfirst_conv {
+    static constexpr size_t value = 0;
+};
+template <typename U, typename T, typename... Rest>
+struct __vfirst_conv<U, T, Rest...> {
+    static constexpr size_t value = __is_convertible(const U&, T) && !__vnarrowing<decay_t<U>, T>() &&
+                                            (!__is_same(T, bool) || __is_same(decay_t<U>, bool))
+                                        ? 0
+                                        : 1 + __vfirst_conv<U, Rest...>::value;
+};
+
+/// position of `T` among `Ts` (`sizeof...(Ts)` when it is not there)
+template <typename T, typename... Ts>
+constexpr size_t __vindex() {
+    return __vfirst_same<T, Ts...>::value;
+}
+
+/// how often `T` occurs among `Ts` (`get<T>` needs exactly once)
+template <typename T, typename... Ts>
+constexpr size_t __vcount() {
+    return (0 + ... + (__is_same(T, Ts) ? 1 : 0));
+}
+
+/// the alternative that `variant<Ts...> v = u;` chooses for a `U`: the same type, else the
+/// first one `U` converts to; `sizeof...(Ts)`: none
+template <typename U, typename... Ts>
+constexpr size_t __vselect() {
+    if (__vfirst_same<decay_t<U>, Ts...>::value < sizeof...(Ts))
+        return __vfirst_same<decay_t<U>, Ts...>::value;
+    return __vfirst_conv<U, Ts...>::value;
+}
+
+/// type number `I` of `Ts`
+template <size_t I, typename... Ts>
+struct __valt {};
+template <typename T, typename... Rest>
+struct __valt<0, T, Rest...> {
+    using type = T;
+};
+template <size_t I, typename T, typename... Rest>
+struct __valt<I, T, Rest...> {
+    using type = typename __valt<I - 1, Rest...>::type;
+};
+
+/// the storage: the alternatives as a recursive union
+template <typename... Ts>
+struct __vstore {
+    __vstore() {}
+    ~__vstore() {}
+};
+template <typename T, typename... Rest>
+struct __vstore<T, Rest...> {
+    union {
+        T head;
+        __vstore<Rest...> tail;
+    };
+    __vstore() {}
+    ~__vstore() {}
+
+    template <size_t I>
+    auto& at() {
+        if constexpr (I == 0)
+            return head;
+        else
+            return tail.template at<I - 1>();
+    }
+    template <size_t I>
+    const auto& at() const {
+        if constexpr (I == 0)
+            return head;
+        else
+            return tail.template at<I - 1>();
+    }
+    template <size_t I, typename... Args>
+    void emplace(const Args&... args) {
+        if constexpr (I == 0)
+            new (&head) T(args...);
+        else
+            tail.template emplace<I - 1>(args...);
+    }
+
+    void destroy(size_t i) {
+        if (i == 0)
+            head.~T();
+        else if constexpr (sizeof...(Rest) > 0)
+            tail.destroy(i - 1);
+    }
+    void copy_from(size_t i, const __vstore& o) {
+        if (i == 0)
+            new (&head) T(o.head);
+        else if constexpr (sizeof...(Rest) > 0)
+            tail.copy_from(i - 1, o.tail);
+    }
+    void assign_from(size_t i, const __vstore& o) {
+        if (i == 0)
+            head = o.head;
+        else if constexpr (sizeof...(Rest) > 0)
+            tail.assign_from(i - 1, o.tail);
+    }
+    bool equal(size_t i, const __vstore& o) const {
+        if (i == 0) return head == o.head;
+        if constexpr (sizeof...(Rest) > 0)
+            return tail.equal(i - 1, o.tail);
+        else
+            return false;
+    }
+    bool less(size_t i, const __vstore& o) const {
+        if (i == 0) return head < o.head;
+        if constexpr (sizeof...(Rest) > 0)
+            return tail.less(i - 1, o.tail);
+        else
+            return false;
+    }
+    template <typename F>
+    auto visit(size_t i, F& f) {
+        if constexpr (sizeof...(Rest) == 0) {
+            return f(head);
+        } else {
+            if (i == 0) return f(head);
+            return tail.visit(i - 1, f);
+        }
+    }
+    template <typename F>
+    auto visit(size_t i, F& f) const {
+        if constexpr (sizeof...(Rest) == 0) {
+            return f(head);
+        } else {
+            if (i == 0) return f(head);
+            return tail.visit(i - 1, f);
+        }
+    }
+};
+
+template <typename... Ts>
+class variant {
+public:
+    /// the first alternative, value initialized
+    variant() : index_(variant_npos) {
+        store_.template emplace<0>();
+        index_ = 0;
+    }
+    template <typename U>
+        requires(__vselect<U, Ts...>() < sizeof...(Ts))
+    variant(const U& u) : index_(variant_npos) {
+        store_.template emplace<__vselect<U, Ts...>()>(u);
+        index_ = __vselect<U, Ts...>();
+    }
+    variant(const variant& other) : index_(variant_npos) {
+        if (other.index_ == variant_npos) return;
+        store_.copy_from(other.index_, other.store_);
+        index_ = other.index_;
+    }
+    ~variant() { reset(); }
+
+    variant& operator=(const variant& other) {
+        if (this == &other) return *this;
+        if (index_ == other.index_ && index_ != variant_npos) {
+            store_.assign_from(index_, other.store_);
+        } else {
+            reset();
+            if (other.index_ != variant_npos) {
+                store_.copy_from(other.index_, other.store_);
+                index_ = other.index_;
+            }
+        }
+        return *this;
+    }
+    template <typename U>
+        requires(__vselect<U, Ts...>() < sizeof...(Ts))
+    variant& operator=(const U& u) {
+        if (index_ == __vselect<U, Ts...>()) {
+            store_.template at<__vselect<U, Ts...>()>() = u;
+        } else {
+            reset();
+            store_.template emplace<__vselect<U, Ts...>()>(u);
+            index_ = __vselect<U, Ts...>();
+        }
+        return *this;
+    }
+
+    size_t index() const { return index_; }
+    bool valueless_by_exception() const { return index_ == variant_npos; }
+
+    /// constructs alternative number `I` (or the alternative `T`) from `args`
+    template <size_t I, typename... Args>
+    auto& emplace(const Args&... args) {
+        using T = typename __valt<I, Ts...>::type;
+        if constexpr (__is_trivially_copyable(T)) {
+            // as libstdc++: first a temporary, so a constructor that throws keeps the old value
+            T tmp = T(args...);
+            reset();
+            store_.template emplace<I>(tmp);
+        } else {
+            reset();  // a constructor that throws leaves the variant valueless
+            store_.template emplace<I>(args...);
+        }
+        index_ = I;
+        return store_.template at<I>();
+    }
+    template <typename T, typename... Args>
+    T& emplace(const Args&... args) {
+        static_assert(__vcount<T, Ts...>() == 1, "T must occur exactly once in the alternatives");
+        return emplace<__vindex<T, Ts...>()>(args...);
+    }
+
+    void swap(variant& other) {
+        variant tmp = *this;
+        *this = other;
+        other = tmp;
+    }
+
+    // for `get`, `visit` and the comparisons
+    __vstore<Ts...> store_;
+    size_t index_;
+
+private:
+    void reset() {
+        if (index_ != variant_npos) store_.destroy(index_);
+        index_ = variant_npos;
+    }
+};
+
+template <typename T, typename... Ts>
+bool holds_alternative(const variant<Ts...>& v) {
+    static_assert(__vcount<T, Ts...>() == 1, "T must occur exactly once in the alternatives");
+    return v.index() == __vindex<T, Ts...>();
+}
+
+inline void __vcheck(bool ok, bool valueless) {
+    if (!ok) {
+        throw bad_variant_access(valueless ? "std::get: variant is valueless"
+                                           : "std::get: wrong index for variant");
+    }
+}
+
+template <size_t I, typename... Ts>
+auto& get(variant<Ts...>& v) {
+    static_assert(I < sizeof...(Ts), "the index must be less than the number of alternatives");
+    if constexpr (I < sizeof...(Ts)) {
+        __vcheck(v.index() == I, v.valueless_by_exception());
+        return v.store_.template at<I>();
+    }
+}
+template <size_t I, typename... Ts>
+const auto& get(const variant<Ts...>& v) {
+    static_assert(I < sizeof...(Ts), "the index must be less than the number of alternatives");
+    if constexpr (I < sizeof...(Ts)) {
+        __vcheck(v.index() == I, v.valueless_by_exception());
+        return v.store_.template at<I>();
+    }
+}
+template <typename T, typename... Ts>
+T& get(variant<Ts...>& v) {
+    static_assert(__vcount<T, Ts...>() == 1, "T must occur exactly once in the alternatives");
+    if constexpr (__vcount<T, Ts...>() == 1) {
+        __vcheck(v.index() == __vindex<T, Ts...>(), v.valueless_by_exception());
+        return v.store_.template at<__vindex<T, Ts...>()>();
+    }
+}
+template <typename T, typename... Ts>
+const T& get(const variant<Ts...>& v) {
+    static_assert(__vcount<T, Ts...>() == 1, "T must occur exactly once in the alternatives");
+    if constexpr (__vcount<T, Ts...>() == 1) {
+        __vcheck(v.index() == __vindex<T, Ts...>(), v.valueless_by_exception());
+        return v.store_.template at<__vindex<T, Ts...>()>();
+    }
+}
+
+/// a pointer to the value if `v` holds alternative `I` (or `T`), else `nullptr`
+template <size_t I, typename... Ts>
+auto get_if(variant<Ts...>* v) {
+    static_assert(I < sizeof...(Ts), "the index must be less than the number of alternatives");
+    typename __valt<I, Ts...>::type* p = nullptr;
+    if constexpr (I < sizeof...(Ts))
+        if (v != nullptr && v->index() == I) p = &v->store_.template at<I>();
+    return p;
+}
+template <size_t I, typename... Ts>
+auto get_if(const variant<Ts...>* v) {
+    static_assert(I < sizeof...(Ts), "the index must be less than the number of alternatives");
+    const typename __valt<I, Ts...>::type* p = nullptr;
+    if constexpr (I < sizeof...(Ts))
+        if (v != nullptr && v->index() == I) p = &v->store_.template at<I>();
+    return p;
+}
+template <typename T, typename... Ts>
+T* get_if(variant<Ts...>* v) {
+    static_assert(__vcount<T, Ts...>() == 1, "T must occur exactly once in the alternatives");
+    if constexpr (__vcount<T, Ts...>() == 1)
+        if (v != nullptr && v->index() == __vindex<T, Ts...>())
+            return &v->store_.template at<__vindex<T, Ts...>()>();
+    return nullptr;
+}
+template <typename T, typename... Ts>
+const T* get_if(const variant<Ts...>* v) {
+    static_assert(__vcount<T, Ts...>() == 1, "T must occur exactly once in the alternatives");
+    if constexpr (__vcount<T, Ts...>() == 1)
+        if (v != nullptr && v->index() == __vindex<T, Ts...>())
+            return &v->store_.template at<__vindex<T, Ts...>()>();
+    return nullptr;
+}
+
+/// calls `f` with the alternative that `v` holds; every call must give the same type
+template <typename F, typename... Ts>
+auto visit(F f, variant<Ts...>& v) {
+    if (v.valueless_by_exception()) throw bad_variant_access("std::visit: variant is valueless");
+    return v.store_.visit(v.index(), f);
+}
+template <typename F, typename... Ts>
+auto visit(F f, const variant<Ts...>& v) {
+    if (v.valueless_by_exception()) throw bad_variant_access("std::visit: variant is valueless");
+    return v.store_.visit(v.index(), f);
+}
+
+// as in C++: first the index (valueless before everything), then the values
+template <typename... Ts>
+bool operator==(const variant<Ts...>& a, const variant<Ts...>& b) {
+    if (a.index() != b.index()) return false;
+    if (a.valueless_by_exception()) return true;
+    return a.store_.equal(a.index(), b.store_);
+}
+template <typename... Ts>
+bool operator!=(const variant<Ts...>& a, const variant<Ts...>& b) {
+    return !(a == b);
+}
+template <typename... Ts>
+bool operator<(const variant<Ts...>& a, const variant<Ts...>& b) {
+    if (b.valueless_by_exception()) return false;
+    if (a.valueless_by_exception()) return true;
+    if (a.index() != b.index()) return a.index() < b.index();
+    return a.store_.less(a.index(), b.store_);
+}
+template <typename... Ts>
+bool operator>(const variant<Ts...>& a, const variant<Ts...>& b) {
+    return b < a;
+}
+template <typename... Ts>
+bool operator<=(const variant<Ts...>& a, const variant<Ts...>& b) {
+    return !(b < a);
+}
+template <typename... Ts>
+bool operator>=(const variant<Ts...>& a, const variant<Ts...>& b) {
+    return !(a < b);
+}
+
+/// `variant_size_v<V>`: the number of alternatives; `variant_alternative_t<I, V>`: type `I`
+template <typename V>
+struct variant_size {};
+template <typename... Ts>
+struct variant_size<variant<Ts...>> {
+    static constexpr size_t value = sizeof...(Ts);
+};
+template <typename V>
+constexpr size_t variant_size_v = variant_size<V>::value;
+
+template <size_t I, typename V>
+struct variant_alternative {};
+template <size_t I, typename... Ts>
+struct variant_alternative<I, variant<Ts...>> {
+    using type = typename __valt<I, Ts...>::type;
+};
+template <size_t I, typename V>
+using variant_alternative_t = typename variant_alternative<I, V>::type;

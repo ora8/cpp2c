@@ -673,7 +673,8 @@ void Sema::declare_item(const ast::Item& item) {
 FnId Sema::declare_free(const ast::FuncDecl& f) {
     std::string name = f.name.display();
     std::vector<Param> params = resolve_params(f.params);
-    bool auto_ret = f.ret.kind == ast::AType::Auto;
+    int ar = auto_return(f.ret);
+    bool auto_ret = ar != 0;
     Type ret = auto_ret ? Type::void_() : object_type(ret_type(f, params), f.span);
     if (ret.is(TypeKind::Array)) fail("functions cannot return arrays", f.span);
     // `static` (internal linkage) changes nothing in a program of one translation unit
@@ -735,6 +736,7 @@ FnId Sema::declare_free(const ast::FuncDecl& f) {
     func.params = std::move(params);
     func.ret = ret;
     func.auto_ret = auto_ret;
+    func.auto_ref = static_cast<uint8_t>(ar > 1 ? ar - 1 : 0);
     func.ns = f.ns;
     if (f.body) func.body = Body{nullptr, f.body.get()};
     FnId id = add_func(std::move(func));
@@ -956,7 +958,8 @@ void Sema::declare_field(ClassId id, const ast::VarDecl& v, bool is_static, Acce
 FnId Sema::declare_method(ClassId id, const ast::FuncDecl& f, Access access) {
     std::string name = f.name.display();
     std::vector<Param> params = resolve_params(f.params);
-    bool auto_ret = f.ret.kind == ast::AType::Auto;
+    int ar = auto_return(f.ret);
+    bool auto_ret = ar != 0;
     Type ret = auto_ret ? Type::void_() : object_type(ret_type(f, params), f.span);
     if (ret.is(TypeKind::Array)) fail("methods cannot return arrays", f.span);
     if (f.is_static && (f.is_virtual || f.is_const)) {
@@ -991,6 +994,7 @@ FnId Sema::declare_method(ClassId id, const ast::FuncDecl& f, Access access) {
     func.params = std::move(params);
     func.ret = ret;
     func.auto_ret = auto_ret;
+    func.auto_ref = static_cast<uint8_t>(ar > 1 ? ar - 1 : 0);
     func.is_static = f.is_static;
     func.is_const = f.is_const;
     func.is_virtual = f.is_virtual;

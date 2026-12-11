@@ -164,8 +164,8 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<array>`,
   `<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`,
-  `<stack>`, `<span>` and `<string_view>` come from cpp2c's own library (see below). Other standard headers (`<any>`,
-  `<variant>`, …) are reported as not supported.
+  `<stack>`, `<span>`, `<string_view>` and `<variant>` come from cpp2c's own library (see below).
+  Other standard headers (`<any>`, `<tuple>`, …) are reported as not supported.
 - `#pragma once` and classic include guards
 - `#define` / `#undef` for object-like and function-like macros, with `#` (stringizing), `##`
   (pasting) and `__VA_ARGS__`. Recursion is prevented with "hide sets" as in the standard
@@ -408,7 +408,8 @@ int main() {
 `is_base_of`, `is_convertible`, `is_void`, `is_null_pointer`, `is_integral`, `is_floating_point`,
 `is_arithmetic`, `is_fundamental`, `is_scalar`, `is_object`, `is_signed`, `is_unsigned`,
 `is_array`, `is_pointer`, `is_reference`, `is_lvalue_reference`, `is_rvalue_reference`,
-`is_class`, `is_enum`, `is_polymorphic`, `is_abstract` and `is_default_constructible` (each with
+`is_class`, `is_enum`, `is_polymorphic`, `is_abstract`, `is_trivially_copyable` and
+`is_default_constructible` (each with
 `::value` and `_v`) and the type traits `remove_reference`, `remove_cv`, `remove_const`,
 `remove_volatile`, `remove_cvref`, `remove_pointer`, `remove_extent`, `add_pointer`,
 `add_lvalue_reference`, `add_rvalue_reference`, `add_const`, `decay`, `conditional`,
@@ -587,7 +588,8 @@ The library needed a few language features, which user code can use as well:
   `for (const auto& x : v)`, `for (int& x : a)`; a temporary range lives as long as the loop.
   Also over a brace list, `for (const char* w : {"a", "b"})`: as in C++, the elements must
   have one type and are constant copies that live until the end of the loop
-- `auto&` and `const auto&`
+- `auto&` and `const auto&`, also as return types (`auto& data() { return items_; }`: a
+  reference to the object of the first `return`; `auto&` of a temporary is an error)
 - `size_t` (as `unsigned long`)
 - implicit conversion through a constructor (`f("text")` for `f(const string&)`), also from
   another class (`const_iterator(const iterator&)`, as in `cit = list.begin();`), unless the
@@ -773,6 +775,17 @@ try {
 - `<optional>`: `optional<T>` with the value inside the object (an anonymous union, placement
   `new` and an explicit destructor call `value_.~T()`), `nullopt`, `has_value`, `value`,
   `value_or`, `*`, `->`, `emplace`, `reset`, comparisons, `make_optional`
+- `<variant>`: `variant<Ts...>` with the value inside the object, as a recursive union
+  `{ T0 head; __vstore<T1, …> tail; }` (the size of the largest alternative plus the index).
+  Construction and assignment from a value choose the alternative as C++20 does: the same type,
+  else the first one it converts to without narrowing (`variant<int, string> v = 2.5;` is an
+  error, `bool` only from a `bool`). `index`, `emplace<I>`/`emplace<T>`, `swap`,
+  `holds_alternative`, `get<I>`/`get<T>` (`bad_variant_access` with libstdc++'s messages),
+  `get_if`, `visit` with one variant (a lambda, also a generic one with `if constexpr`, or a
+  class with overloaded `operator()`), `monostate`, comparisons, `variant_size_v`,
+  `variant_alternative_t`, `variant_npos`. As in libstdc++, `emplace` of a trivially copyable
+  alternative builds a temporary first; for other types a constructor that throws leaves the
+  variant `valueless_by_exception()`.
 - `<iostream>`: `std::cin` with `>>` and `getline` (read line by line from stdin, so
   `getline` after `>>` reads the rest of the line, as in C++), `std::clog`; `std::istream&`
   parameters accept `std::cin` and string streams
@@ -1058,7 +1071,8 @@ Not supported: the standard library apart from `<string>`, `<vector>`, `<initial
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
 `<deque>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`,
-`<stack>`, `<span>` and `<string_view>` (no `<any>`, `<variant>`, `<algorithm>`, …),
+`<stack>`, `<span>`, `<string_view>` and `<variant>` (no `<any>`, `<tuple>`, `<algorithm>`, …),
+`visit` with more than one variant, the `overloaded` pattern (multiple inheritance),
 function pointer types,
 methods of partial specializations outside the class, forward declarations of
 specializations, several packs in one function template, the general comma operator

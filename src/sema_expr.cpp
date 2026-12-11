@@ -281,7 +281,11 @@ std::optional<FnId> Sema::converting_ctor(const TExprP& e, ClassId cls) const {
 /// conversion is actually made (`convert_to_class`). For an array `e`, only a constructor
 /// template that takes an array (`template <size_t N> span(T (&arr)[N])`).
 bool Sema::template_converts(const TExprP& e, ClassId cls) const {
-    if (!e->ty.is_class() && !e->ty.is(TypeKind::Array)) return false;
+    if (!e->ty.is_class() && !e->ty.is(TypeKind::Array)) {
+        // deduction and constraints instantiate templates and fill caches, but change nothing
+        // that overload resolution has already seen
+        return const_cast<Sema*>(this)->constrained_template_converts(e, cls);
+    }
     if (e->ty.is_class())
         for (FnId f : classes_[cls].ctors) {
             const Func& fn = funcs_[f];
@@ -321,6 +325,33 @@ bool Sema::template_converts(const TExprP& e, ClassId cls) const {
                 return p.is_pack || b.count(p.name);
             }))
             return true;
+    }
+    return false;
+}
+
+/// For a number or pointer `e`: a constructor template with a constraint that accepts it, as
+/// `template <typename U> requires(...) variant(const U& u)`. Without a constraint a template
+/// such as `template <typename F> function(F f)` would take any value, so it does not count.
+bool Sema::constrained_template_converts(const TExprP& e, ClassId cls) {
+    for (const MemberTemplate& mt : classes_[cls].member_templates) {
+        if (!mt.is_ctor || !mt.ctor->constraint) continue;
+        const ast::CtorDecl* c = mt.def_ctor ? mt.def_ctor : mt.ctor;
+        const auto& tps = mt.def_params ? *mt.def_params : *mt.params;
+        if (c->is_explicit || c->params.empty()) continue;
+        if (!std::all_of(c->params.begin() + 1, c->params.end(),
+                         [](const auto& p) { return p.def != nullptr; }))
+            continue;
+        std::string saved = constraint_failure_;
+        bool ok = false;
+        try {
+            if (auto vals = deduce_args(c->params, tps, false, {}, {e}, c->span))
+                ok = constraint_ok(mt.ctor->constraint.get(), *mt.params, *vals,
+                                   template_display(classes_[cls].name, *vals), c->span, &mt.ctor->params);
+        } catch (const CompileError&) {
+            ok = false;
+        }
+        constraint_failure_ = saved;
+        if (ok) return true;
     }
     return false;
 }
@@ -719,11 +750,13 @@ std::optional<std::vector<int>> Sema::score(FnId f, const TExprP* obj, const std
             auto r = rank(args[i], pt);
             if (!r) return std::nullopt;
             // Tie-breaker of C++: with otherwise equal conversions, a temporary or `std::move(x)`
-            // prefers `T&&` to `const T&`, and a non-const lvalue `T&` to `const T&`
-            // (rank × 2, + 1 for the worse binding).
+            // prefers `T&&` to `const T&`, a non-const lvalue `T&` to `const T&`, and a pointer
+            // to non-const `T*` to `const T*` (rank × 2, + 1 for the worse binding).
             bool movable = !args[i]->lvalue || args[i]->xvalue;
             bool lref = pt.is(TypeKind::Ref) && !pt.rvalue && !pt.elem().is(TypeKind::Ostream);
             bool added_const = lref && !movable && pt.konst && !args[i]->konst;
+            if (pt.is(TypeKind::Ptr) && pt.konst && args[i]->ty.is(TypeKind::Ptr) && !args[i]->ty.konst)
+                added_const = true;
             ranks.push_back(2 * *r + ((movable && lref) || added_const ? 1 : 0));
         } else if (args[i]->ty.is_scalar() || args[i]->ty.is(TypeKind::Array)) {
             ranks.push_back(0);

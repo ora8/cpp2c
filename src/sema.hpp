@@ -172,6 +172,8 @@ struct Class {
     uint64_t align = 0;                // `struct alignas(16) S` (0: none)
     bool from_primary = true;          // from the primary template (not from a specialization)
     bool explicit_spec = false;        // from an explicit specialization
+    const ast::ClassDecl* spec_decl = nullptr;           // the specialization used (not the primary)
+    std::map<std::string, TemplateValue> spec_bindings;  // ... and its parameters
     bool defined = false;
     // size and alignment, computed once the class is defined (deep hierarchies: not quadratic)
     mutable std::optional<std::pair<uint64_t, uint64_t>> layout;
@@ -244,6 +246,7 @@ struct Func {
     bool from_template = false;  // instance of a function template
     bool from_variadic = false;  // ... of a variadic function template
     bool auto_ret = false;       // return type `auto`: deduced from the first `return`
+    uint8_t auto_ref = 0;        // with `auto_ret`: 1 for `auto&`, 2 for `const auto&`
     bool ret_deducing = false;
     bool lazy = false;           // translate only if used (template instances)
     int inst_depth = 0;          // template instance: how many instances led to it (safety.hpp)
@@ -295,9 +298,18 @@ struct ConstNum {
 };
 
 /// Context of the function currently being checked.
+/// a deduced return type: 0 none, 1 `auto`, 2 `auto&`, 3 `const auto&`
+inline int auto_return(const ast::AType& t) {
+    if (t.kind == ast::AType::Auto) return 1;
+    if (t.kind == ast::AType::Ref && !t.rvalue && t.inner && t.inner->kind == ast::AType::Auto)
+        return t.konst ? 3 : 2;
+    return 0;
+}
+
 struct Ctx {
     std::optional<size_t> fid;  // function being checked
     bool auto_ret = false;      // return type is fixed at the first `return`
+    uint8_t auto_ref = 0;       // as `Func::auto_ref`
     std::optional<ClassId> cls;
     bool has_this = false;
     bool this_const = false;
@@ -724,6 +736,7 @@ private:
     TExprP truth(const TExprP& v, Span span);
     std::optional<FnId> converting_ctor(const TExprP& e, ClassId cls) const;
     bool template_converts(const TExprP& e, ClassId cls) const;
+    bool constrained_template_converts(const TExprP& e, ClassId cls);
     TExprP convert_to_class(const TExprP& e, ClassId cls, Span span);
     TExprP builtin_binary(ast::BinOp op, const TExprP& l, const TExprP& r, Span span);
     TExprP assign(const ast::Expr& e);

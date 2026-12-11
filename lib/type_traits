@@ -114,6 +114,11 @@ template <typename T>
 constexpr bool is_enum_v = __is_enum(T);
 
 template <typename T>
+struct is_trivially_copyable : bool_constant<__is_trivially_copyable(T)> {};
+template <typename T>
+constexpr bool is_trivially_copyable_v = __is_trivially_copyable(T);
+
+template <typename T>
 struct is_polymorphic : bool_constant<__is_polymorphic(T)> {};
 template <typename T>
 constexpr bool is_polymorphic_v = __is_polymorphic(T);

@@ -380,6 +380,7 @@ private:
         return p == std::string_view::npos ? q : q.substr(p + 2);
     }
     std::vector<std::string> class_scope_;    // enclosing classes while parsing
+    std::vector<ClassDecl*> class_decls_;     // the class bodies being parsed
 
     // ----- Type aliases: `typedef T name;`, `using name = T;`, `template <typename T> using name = ...;`
     struct Alias {
@@ -459,6 +460,9 @@ private:
             local_aliases_.back()[name] = std::move(a);
             return;
         }
+        if (!class_decls_.empty() && !class_scope_.empty() &&
+            class_decls_.back()->name == class_scope_.back() && a.tparams.empty())
+            class_decls_.back()->member_aliases[name] = a.ty;
         aliases_[q] = std::move(a);
     }
 
@@ -1961,6 +1965,11 @@ private:
         }
         expect(P::LBrace);
         ScopeGuard scope(class_scope_, c.name);
+        class_decls_.push_back(&c);
+        struct PopDecl {
+            std::vector<ClassDecl*>& v;
+            ~PopDecl() { v.pop_back(); }
+        } pop_decl{class_decls_};
         prescan_member_templates();
         Access access = default_access;
         while (!eat(P::RBrace)) {
