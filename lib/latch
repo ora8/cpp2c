@@ -1,0 +1,41 @@
+// <latch> of cpp2c: `std::latch`, a single-use counter that threads count down and wait for
+// to reach zero, written in the C++ subset that cpp2c itself translates (a mutex and a
+// condition variable of <condition_variable>).
+#pragma once
+
+#include <condition_variable>
+#include <mutex>
+
+class latch {
+public:
+    explicit latch(long expected) : count_(expected) {}
+    latch(const latch&) = delete;
+    latch& operator=(const latch&) = delete;
+
+    static constexpr long max() { return 9223372036854775807L; }
+
+    void count_down(long n = 1) {
+        lock_guard<mutex> g(m_);
+        count_ -= n;
+        if (count_ <= 0) cv_.notify_all();
+    }
+    bool try_wait() const {
+        lock_guard<mutex> g(m_);
+        return count_ <= 0;
+    }
+    void wait() const {
+        unique_lock<mutex> l(m_);
+        while (count_ > 0) cv_.wait(l);
+    }
+    void arrive_and_wait(long n = 1) {
+        unique_lock<mutex> l(m_);
+        count_ -= n;
+        if (count_ <= 0) cv_.notify_all();
+        while (count_ > 0) cv_.wait(l);
+    }
+
+private:
+    mutable mutex m_;
+    mutable condition_variable cv_;
+    long count_;
+};

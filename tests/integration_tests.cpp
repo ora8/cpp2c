@@ -4262,6 +4262,89 @@ TEST(shared_mutex_and_shared_lock) {
              )cpp");
 }
 
+TEST(latch_and_barrier) {
+    like_gpp("latch_and_barrier",
+             R"cpp(#include <barrier>
+#include <iostream>
+#include <latch>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+                   int main() {
+                       const int n = 4;
+                       std::latch ready(n);
+                       std::latch go(1);
+                       std::vector<int> slots(n, 0);
+                       std::vector<std::thread> ts;
+                       for (int i = 0; i < n; ++i)
+                           ts.emplace_back([&, i] {
+                               slots[i] = i + 1;
+                               ready.count_down();
+                               go.wait();
+                               slots[i] *= 10;
+                           });
+                       ready.wait();
+                       int sum = 0;
+                       for (int s : slots) sum += s;
+                       std::cout << "before " << sum << " " << ready.try_wait() << go.try_wait() << "\n";
+                       go.count_down();
+                       for (auto& t : ts) t.join();
+                       sum = 0;
+                       for (int s : slots) sum += s;
+                       std::cout << "after " << sum << " " << go.try_wait() << "\n";
+
+                       std::latch meet(3);
+                       std::thread a([&] { meet.arrive_and_wait(); });
+                       std::thread b([&] { meet.arrive_and_wait(2); });
+                       a.join();
+                       b.join();
+                       std::cout << "met " << meet.try_wait() << " " << (std::latch::max() > 0) << "\n";
+
+                       int phases = 0;
+                       std::vector<int> data(n, 0);
+                       std::barrier sync(n, [&]() noexcept {
+                           ++phases;
+                           int total = 0;
+                           for (int d : data) total += d;
+                           std::cout << "phase " << phases << " total " << total << "\n";
+                       });
+                       std::vector<std::thread> ws;
+                       for (int i = 0; i < n; ++i)
+                           ws.emplace_back([&, i] {
+                               for (int round = 1; round <= 3; ++round) {
+                                   data[i] = round * (i + 1);
+                                   sync.arrive_and_wait();
+                               }
+                           });
+                       for (auto& w : ws) w.join();
+                       std::cout << "phases " << phases << "\n";
+
+                       std::barrier plain(2);
+                       std::thread p([&] {
+                           auto tok = plain.arrive();
+                           plain.wait(std::move(tok));
+                       });
+                       plain.arrive_and_wait();
+                       p.join();
+
+                       int done = 0;
+                       std::barrier dropping(3, [&]() noexcept { ++done; });
+                       std::thread q([&] { dropping.arrive_and_drop(); });
+                       std::thread r([&] {
+                           dropping.arrive_and_wait();
+                           dropping.arrive_and_wait();
+                       });
+                       dropping.arrive_and_wait();
+                       dropping.arrive_and_wait();
+                       q.join();
+                       r.join();
+                       std::cout << "dropped " << done << "\n";
+                   }
+             )cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

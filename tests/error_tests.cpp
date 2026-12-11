@@ -657,8 +657,9 @@ TEST(containers) {
     expect("#include <ranges>\n", "standard header <ranges> is not supported");
     expect(
         "#include <regex>\n",
-        "<utility>, <any>, <array>, <atomic>, <bitset>, <chrono>, <condition_variable>, <deque>, <expected>, "
-        "<future>, "
+        "<utility>, <any>, <array>, <atomic>, <barrier>, <bitset>, <chrono>, <condition_variable>, <deque>, "
+        "<expected>, "
+        "<future>, <latch>, "
         "<limits>, "
         "<list>, <map>, <mutex>, <set>, <shared_mutex>, "
         "<unordered_map>, "
@@ -786,6 +787,11 @@ TEST(span) {
            "the template arguments of `S` cannot be deduced from (int, double)");
     expect("template <typename T>\nstruct S { S(T a) {} };\nS(int) -> int;\nint main() {}",
            "a deduction guide must end in `-> S<...>`");
+    // <latch>, <barrier>
+    expect("#include <latch>\nint main() { std::latch a(1); std::latch b = a; }",
+           "`latch` cannot be copied (its copy constructor is deleted)");
+    expect("#include <barrier>\nint main() { std::barrier b(2, 5); }",
+           "the completion function of a barrier must be callable as `f()`");
     // <shared_mutex>
     expect("#include <shared_mutex>\nint main() { std::shared_mutex a; std::shared_mutex b = a; }",
            "`shared_mutex` cannot be copied (its copy constructor is deleted)");

@@ -472,9 +472,9 @@ private:
                 fail("standard header <" + name +
                          "> is not supported: cpp2c's library has <iostream>, <string>, <vector>, "
                          "<initializer_list>, <sstream>, <format>, <print>, <functional>, <optional>, "
-                         "<memory>, <utility>, <any>, <array>, <atomic>, <bitset>, <chrono>, "
+                         "<memory>, <utility>, <any>, <array>, <atomic>, <barrier>, <bitset>, <chrono>, "
                          "<condition_variable>, "
-                         "<deque>, <expected>, <future>, <limits>, "
+                         "<deque>, <expected>, <future>, <latch>, <limits>, "
                          "<list>, <map>, <mutex>, "
                          "<set>, <shared_mutex>, "
                          "<unordered_map>, "

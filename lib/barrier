@@ -1,0 +1,78 @@
+// <barrier> of cpp2c: `std::barrier`, a reusable meeting point of a fixed number of threads,
+// written in the C++ subset that cpp2c itself translates. When the last thread of a phase
+// arrives, it runs the completion function, and all threads of the phase go on; the barrier
+// is ready for the next phase.
+#pragma once
+
+#include <condition_variable>
+#include <mutex>
+
+/// the default completion function: nothing
+struct __barrier_noop {
+    void operator()() const {}
+};
+
+/// what `arrive()` returns and `wait()` takes: the phase of the arrival
+class __barrier_token {
+public:
+    explicit __barrier_token(long phase) : phase_(phase) {}
+    long __phase() const { return phase_; }
+
+private:
+    long phase_;
+};
+
+template <typename F = __barrier_noop>
+class barrier {
+    static_assert(requires(F& f) { f(); }, "the completion function of a barrier must be callable as `f()`");
+
+public:
+    using arrival_token = __barrier_token;
+
+    explicit barrier(long expected, F f = F()) : expected_(expected), count_(expected), phase_(0), f_(f) {}
+    barrier(const barrier&) = delete;
+    barrier& operator=(const barrier&) = delete;
+
+    static constexpr long max() { return 9223372036854775807L; }
+
+    /// arrives (counts down by `n`) without waiting
+    arrival_token arrive(long n = 1) {
+        lock_guard<mutex> g(m_);
+        long phase = phase_;
+        count_ -= n;
+        if (count_ <= 0) complete();
+        return arrival_token(phase);
+    }
+    /// waits until the phase of `t` is complete
+    void wait(arrival_token&& t) const {
+        unique_lock<mutex> l(m_);
+        while (phase_ == t.__phase()) cv_.wait(l);
+    }
+    void arrive_and_wait() { wait(arrive()); }
+    /// arrives, and leaves: the following phases expect one thread less
+    void arrive_and_drop() {
+        lock_guard<mutex> g(m_);
+        --expected_;
+        --count_;
+        if (count_ <= 0) complete();
+    }
+
+private:
+    /// the last thread of the phase: completion function, then the next phase
+    void complete() {
+        f_();
+        count_ = expected_;
+        ++phase_;
+        cv_.notify_all();
+    }
+
+    mutable mutex m_;
+    mutable condition_variable cv_;
+    long expected_;
+    long count_;
+    long phase_;
+    F f_;
+};
+
+template <typename F>
+barrier(long, F) -> barrier<F>;
