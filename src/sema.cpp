@@ -111,14 +111,14 @@ std::string op_word(const std::string& sym, bool unary) {
     if (sym == "++") return unary ? "inc" : "postinc";  // `operator++()` / `operator++(int)`
     if (sym == "--") return unary ? "dec" : "postdec";
     static const std::pair<const char*, const char*> words[] = {
-        {"+", "add"},         {"-", "sub"},         {"*", "mul"},         {"/", "div"},
-        {"%", "mod"},         {"==", "eq"},         {"!=", "ne"},         {"<", "lt"},
-        {"<=", "le"},         {">", "gt"},          {">=", "ge"},         {"!", "not"},
-        {"=", "assign"},      {"+=", "add_assign"}, {"-=", "sub_assign"}, {"*=", "mul_assign"},
-        {"/=", "div_assign"}, {"[]", "index"},      {"<<", "shl"},        {">>", "shr"},
-        {" bool", "bool"},    {"()", "call"},       {"|", "or"},          {"&", "and"},
-        {"^", "xor"},         {"~", "compl"},       {"|=", "or_assign"},  {"&=", "and_assign"},
-        {"^=", "xor_assign"}, {"%=", "mod_assign"},
+        {"+", "add"},         {"-", "sub"},         {"*", "mul"},          {"/", "div"},
+        {"%", "mod"},         {"==", "eq"},         {"!=", "ne"},          {"<", "lt"},
+        {"<=", "le"},         {">", "gt"},          {">=", "ge"},          {"!", "not"},
+        {"=", "assign"},      {"+=", "add_assign"}, {"-=", "sub_assign"},  {"*=", "mul_assign"},
+        {"/=", "div_assign"}, {"[]", "index"},      {"<<", "shl"},         {">>", "shr"},
+        {" bool", "bool"},    {"()", "call"},       {"|", "or"},           {"&", "and"},
+        {"^", "xor"},         {"~", "compl"},       {"|=", "or_assign"},   {"&=", "and_assign"},
+        {"^=", "xor_assign"}, {"%=", "mod_assign"}, {"<<=", "shl_assign"}, {">>=", "shr_assign"},
     };
     for (const auto& [s, w] : words)
         if (sym == s) return w;
@@ -977,9 +977,9 @@ FnId Sema::declare_method(ClassId id, const ast::FuncDecl& f, Access access) {
     }
     if (f.name.is_operator) {
         const std::string& op = f.name.name;
-        bool ok = op == "()"                                   ? true
-                  : (op == "!" || op == " bool" || op == "->") ? params.empty()
-                  : (op == "-" || op == "+" || op == "*")      ? params.size() <= 1
+        bool ok = op == "()"                                                ? true
+                  : (op == "!" || op == "~" || op == " bool" || op == "->") ? params.empty()
+                  : (op == "-" || op == "+" || op == "*")                   ? params.size() <= 1
                   : (op == "++" || op == "--")  // prefix `operator++()`, postfix `operator++(int)`
                       ? params.empty() || (params.size() == 1 && params[0].ty.is_prim(Prim::Int))
                       : params.size() == 1;
@@ -1010,6 +1010,7 @@ FnId Sema::declare_method(ClassId id, const ast::FuncDecl& f, Access access) {
     func.is_virtual = f.is_virtual;
     func.is_pure = f.is_pure;
     func.is_deleted = f.is_deleted;
+    func.is_explicit = f.is_explicit;
     func.is_override = f.is_override;
     func.is_final = f.is_final;
     func.access = access;

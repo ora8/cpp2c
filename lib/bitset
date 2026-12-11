@@ -1,0 +1,283 @@
+// <bitset> of cpp2c: `std::bitset<N>`, written in the C++ subset that cpp2c itself translates.
+//
+// As in libstdc++ the bits are stored in an array of `unsigned long` words, bit `i` in word
+// `i / 64` at position `i % 64`; the bits above `N` in the last word are always zero. So
+// `hash<bitset<N>>` gives libstdc++'s values. The checked operations (`set`, `reset`,
+// `flip`, `test` with a position, the string constructors, `to_ulong`) throw libstdc++'s
+// exceptions with its messages; `operator[]` does not check.
+#pragma once
+
+#include <bits/hash>
+#include <stdexcept>
+#include <string>
+
+template <size_t N>
+class bitset;
+
+/// for the messages (in `bitset`, `to_string` is its own method)
+inline string __bitset_num(size_t n) {
+    return to_string(n);
+}
+
+/// `b[i] = true;`, `b[i].flip()`: a single bit of a `bitset` (`bitset<N>::reference`)
+template <size_t N>
+class __bitset_reference {
+public:
+    __bitset_reference(bitset<N>* b, size_t pos) : b_(b), pos_(pos) {}
+    __bitset_reference& operator=(bool v) {
+        b_->__set_bit(pos_, v);
+        return *this;
+    }
+    __bitset_reference& operator=(const __bitset_reference& r) {
+        b_->__set_bit(pos_, r.b_->__get_bit(r.pos_));
+        return *this;
+    }
+    operator bool() const { return b_->__get_bit(pos_); }
+    bool operator~() const { return !b_->__get_bit(pos_); }
+    __bitset_reference& flip() {
+        b_->__set_bit(pos_, !b_->__get_bit(pos_));
+        return *this;
+    }
+
+private:
+    bitset<N>* b_;
+    size_t pos_;
+};
+
+template <size_t N>
+class bitset {
+public:
+    static constexpr size_t __bits = 8 * sizeof(unsigned long);
+    static constexpr size_t __words = N == 0 ? 1 : (N + __bits - 1) / __bits;
+
+    using reference = __bitset_reference<N>;
+
+    bitset() { reset(); }
+    bitset(unsigned long long v) {
+        reset();
+        w_[0] = static_cast<unsigned long>(v);
+        sanitize();
+    }
+    /// `bitset<8>(std::string("1010"))`: the last character is bit 0
+    explicit bitset(const string& s, size_t pos = 0, size_t n = string::npos, char zero = '0',
+                    char one = '1') {
+        if (pos > s.size())
+            throw out_of_range("bitset::bitset: __position (which is " + __bitset_num(pos) +
+                               ") > __s.size() (which is " + __bitset_num(s.size()) + ")");
+        copy_from(s.data(), s.size(), pos, n, zero, one);
+    }
+    template <typename C>
+        requires(__is_same(C, char))
+    explicit bitset(const C* s, size_t n = string::npos, char zero = '0', char one = '1') {
+        size_t len = 0;
+        if (n == string::npos) {
+            while (s[len] != '\0') ++len;
+        } else {
+            len = n;
+        }
+        copy_from(s, len, 0, len, zero, one);
+    }
+
+    bitset& operator&=(const bitset& o) {
+        for (size_t i = 0; i < __words; ++i) w_[i] &= o.w_[i];
+        return *this;
+    }
+    bitset& operator|=(const bitset& o) {
+        for (size_t i = 0; i < __words; ++i) w_[i] |= o.w_[i];
+        return *this;
+    }
+    bitset& operator^=(const bitset& o) {
+        for (size_t i = 0; i < __words; ++i) w_[i] ^= o.w_[i];
+        return *this;
+    }
+    bitset& operator<<=(size_t s) {
+        if (s + 1 > N) return reset();
+        size_t ws = s / __bits, off = s % __bits;
+        for (size_t k = __words; k > 0; --k) {
+            size_t i = k - 1;
+            unsigned long v = 0;
+            if (i >= ws) {
+                v = w_[i - ws] << off;
+                if (off != 0 && i > ws) v |= w_[i - ws - 1] >> (__bits - off);
+            }
+            w_[i] = v;
+        }
+        sanitize();
+        return *this;
+    }
+    bitset& operator>>=(size_t s) {
+        if (s + 1 > N) return reset();
+        size_t ws = s / __bits, off = s % __bits;
+        for (size_t i = 0; i < __words; ++i) {
+            unsigned long v = 0;
+            if (i + ws < __words) {
+                v = w_[i + ws] >> off;
+                if (off != 0 && i + ws + 1 < __words) v |= w_[i + ws + 1] << (__bits - off);
+            }
+            w_[i] = v;
+        }
+        return *this;
+    }
+    bitset operator<<(size_t s) const {
+        bitset r = *this;
+        r <<= s;
+        return r;
+    }
+    bitset operator>>(size_t s) const {
+        bitset r = *this;
+        r >>= s;
+        return r;
+    }
+    bitset operator~() const {
+        bitset r = *this;
+        r.flip();
+        return r;
+    }
+    bool operator==(const bitset& o) const {
+        for (size_t i = 0; i < __words; ++i)
+            if (w_[i] != o.w_[i]) return false;
+        return true;
+    }
+    bool operator!=(const bitset& o) const { return !(*this == o); }
+
+    bitset& set() {
+        for (size_t i = 0; i < __words; ++i) w_[i] = ~0ul;
+        sanitize();
+        return *this;
+    }
+    bitset& set(size_t pos, bool v = true) {
+        check(pos, "bitset::set");
+        __set_bit(pos, v);
+        return *this;
+    }
+    bitset& reset() {
+        for (size_t i = 0; i < __words; ++i) w_[i] = 0;
+        return *this;
+    }
+    bitset& reset(size_t pos) {
+        check(pos, "bitset::reset");
+        __set_bit(pos, false);
+        return *this;
+    }
+    bitset& flip() {
+        for (size_t i = 0; i < __words; ++i) w_[i] = ~w_[i];
+        sanitize();
+        return *this;
+    }
+    bitset& flip(size_t pos) {
+        check(pos, "bitset::flip");
+        __set_bit(pos, !__get_bit(pos));
+        return *this;
+    }
+    bool test(size_t pos) const {
+        check(pos, "bitset::test");
+        return __get_bit(pos);
+    }
+    bool operator[](size_t pos) const { return __get_bit(pos); }
+    reference operator[](size_t pos) { return reference(this, pos); }
+
+    size_t size() const { return N; }
+    size_t count() const {
+        size_t n = 0;
+        for (size_t i = 0; i < __words; ++i)
+            for (unsigned long x = w_[i]; x != 0; x &= x - 1) ++n;
+        return n;
+    }
+    bool any() const {
+        for (size_t i = 0; i < __words; ++i)
+            if (w_[i] != 0) return true;
+        return false;
+    }
+    bool none() const { return !any(); }
+    bool all() const { return count() == N; }
+
+    unsigned long to_ulong() const {
+        for (size_t i = 1; i < __words; ++i)
+            if (w_[i] != 0) throw overflow_error("_Base_bitset::_M_do_to_ulong");
+        return w_[0];
+    }
+    unsigned long long to_ullong() const {
+        for (size_t i = 1; i < __words; ++i)
+            if (w_[i] != 0) throw overflow_error("_Base_bitset::_M_do_to_ullong");
+        return w_[0];
+    }
+    /// bit `N - 1` first: `bitset<4>(5).to_string() == "0101"`
+    string to_string(char zero = '0', char one = '1') const {
+        string s(N, zero);
+        for (size_t i = N; i > 0; --i)
+            if (__get_bit(i - 1)) s[N - i] = one;
+        return s;
+    }
+
+    bool __get_bit(size_t pos) const { return ((w_[pos / __bits] >> (pos % __bits)) & 1ul) != 0; }
+    void __set_bit(size_t pos, bool v) {
+        unsigned long mask = 1ul << (pos % __bits);
+        if (v)
+            w_[pos / __bits] |= mask;
+        else
+            w_[pos / __bits] &= ~mask;
+    }
+    const unsigned long* __data() const { return w_; }
+
+private:
+    void sanitize() {
+        if constexpr (N % __bits != 0) w_[__words - 1] &= (1ul << (N % __bits)) - 1;
+        if constexpr (N == 0) w_[0] = 0;
+    }
+    void check(size_t pos, const char* what) const {
+        if (pos + 1 > N)  // (`pos >= 0` would warn for `bitset<0>`)
+            throw out_of_range(string(what) + ": __position (which is " + __bitset_num(pos) +
+                               ") >= _Nb (which is " + __bitset_num(N) + ")");
+    }
+    // as libstdc++'s `_M_copy_from_ptr`: at most `n` characters from `pos`, the last `N` of them
+    void copy_from(const char* s, size_t len, size_t pos, size_t n, char zero, char one) {
+        reset();
+        size_t rlen = n < len - pos ? n : len - pos;
+        size_t nbits = N < rlen ? N : rlen;
+        for (size_t i = rlen - nbits; i > 0; --i) {
+            char c = s[pos + rlen - i];
+            if (c != zero && c != one) throw invalid_argument("bitset::_M_copy_from_ptr");
+        }
+        for (size_t i = nbits; i > 0; --i) {
+            char c = s[pos + nbits - i];
+            if (c == one)
+                __set_bit(i - 1, true);
+            else if (c != zero)
+                throw invalid_argument("bitset::_M_copy_from_ptr");
+        }
+    }
+    unsigned long w_[N == 0 ? 1 : (N + 8 * sizeof(unsigned long) - 1) / (8 * sizeof(unsigned long))];
+};
+
+template <size_t N>
+bitset<N> operator&(const bitset<N>& a, const bitset<N>& b) {
+    bitset<N> r = a;
+    r &= b;
+    return r;
+}
+template <size_t N>
+bitset<N> operator|(const bitset<N>& a, const bitset<N>& b) {
+    bitset<N> r = a;
+    r |= b;
+    return r;
+}
+template <size_t N>
+bitset<N> operator^(const bitset<N>& a, const bitset<N>& b) {
+    bitset<N> r = a;
+    r ^= b;
+    return r;
+}
+template <size_t N>
+ostream& operator<<(ostream& os, const bitset<N>& b) {
+    return os << b.to_string();
+}
+
+template <size_t N>
+struct hash<bitset<N>> {  // libstdc++'s: the bytes of the words that hold bits
+    size_t operator()(const bitset<N>& b) const {
+        if constexpr (N == 0)
+            return 0;
+        else
+            return hash_bytes(reinterpret_cast<const char*>(b.__data()), (N + 7) / 8, 0xc70f6907ul);
+    }
+};

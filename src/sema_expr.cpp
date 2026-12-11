@@ -227,6 +227,17 @@ TExprP Sema::as_stream(const TExprP& e, Span span) {
 
 /// An object with `operator bool()` in a condition, with `!`, `&&` or `||`
 /// (C++ "contextual conversion to bool", also for `explicit operator bool`).
+/// A class with a non-`explicit` `operator bool()`: converts implicitly to `bool` (and on to
+/// other arithmetic types), as `std::bitset<N>::reference`.
+bool Sema::implicit_bool(const Type& t) const {
+    if (!t.is_class()) return false;
+    auto ms = find_methods(t.cls, "operator bool");
+    if (!ms) return false;
+    for (FnId f : *ms)
+        if (!funcs_[f].is_explicit) return true;
+    return false;
+}
+
 TExprP Sema::truth(const TExprP& v, Span span) {
     if (!v->ty.is_class()) return v;
     auto ms = find_methods(v->ty.cls, "operator bool");
@@ -549,6 +560,8 @@ std::optional<int> Sema::rank(const TExprP& e, const Type& to) const {
             if (is_derived(et.cls, to.cls)) return 2;
             return template_converts(e, to.cls) ? std::optional<int>(3) : std::nullopt;
         case TypeKind::Prim:
+            if (et.is_class())  // `bool b = bits[0];`: through `operator bool()`
+                return !to.is_enum() && implicit_bool(et) ? std::optional<int>(3) : std::nullopt;
             if (et.is_enum() || to.is_enum()) {
                 if (et == to) return 0;
                 // nothing converts implicitly to an enum; a scoped enum converts to nothing
@@ -588,6 +601,7 @@ TExprP Sema::convert(const TExprP& e, const Type& to, Span span) {
     };
     // nothing converts implicitly to an enum; an `enum class` converts to nothing
     if ((to.is_enum() || is_scoped_enum(et)) && to.kind == TypeKind::Prim) return bad();
+    if (to.is_arith() && implicit_bool(et)) return convert(truth(e, span), to, span);
     if (to.is_arith() && et.is_arith()) {
         // Floating → integer is implicit in C as well, but compilers warn about it
         // (clang: -Wliteral-conversion). An explicit cast has the same semantics.
@@ -2001,6 +2015,8 @@ TExprP Sema::unary(UnOp op, const ast::Expr& x, Span span) {
         const char* sym = nullptr;
         if (op == UnOp::Neg) sym = "-";
         else if (op == UnOp::Plus) sym = "+";
+        else if (op == UnOp::BitNot)
+            sym = "~";
         else if (op == UnOp::Deref)
             sym = "*";
         else if (op == UnOp::Not) {
@@ -2094,6 +2110,11 @@ TExprP Sema::binary(BinOp op, const ast::Expr& l, const ast::Expr& r, Span span)
         }
         const char* conv = nullptr;
         const Type& t = rv->ty;
+        if (implicit_bool(t) && !find_operator("<<", lv, &rv, span)) {  // printed as its `bool`
+            print->print = PrintK::Bool;
+            print->b = truth(rv, span);
+            return print;
+        }
         if (t.is_prim(Prim::Bool)) {
             print->print = PrintK::Bool;
             print->b = rv;
@@ -2112,7 +2133,17 @@ TExprP Sema::binary(BinOp op, const ast::Expr& l, const ast::Expr& r, Span span)
     }
     TExprP rv = expr(r);
     if (op == BinOp::And || op == BinOp::Or) rv = truth(rv, r.span);
-    if (lv->ty.is_class() || rv->ty.is_class()) return overloaded(ast::binop_symbol(op), lv, &rv, span);
+    if (lv->ty.is_class() || rv->ty.is_class()) {
+        std::string sym = ast::binop_symbol(op);
+        if (auto f = find_operator(sym, lv, &rv, span)) return operator_call(*f, lv, &rv, span);
+        // `bits[0] == bits[1]`, `bits[0] + 1`: the built-in operator on the `bool` values
+        if ((!lv->ty.is_class() || implicit_bool(lv->ty)) && (!rv->ty.is_class() || implicit_bool(rv->ty))) {
+            lv = truth(lv, l.span);
+            rv = truth(rv, r.span);
+        } else {
+            return overloaded(sym, lv, &rv, span);
+        }
+    }
     if (lv->ty.is_enum() || rv->ty.is_enum()) {
         std::string sym = ast::binop_symbol(op);
         if (op != BinOp::And && op != BinOp::Or)

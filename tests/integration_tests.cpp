@@ -3099,6 +3099,149 @@ TEST(span_deduction_guides) {
              )cpp");
 }
 
+TEST(bitset) {
+    like_gpp("bitset",
+             R"cpp(#include <bitset>
+#include <functional>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <unordered_set>
+
+                   int main() {
+                       std::bitset<8> a(0b10110010);
+                       std::bitset<8> b("01010101");
+                       std::bitset<8> c(std::string("xx1100"), 2);
+                       std::cout << a << " " << b << " " << c << "\n";
+                       std::cout << (a & b) << " " << (a | b) << " " << (a ^ b) << " " << ~a << "\n";
+                       std::cout << (a << 3) << " " << (a >> 3) << " " << (a << 8) << "\n";
+                       std::cout << a.count() << a.size() << a.any() << a.none() << a.all() << a.test(1) << a[0] << "\n";
+                       a.set(0).reset(1).flip(7);
+                       std::cout << a << " " << a.to_ulong() << " " << a.to_string('.', '#') << "\n";
+                       a[2] = true;
+                       a[3] = a[4];
+                       a[5].flip();
+                       bool bit = a[2];
+                       std::cout << a << bit << ~a[2] << (a == b) << (a != b) << "\n";
+                       a.set();
+                       std::cout << a << a.all() << " ";
+                       a.reset();
+                       std::cout << a << a.none() << " ";
+                       a.flip();
+                       std::cout << a << "\n";
+
+                       std::bitset<100> big;
+                       big.set(0).set(63).set(64).set(99);
+                       std::cout << big.count() << " " << (big << 1).count() << " " << (big >> 36) << "\n";
+                       std::cout << (big << 37).to_string().substr(0, 10) << " " << big.test(64) << big[65] << "\n";
+                       std::bitset<70> x(~0ull);
+                       std::cout << x << " " << x.to_ullong() << " " << (~x).count() << "\n";
+                       std::bitset<3> small(13);
+                       std::cout << small << small.to_ulong() << "\n";
+                       std::bitset<0> empty;
+                       std::cout << empty.size() << empty.all() << empty.any() << "[" << empty << "]\n";
+
+                       try {
+                           a.test(8);
+                       } catch (const std::out_of_range& e) {
+                           std::cout << e.what() << "\n";
+                       }
+                       try {
+                           big.set(100);
+                       } catch (const std::out_of_range& e) {
+                           std::cout << e.what() << "\n";
+                       }
+                       try {
+                           std::bitset<4> bad("10a1");
+                       } catch (const std::invalid_argument& e) {
+                           std::cout << e.what() << "\n";
+                       }
+                       try {
+                           std::bitset<4> bad(std::string("101"), 5);
+                       } catch (const std::out_of_range& e) {
+                           std::cout << e.what() << "\n";
+                       }
+                       try {
+                           (~std::bitset<100>()).to_ulong();
+                       } catch (const std::overflow_error& e) {
+                           std::cout << e.what() << "\n";
+                       }
+                       std::bitset<4> trunc("110011");
+                       std::bitset<6> pad("11", 1);
+                       std::bitset<6> custom("xoox", std::string::npos, 'x', 'o');
+                       std::cout << trunc << " " << pad << " " << custom << "\n";
+
+                       std::hash<std::bitset<8>> h;
+                       std::hash<std::bitset<100>> h2;
+                       std::cout << h(b) << " " << h2(big) << " " << std::hash<std::bitset<0>>()(empty) << "\n";
+                       std::unordered_set<std::bitset<8>> seen;
+                       for (int i = 0; i < 20; ++i) seen.insert(std::bitset<8>(i * 7 % 10));
+                       for (const auto& s : seen) std::cout << s.to_ulong() << " ";
+                       std::cout << "\n";
+                   }
+             )cpp");
+}
+
+TEST(implicit_operator_bool) {
+    like_gpp("implicit_operator_bool",
+             R"cpp(#include <iostream>
+                   struct Flag {
+                       bool on;
+                       operator bool() const { return on; }
+                   };
+                   struct Strict {
+                       bool on;
+                       explicit operator bool() const { return on; }
+                   };
+                   int take(int x) {
+                       return x * 10;
+                   }
+                   int main() {
+                       Flag f{true}, g{false};
+                       bool b = f;
+                       int n = f;
+                       double d = g;
+                       std::cout << b << n << d << f << (f == g) << (f && !g) << (f + 1) << take(f) << "\n";
+                       Strict s{true};
+                       if (s) std::cout << "strict\n";
+                       bool e = static_cast<bool>(s);
+                       std::cout << e << (s ? 1 : 2) << "\n";
+                   }
+             )cpp");
+}
+
+TEST(operator_compl_and_shift_assign) {
+    like_gpp("operator_compl_and_shift_assign",
+             R"cpp(#include <iostream>
+                   struct M {
+                       int v;
+                   };
+                   M operator~(const M& m) {
+                       return M{-m.v};
+                   }
+                   struct N {
+                       unsigned v;
+                       N operator~() const { return N{v ^ 1u}; }
+                       N& operator<<=(int s) {
+                           v <<= s;
+                           return *this;
+                       }
+                       N& operator>>=(int s) {
+                           v >>= s;
+                           return *this;
+                       }
+                   };
+                   int main() {
+                       M m{3};
+                       N n{2};
+                       n <<= 4;
+                       std::cout << (~m).v << " " << (~n).v << " ";
+                       n >>= 2;
+                       std::cout << n.v << "\n";
+                   }
+             )cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

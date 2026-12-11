@@ -1455,6 +1455,8 @@ private:
                     case P::PercentEq:
                     case P::Shl:
                     case P::Shr:
+                    case P::ShlEq:
+                    case P::ShrEq:
                     case P::PlusPlus:
                     case P::MinusMinus:
                     case P::Arrow: n.name = p_symbol(t.p); return n;
@@ -2214,6 +2216,7 @@ private:
             m.span = sp;
             m.func = func_rest(name, b, sp);
             if (!m.func.params.empty()) fail("`operator bool` takes no parameters", sp);
+            m.func.is_explicit = spec.is_explicit;
             out.push_back(std::move(m));
             return;
         }
@@ -2228,6 +2231,7 @@ private:
             m.func = func_rest(name, ty, sp);
             m.func.is_virtual = spec.is_virtual;
             m.func.is_static = spec.is_static;
+            m.func.is_explicit = spec.is_explicit;
             if (spec.is_mutable || spec.is_extern) fail("methods cannot be `mutable` or `extern`", sp);
             if (!spec.aligns.empty()) fail("`alignas` is not allowed for functions", sp);
             if (m.func.is_pure && !m.func.is_virtual) fail("`= 0` only for virtual methods", sp);

@@ -742,6 +742,7 @@ private:
     void require_copyable(ClassId c, Span span);
     TExprP as_stream(const TExprP& e, Span span);
     TExprP truth(const TExprP& v, Span span);
+    bool implicit_bool(const Type& t) const;
     std::optional<FnId> converting_ctor(const TExprP& e, ClassId cls) const;
     bool template_converts(const TExprP& e, ClassId cls) const;
     bool constrained_template_converts(const TExprP& e, ClassId cls);

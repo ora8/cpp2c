@@ -163,7 +163,7 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<cmath>`, …) are skipped, the library is built in. `<string>`, `<vector>`,
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
-  `<array>`, `<deque>`, `<expected>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`,
+  `<array>`, `<bitset>`, `<deque>`, `<expected>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`,
   `<stack>`, `<span>`, `<string_view>`, `<tuple>` and `<variant>` come from cpp2c's own library
   (see below). Other standard headers (`<chrono>`, `<ranges>`, …) are reported as not supported.
 - `#pragma once` and classic include guards
@@ -811,6 +811,13 @@ try {
   `variant_alternative_t`, `variant_npos`. As in libstdc++, `emplace` of a trivially copyable
   alternative builds a temporary first; for other types a constructor that throws leaves the
   variant `valueless_by_exception()`.
+- `<bitset>`: `bitset<N>` with the bits in `unsigned long` words, as in libstdc++.
+  Construction from a number and from a string or `const char*` (with position, length and
+  the characters for 0 and 1), `& | ^ ~ << >>` and their assignments, `==`, `set`, `reset`,
+  `flip`, `test`, `[]` (a `reference` that can be assigned and flipped), `count`, `size`,
+  `any`, `none`, `all`, `to_ulong`, `to_ullong`, `to_string`, `std::cout << b` and
+  `hash<bitset<N>>` (libstdc++'s values). The checks throw `out_of_range`, `invalid_argument`
+  and `overflow_error` with libstdc++'s messages. No `std::cin >> b`.
 - `<expected>` (C++23): `expected<T, E>` with the value or the error inside the object (an
   anonymous union), `expected<void, E>`, `unexpected<E>` (deduced: `return
   std::unexpected(Error::NotFound);`), `unexpect`, `has_value`, `operator bool`, `*`, `->`,
@@ -981,9 +988,10 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
 - overloading of free functions, methods and constructors by parameter types (ranking:
   exact, promotion, conversion, conversion through a constructor; ambiguities are detected),
   and of methods on `const`
-- operator overloading as a method or free function: `+ - * / % == != < <= > >= ! = += -=
-  *= /= [] () << >> ++ -- ->`, also `ostream& operator<<(ostream&, const T&)`, and
-  `operator bool`; prefix `++x` calls `operator++()`, postfix `x++` calls `operator++(int)`,
+- operator overloading as a method or free function: `+ - * / % == != < <= > >= ! ~ & | ^ =
+  += -= *= /= %= &= |= ^= <<= >>= [] () << >> ++ -- ->`, also
+  `ostream& operator<<(ostream&, const T&)`, and `operator bool` (without `explicit` it also
+  converts implicitly: `bool b = bits[0];`, `bits[0] + 1`, `std::cout << bits[0]`); prefix `++x` calls `operator++()`, postfix `x++` calls `operator++(int)`,
   so classes can be iterators (also in range-based `for`)
 
 **Other**
@@ -1101,7 +1109,7 @@ UndefinedBehaviorSanitizer.
 Not supported: the standard library apart from `<string>`, `<vector>`, `<initializer_list>`,
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
-`<deque>`, `<expected>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`,
+`<bitset>`, `<deque>`, `<expected>`, `<list>`, `<map>`, `<set>`, `<unordered_map>`, `<unordered_set>`, `<queue>`,
 `<stack>`, `<span>`, `<string_view>`, `<tuple>` and `<variant>` (no `<chrono>`, `<ranges>`, `<algorithm>`, …),
 `typeid` and `any::type()`,
 `forward_as_tuple`, deduction from constructor templates (`std::tuple t;` for `tuple<>`),

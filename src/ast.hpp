@@ -317,6 +317,7 @@ struct FuncDecl {
          is_static = false;
     bool is_deleted = false;  // `= delete`
     bool is_final = false;    // `final`: cannot be overridden
+    bool is_explicit = false;  // `explicit operator bool()`: only in conditions
     ExprP constraint;         // template: its constraints (`requires`, `template <C T>`, `C auto x`)
     std::string ns;           // free function: the namespace it is declared in (`a::b`; empty: global)
     Span span;

@@ -643,7 +643,7 @@ TEST(containers) {
            "no matching overload of `at` for (int, int)");
     expect("#include <ranges>\n", "standard header <ranges> is not supported");
     expect("#include <chrono>\n",
-           "<utility>, <any>, <array>, <deque>, <expected>, <list>, <map>, <set>, <unordered_map>, "
+           "<utility>, <any>, <array>, <bitset>, <deque>, <expected>, <list>, <map>, <set>, <unordered_map>, "
            "<unordered_set>, "
            "<queue>, <stack>, <span>, <string_view>, <tuple>, <variant> and some C headers");
     expect(
@@ -768,6 +768,17 @@ TEST(span) {
            "the template arguments of `S` cannot be deduced from (int, double)");
     expect("template <typename T>\nstruct S { S(T a) {} };\nS(int) -> int;\nint main() {}",
            "a deduction guide must end in `-> S<...>`");
+    // <bitset>
+    expect("#include <bitset>\nint main() { std::bitset<4> a; std::bitset<8> b; auto c = a & b; }",
+           "no matching `operator&` for `bitset<4>` and `bitset<8>`");
+    expect("#include <bitset>\nint main() { std::bitset<4> a = \"1010\"; }",
+           "the constructor of `bitset<4>` for `const char*` is `explicit`");
+    expect("#include <bitset>\nint main() { std::bitset<4> a; int n = a; }",
+           "`bitset<4>` cannot be converted to `int`");
+    expect(
+        "struct S {\n    explicit operator bool() const { return true; }\n};\nint main() { S s; bool b = s; "
+        "}",
+        "`S` cannot be converted to `bool`");
     // <expected>
     expect(
         "#include <expected>\n#include <string>\nint main() { std::expected<int, std::string> e = "
