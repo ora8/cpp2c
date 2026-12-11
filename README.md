@@ -164,7 +164,7 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
   `<array>`, `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<deque>`, `<expected>`, `<future>`, `<latch>`, `<limits>`,
-  `<list>`, `<map>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`,
+  `<list>`, `<map>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<semaphore>`,
   `<stack>`, `<span>`, `<string_view>`, `<thread>`, `<tuple>` and `<variant>` come from cpp2c's
   own library (see below). Other standard headers
   (`<ranges>`, `<regex>`, …) are reported as not supported.
@@ -387,7 +387,8 @@ generating code; `Concept<T>` and `requires { ... }` are also `bool` constants, 
 `equality_comparable`, `totally_ordered`, `invocable` and `predicate`.
 
 `decltype(x)` gives the declared type of a variable (a reference stays one), `decltype((x))`
-and `decltype(expr)` the type of the expression (`T&` for an lvalue). `typename T::name` names
+and `decltype(expr)` the type of the expression (`T&` for an lvalue); in expressions also
+`decltype(s)::max()`, `decltype(x)(7)` and `decltype(v){1, 2}`. `typename T::name` names
 a nested class or a member type (`using value_type = T;`) of a template argument.
 
 A constrained pack (`template <Concept... Ts>`, `Concept auto... xs`) requires the concept for
@@ -859,6 +860,9 @@ try {
   `try_lock_until` and their `_shared` forms), `shared_lock` (as `unique_lock`, but shared;
   `std::shared_lock lock(m);` deduces the mutex type); exclusively with `unique_lock`,
   `lock_guard` or `scoped_lock`
+- `<semaphore>`: `counting_semaphore<LeastMaxValue>` and `binary_semaphore` (`acquire`,
+  `try_acquire`, `try_acquire_for`, `try_acquire_until`, `release(n)`, `max`): a mutex and a
+  condition variable
 - `<latch>`: `latch` (`count_down`, `wait`, `try_wait`, `arrive_and_wait`, `max`)
 - `<barrier>`: `barrier` with an optional completion function (`std::barrier b(n, f);`), which
   the last thread of each phase runs before all go on: `arrive_and_wait`, `arrive` (an
@@ -1188,9 +1192,9 @@ Not supported: the standard library apart from `<string>`, `<vector>`, `<initial
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
 `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<deque>`, `<expected>`, `<future>`, `<latch>`, `<limits>`,
-`<list>`, `<map>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<stack>`, `<span>`,
+`<list>`, `<map>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
 `<string_view>`, `<thread>`, `<tuple>` and `<variant>` (no `<ranges>`, `<algorithm>`,
-`<semaphore>`, `std::jthread`, …), the calendar and time zones of `<chrono>`,
+`std::jthread`, …), the calendar and time zones of `<chrono>`,
 `thread_local` objects (classes) and `thread_local` with an initializer that is not constant,
 conversion of `std::reference_wrapper` to `T&` (use `get()`; thread arguments are unwrapped),
 `std::atomic<T>` for classes, `atomic_ref`, `wait`/`notify` of atomics other than by spinning,

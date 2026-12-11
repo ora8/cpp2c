@@ -3382,6 +3382,27 @@ private:
                 pos_ = save;
             }
         }
+        if (peek().is_ident("decltype") && peek(1).is_p(P::LParen)) {
+            // a type in an expression: `decltype(s)::max()`, `decltype(x)(1)`, `decltype(v){}`
+            AType dty = base_type(false).first;
+            if (eat(P::ColonColon)) {
+                ExprP e = mk(EK::Scoped, sp);
+                e->s1 = "decltype";
+                e->set_type(dty);
+                e->s2 = fn_name().display();
+                return e;
+            }
+            ExprP e = mk(EK::Construct, sp);
+            e->set_type(dty);
+            e->flag = at(P::LBrace);
+            if (e->flag) {
+                e->args = brace_list();
+            } else {
+                expect(P::LParen);
+                e->args = call_args();
+            }
+            return e;
+        }
         if (is_alias(peek()) && (peek(1).is_p(P::LParen) || peek(1).is_p(P::LBrace) || peek(1).is_p(P::Lt))) {
             // functional cast or construction through an alias: `Int(x)`, `Vec<int>{1, 2}`
             std::string an(peek().text);
@@ -3569,8 +3590,9 @@ void merge_namespace_names(std::vector<Token>& raw, std::deque<std::string>& nam
     size_t out = 0;
     for (size_t i = 0; i < raw.size(); ++i) {
         Token t = std::move(raw[i]);
-        bool prev_name =
-            out > 0 && (raw[out - 1].is_ident() || raw[out - 1].is_p(P::Gt) || raw[out - 1].is_p(P::Shr));
+        // `K::x`, `L<T>::x`, `decltype(k)::x`: a qualified name, not the global namespace
+        bool prev_name = out > 0 && (raw[out - 1].is_ident() || raw[out - 1].is_p(P::Gt) ||
+                                     raw[out - 1].is_p(P::Shr) || raw[out - 1].is_p(P::RParen));
         if (t.is_p(P::ColonColon) && !prev_name && i + 1 < raw.size() && raw[i + 1].is_ident())
             continue;  // `::x`
         bool after_ns_kw = out > 0 && raw[out - 1].is_kw(Kw::Namespace);

@@ -476,7 +476,7 @@ private:
                          "<condition_variable>, "
                          "<deque>, <expected>, <future>, <latch>, <limits>, "
                          "<list>, <map>, <mutex>, "
-                         "<set>, <shared_mutex>, "
+                         "<semaphore>, <set>, <shared_mutex>, "
                          "<unordered_map>, "
                          "<unordered_set>, <queue>, <ratio>, <stack>, <span>, <string_view>, <thread>, "
                          "<tuple>, <variant> and "

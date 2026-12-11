@@ -4345,6 +4345,91 @@ TEST(latch_and_barrier) {
              )cpp");
 }
 
+TEST(semaphores) {
+    like_gpp("semaphores",
+             R"cpp(#include <atomic>
+#include <chrono>
+#include <iostream>
+#include <semaphore>
+#include <thread>
+#include <vector>
+
+                   using namespace std::chrono_literals;
+
+                   int main() {
+                       // at most 2 workers at the same time
+                       std::counting_semaphore<2> slots(2);
+                       std::atomic<int> inside{0}, most{0};
+                       std::vector<std::thread> ts;
+                       for (int i = 0; i < 6; ++i)
+                           ts.emplace_back([&] {
+                               slots.acquire();
+                               int now = ++inside;
+                               int seen = most.load();
+                               while (now > seen && !most.compare_exchange_weak(seen, now)) {
+                               }
+                               std::this_thread::sleep_for(1ms);
+                               --inside;
+                               slots.release();
+                           });
+                       for (auto& t : ts) t.join();
+                       std::cout << "most " << most << " max " << decltype(slots)::max() << "\n";
+
+                       // ping-pong with two binary semaphores
+                       std::binary_semaphore ping(0), pong(0);
+                       std::vector<int> order;
+                       std::thread other([&] {
+                           for (int i = 0; i < 3; ++i) {
+                               ping.acquire();
+                               order.push_back(2 * i + 1);
+                               pong.release();
+                           }
+                       });
+                       for (int i = 0; i < 3; ++i) {
+                           order.push_back(2 * i);
+                           ping.release();
+                           pong.acquire();
+                       }
+                       other.join();
+                       for (int x : order) std::cout << x;
+                       std::cout << "\n";
+
+                       std::counting_semaphore<10> s(1);
+                       std::cout << s.try_acquire() << s.try_acquire() << " ";
+                       std::cout << s.try_acquire_for(2ms) << " ";
+                       s.release(3);
+                       std::cout << s.try_acquire()
+                                 << s.try_acquire_until(std::chrono::steady_clock::now() + 1ms)
+                                 << s.try_acquire() << s.try_acquire() << "\n";
+                       std::counting_semaphore<> big(0);
+                       std::cout << (big.max() > 1000000) << " " << (std::binary_semaphore::max() == 1) << "\n";
+                   }
+             )cpp");
+}
+
+TEST(decltype_in_expressions) {
+    like_gpp("decltype_in_expressions",
+             R"cpp(#include <iostream>
+#include <vector>
+                   namespace util {
+                   struct K {
+                       static int max() { return 3; }
+                       static constexpr int size = 7;
+                   };
+                   }  // namespace util
+                   int main() {
+                       util::K k;
+                       double d = 2.5;
+                       std::vector<int> v{1, 2};
+                       auto i = decltype(v.size())(9);
+                       auto w = decltype(v){4, 5, 6};
+                       std::cout << decltype(k)::max() << " " << decltype(k)::size << " "
+                                 << decltype(d)(7) / 2 << " " << i << " " << w.size() << " "
+                                 << ::util::K::max() << "\n";
+                   }
+             )cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

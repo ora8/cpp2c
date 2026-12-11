@@ -1,0 +1,58 @@
+// <semaphore> of cpp2c: `std::counting_semaphore` and `std::binary_semaphore`, written in the
+// C++ subset that cpp2c itself translates (a mutex and a condition variable). `acquire`
+// takes one unit of the counter (and waits while it is 0), `release(n)` gives `n` back.
+#pragma once
+
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+
+template <long LeastMaxValue = 9223372036854775807L>
+class counting_semaphore {
+    static_assert(LeastMaxValue >= 0, "the maximum of a semaphore must not be negative");
+
+public:
+    explicit counting_semaphore(long desired) : count_(desired) {}
+    counting_semaphore(const counting_semaphore&) = delete;
+    counting_semaphore& operator=(const counting_semaphore&) = delete;
+
+    static constexpr long max() { return LeastMaxValue; }
+
+    void release(long update = 1) {
+        lock_guard<mutex> g(m_);
+        count_ += update;
+        if (update == 1)
+            cv_.notify_one();
+        else
+            cv_.notify_all();
+    }
+    void acquire() {
+        unique_lock<mutex> l(m_);
+        while (count_ == 0) cv_.wait(l);
+        --count_;
+    }
+    bool try_acquire() {
+        lock_guard<mutex> g(m_);
+        if (count_ == 0) return false;
+        --count_;
+        return true;
+    }
+    template <typename Rep, typename Period>
+    bool try_acquire_for(const chrono::duration<Rep, Period>& d) {
+        return try_acquire_until(chrono::steady_clock::now() + d);
+    }
+    template <typename Clock, typename Dur>
+    bool try_acquire_until(const chrono::time_point<Clock, Dur>& t) {
+        unique_lock<mutex> l(m_);
+        if (!cv_.wait_until(l, t, [this] { return count_ > 0; })) return false;
+        --count_;
+        return true;
+    }
+
+private:
+    mutex m_;
+    condition_variable cv_;
+    long count_;
+};
+
+using binary_semaphore = counting_semaphore<1>;

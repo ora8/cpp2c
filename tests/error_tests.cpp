@@ -661,7 +661,7 @@ TEST(containers) {
         "<expected>, "
         "<future>, <latch>, "
         "<limits>, "
-        "<list>, <map>, <mutex>, <set>, <shared_mutex>, "
+        "<list>, <map>, <mutex>, <semaphore>, <set>, <shared_mutex>, "
         "<unordered_map>, "
         "<unordered_set>, "
         "<queue>, <ratio>, <stack>, <span>, <string_view>, <thread>, <tuple>, <variant> and some C headers");
@@ -787,6 +787,11 @@ TEST(span) {
            "the template arguments of `S` cannot be deduced from (int, double)");
     expect("template <typename T>\nstruct S { S(T a) {} };\nS(int) -> int;\nint main() {}",
            "a deduction guide must end in `-> S<...>`");
+    // <semaphore>
+    expect("#include <semaphore>\nint main() { std::binary_semaphore a(1); std::binary_semaphore b = a; }",
+           "`counting_semaphore<1>` cannot be copied (its copy constructor is deleted)");
+    expect("#include <semaphore>\nint main() { std::counting_semaphore<-1> s(0); }",
+           "the maximum of a semaphore must not be negative");
     // <latch>, <barrier>
     expect("#include <latch>\nint main() { std::latch a(1); std::latch b = a; }",
            "`latch` cannot be copied (its copy constructor is deleted)");
