@@ -4513,6 +4513,97 @@ TEST(jthread_and_stop_tokens) {
              )cpp");
 }
 
+TEST(condition_variable_any) {
+    like_gpp("condition_variable_any",
+             R"cpp(#include <chrono>
+#include <condition_variable>
+#include <iostream>
+#include <mutex>
+#include <queue>
+#include <shared_mutex>
+#include <thread>
+#include <vector>
+
+                   using namespace std::chrono_literals;
+
+                   int main() {
+                       // with a shared_mutex: the writer locks exclusively, the readers wait shared
+                       std::shared_mutex sm;
+                       std::condition_variable_any cv;
+                       int version = 0;
+                       std::vector<int> seen(3, -1);
+                       std::vector<std::thread> readers;
+                       for (int i = 0; i < 3; ++i)
+                           readers.emplace_back([&, i] {
+                               std::shared_lock lk(sm);
+                               cv.wait(lk, [&] { return version == 2; });
+                               seen[i] = version;
+                           });
+                       for (int v = 1; v <= 2; ++v) {
+                           {
+                               std::unique_lock lk(sm);
+                               version = v;
+                           }
+                           cv.notify_all();
+                       }
+                       for (auto& t : readers) t.join();
+                       std::cout << seen[0] << seen[1] << seen[2] << "\n";
+
+                       // with a recursive_mutex held twice? (one level) and a timeout
+                       std::recursive_mutex rm;
+                       std::unique_lock<std::recursive_mutex> rl(rm);
+                       auto st = cv.wait_for(rl, 2ms);
+                       std::cout << "timeout " << (st == std::cv_status::timeout) << " owns " << rl.owns_lock() << "\n";
+                       bool ok = cv.wait_for(rl, 1ms, [] { return false; });
+                       std::cout << "pred " << ok << " "
+                                 << cv.wait_until(rl, std::chrono::steady_clock::now() + 1ms,
+                                                  [] { return true; })
+                                 << "\n";
+                       rl.unlock();
+
+                       // a queue whose consumer stops on request (jthread + stop_token)
+                       std::mutex m;
+                       std::condition_variable_any qcv;
+                       std::queue<int> q;
+                       int consumed = 0;
+                       {
+                           std::jthread consumer([&](std::stop_token stop) {
+                               std::unique_lock lk(m);
+                               while (true) {
+                                   if (!qcv.wait(lk, stop, [&] { return !q.empty(); }))
+                                       break;  // stop requested, queue empty
+                                   consumed += q.front();
+                                   q.pop();
+                               }
+                           });
+                           for (int i = 1; i <= 4; ++i) {
+                               {
+                                   std::lock_guard g(m);
+                                   q.push(i);
+                               }
+                               qcv.notify_one();
+                               std::this_thread::sleep_for(200us);
+                           }
+                           while (true) {
+                               std::lock_guard g(m);
+                               if (q.empty()) break;
+                           }
+                       }  // requests the stop: the consumer's wait returns false
+                       std::cout << "consumed " << consumed << "\n";
+
+                       std::stop_source src;
+                       src.request_stop();
+                       std::unique_lock lk(m);
+                       std::cout << "stopped " << qcv.wait(lk, src.get_token(), [] { return false; }) << " "
+                                 << qcv.wait_for(lk, src.get_token(), 1s, [] { return true; }) << "\n";
+                       std::stop_source live;
+                       auto t0 = std::chrono::steady_clock::now();
+                       bool r = qcv.wait_for(lk, live.get_token(), 3ms, [] { return false; });
+                       std::cout << "waited " << r << " " << (std::chrono::steady_clock::now() - t0 >= 3ms) << "\n";
+                   }
+             )cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

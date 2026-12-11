@@ -876,7 +876,10 @@ try {
   and a condition variable.
 - `<condition_variable>`: `condition_variable` with `unique_lock<mutex>`: `wait` (also with a
   predicate), `wait_for`, `wait_until` (`cv_status`), `notify_one`, `notify_all`; it waits on the
-  monotonic clock, as libstdc++
+  monotonic clock, as libstdc++. `condition_variable_any` works with any lock (`shared_lock` or
+  `unique_lock` of a `shared_mutex`, a `recursive_mutex`, …), with the same functions, and also
+  waits with a `std::stop_token` (C++20: `wait(lock, token, pred)`, `wait_for`, `wait_until`
+  return `pred()` once the stop is requested); as libstdc++, through an internal mutex
 - `<atomic>`: `atomic<T>` for numbers, `bool`, enums and pointers (`atomic_int`, …): `load`,
   `store`, `exchange`, `compare_exchange_weak`/`strong`, `fetch_add`/`sub` (also for floating
   point, C++20, and pointers in elements), `fetch_and`/`or`/`xor`, `++`, `--`, `+=`, …, the
@@ -1201,7 +1204,6 @@ Not supported: the standard library apart from `<string>`, `<vector>`, `<initial
 `<list>`, `<map>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
 `<stop_token>`, `<string_view>`, `<thread>`, `<tuple>` and `<variant>` (no `<ranges>`,
 `<algorithm>`, …), the calendar and time zones of `<chrono>`,
-`condition_variable_any` (and waiting with a `stop_token`),
 `thread_local` objects (classes) and `thread_local` with an initializer that is not constant,
 conversion of `std::reference_wrapper` to `T&` (use `get()`; thread arguments are unwrapped),
 `std::atomic<T>` for classes, `atomic_ref`, `wait`/`notify` of atomics other than by spinning,

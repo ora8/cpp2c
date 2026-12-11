@@ -788,6 +788,13 @@ TEST(span) {
            "the template arguments of `S` cannot be deduced from (int, double)");
     expect("template <typename T>\nstruct S { S(T a) {} };\nS(int) -> int;\nint main() {}",
            "a deduction guide must end in `-> S<...>`");
+    // std::condition_variable_any
+    expect("#include <condition_variable>\nint main() { std::condition_variable_any a; auto b = a; }",
+           "`condition_variable_any` cannot be copied (its copy constructor is deleted)");
+    expect(
+        "#include <condition_variable>\nint main() { std::condition_variable_any cv; int x = 0; cv.wait(x); "
+        "}",
+        "`.` needs an object, not `int` (in the instantiation of `condition_variable_any::wait<int>`)");
     // std::jthread
     expect("#include <thread>\nint main() { std::jthread a([] {}); std::jthread b = a; }",
            "`jthread` cannot be copied (its copy constructor is deleted)");

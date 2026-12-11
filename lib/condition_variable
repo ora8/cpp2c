@@ -1,10 +1,14 @@
 // <condition_variable> of cpp2c: `std::condition_variable` (a `pthread_cond_t` of the C
 // runtime), written in the C++ subset that cpp2c itself translates. It works with
-// `unique_lock<mutex>`.
+// `unique_lock<mutex>`; `std::condition_variable_any` works with any lock (`unique_lock` or
+// `shared_lock` of a `shared_mutex`, a `recursive_mutex`, …) and can also stop waiting when a
+// `std::stop_token` is asked to stop.
 #pragma once
 
 #include <chrono>
+#include <memory>
 #include <mutex>
+#include <stop_token>
 
 enum class cv_status { no_timeout, timeout };
 
@@ -53,4 +57,108 @@ public:
 
 private:
     void* c_;
+};
+
+/// A condition variable for any lock `L` (with `lock()` and `unlock()`). As in libstdc++, it
+/// waits on a `condition_variable` with an internal mutex, which it takes before it releases
+/// `L`, so that no notification gets lost; the waiters keep the internal mutex alive (a
+/// `shared_ptr`), so the condition variable may be destroyed right after `notify_all()`.
+class condition_variable_any {
+public:
+    condition_variable_any() : m_(make_shared<mutex>()) {}
+    condition_variable_any(const condition_variable_any&) = delete;
+    condition_variable_any& operator=(const condition_variable_any&) = delete;
+
+    void notify_one() {
+        lock_guard<mutex> g(*m_);
+        cv_.notify_one();
+    }
+    void notify_all() {
+        lock_guard<mutex> g(*m_);
+        cv_.notify_all();
+    }
+
+    template <typename L>
+    void wait(L& lock) {
+        shared_ptr<mutex> keep = m_;
+        unique_lock<mutex> internal(*keep);
+        lock.unlock();
+        cv_.wait(internal);
+        internal.unlock();
+        lock.lock();
+    }
+    template <typename L, typename Pred>
+    void wait(L& lock, Pred pred) {
+        while (!pred()) wait(lock);
+    }
+
+    template <typename L, typename Rep, typename Period>
+    cv_status wait_for(L& lock, const chrono::duration<Rep, Period>& d) {
+        shared_ptr<mutex> keep = m_;
+        unique_lock<mutex> internal(*keep);
+        lock.unlock();
+        cv_status st = cv_.wait_for(internal, d);
+        internal.unlock();
+        lock.lock();
+        return st;
+    }
+    template <typename L, typename Rep, typename Period, typename Pred>
+    bool wait_for(L& lock, const chrono::duration<Rep, Period>& d, Pred pred) {
+        return wait_until(lock, chrono::steady_clock::now() + d, pred);
+    }
+    template <typename L, typename Clock, typename Dur>
+    cv_status wait_until(L& lock, const chrono::time_point<Clock, Dur>& t) {
+        auto now = Clock::now();
+        if (!(now < t)) return cv_status::timeout;
+        wait_for(lock, t - now);
+        return Clock::now() < t ? cv_status::no_timeout : cv_status::timeout;
+    }
+    template <typename L, typename Clock, typename Dur, typename Pred>
+    bool wait_until(L& lock, const chrono::time_point<Clock, Dur>& t, Pred pred) {
+        while (!pred())
+            if (wait_until(lock, t) == cv_status::timeout) return pred();
+        return true;
+    }
+
+    // C++20: also wakes up when `st` is asked to stop; then the result is `pred()`
+    template <typename L, typename Pred>
+    bool wait(L& lock, stop_token st, Pred pred) {
+        if (st.stop_requested()) return pred();
+        stop_callback wake(st, [this] { notify_all(); });
+        while (!pred()) {
+            shared_ptr<mutex> keep = m_;
+            unique_lock<mutex> internal(*keep);
+            if (st.stop_requested()) return pred();  // checked under the internal mutex: no lost wake-up
+            lock.unlock();
+            cv_.wait(internal);
+            internal.unlock();
+            lock.lock();
+        }
+        return true;
+    }
+    template <typename L, typename Clock, typename Dur, typename Pred>
+    bool wait_until(L& lock, stop_token st, const chrono::time_point<Clock, Dur>& t, Pred pred) {
+        if (st.stop_requested()) return pred();
+        stop_callback wake(st, [this] { notify_all(); });
+        while (!pred()) {
+            auto now = Clock::now();
+            if (!(now < t)) return pred();
+            shared_ptr<mutex> keep = m_;
+            unique_lock<mutex> internal(*keep);
+            if (st.stop_requested()) return pred();
+            lock.unlock();
+            cv_.wait_for(internal, t - now);
+            internal.unlock();
+            lock.lock();
+        }
+        return true;
+    }
+    template <typename L, typename Rep, typename Period, typename Pred>
+    bool wait_for(L& lock, stop_token st, const chrono::duration<Rep, Period>& d, Pred pred) {
+        return wait_until(lock, st, chrono::steady_clock::now() + d, pred);
+    }
+
+private:
+    shared_ptr<mutex> m_;
+    condition_variable cv_;
 };
