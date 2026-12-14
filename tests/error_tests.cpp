@@ -658,7 +658,7 @@ TEST(containers) {
     expect(
         "#include <regex>\n",
         "<utility>, <any>, <array>, <atomic>, <barrier>, <bitset>, <chrono>, <condition_variable>, <deque>, "
-        "<expected>, "
+        "<expected>, <flat_map>, "
         "<future>, <latch>, "
         "<limits>, "
         "<list>, <map>, <mdspan>, <mutex>, <semaphore>, <set>, <shared_mutex>, "
@@ -789,6 +789,11 @@ TEST(span) {
            "the template arguments of `S` cannot be deduced from (int, double)");
     expect("template <typename T>\nstruct S { S(T a) {} };\nS(int) -> int;\nint main() {}",
            "a deduction guide must end in `-> S<...>`");
+    // <flat_map>
+    expect("#include <flat_map>\nstruct S { int a; };\nint main() { std::flat_map<S, int> m; m[S{1}] = 2; }",
+           "no matching `operator<` for `S` and `S` (in the instantiation of `less<S>`)");
+    expect("#include <flat_map>\nint main() { std::flat_multimap<int, int> m; m[1] = 2; }",
+           "no matching `operator[]` for `flat_multimap<int, int, less<int>>` and `int`");
     // <mdspan>, `m[i, j]`
     expect("#include <mdspan>\nint main() { int a[6] = {}; std::mdspan m(a, 2, 3); m[0, 0, 0] = 1; }",
            "no matching `operator[]` for `mdspan<int, extents<unsigned long, 18446744073709551615, "

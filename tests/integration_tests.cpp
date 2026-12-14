@@ -5080,6 +5080,142 @@ TEST(multidimensional_subscript_packs_and_guide_constraints) {
              )cpp");
 }
 
+TEST(flat_map) {
+    like_gpp("flat_map",
+             R"cpp(#include <flat_map>
+#include <functional>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+                   template <typename M>
+                   void show(const M& m) {
+                       for (const auto& [k, v] : m) std::cout << k << '=' << v << ' ';
+                       std::cout << "(" << m.size() << ")\n";
+                   }
+
+                   int main() {
+                       std::flat_map<std::string, int> fm{{"pear", 3}, {"apple", 1}, {"fig", 7}, {"apple", 9}};
+                       show(fm);
+                       fm["kiwi"] = 4;
+                       fm["fig"] += 10;
+                       auto [it, ok] = fm.insert({"banana", 2});
+                       std::cout << it->first << ok << " " << fm.insert({"pear", 0}).second << " " << fm.at("pear") << "\n";
+                       fm.try_emplace("cherry", 5);
+                       fm.insert_or_assign("apple", 100);
+                       fm.emplace("date", 6);
+                       show(fm);
+                       std::cout << fm.contains("fig") << fm.count("plum") << " "
+                                 << (fm.find("plum") == fm.end()) << " " << fm.lower_bound("c")->first << " "
+                                 << fm.upper_bound("date")->first << "\n";
+                       for (auto [k, v] : fm) v *= 2;  // the values can be changed through the references
+                       auto first = fm.begin();
+                       first->second = -1;
+                       show(fm);
+                       std::cout << fm.erase("kiwi") << fm.erase("plum") << " ";
+                       auto next = fm.erase(fm.find("cherry"));
+                       std::cout << next->first << " " << (fm.end() - fm.begin()) << "\n";
+                       try {
+                           fm.at("nothing");
+                       } catch (const std::out_of_range& e) {
+                           std::cout << "out_of_range\n";
+                       }
+
+                       for (const auto& k : fm.keys()) std::cout << k << ' ';
+                       for (int v : fm.values()) std::cout << v << ' ';
+                       std::cout << "\n";
+                       for (auto r = fm.rbegin(); r != fm.rend(); ++r) std::cout << (*r).first << ' ';
+                       std::cout << "\n";
+
+                       std::vector<int> keys{5, 1, 4, 1, 3};
+                       std::vector<double> vals{0.5, 1.5, 4.5, 9.5, 3.5};
+                       std::flat_map<int, double> nums(keys, vals);
+                       show(nums);
+                       std::flat_map<int, double, std::greater<int>> desc{{1, 1.0}, {3, 3.0}, {2, 2.0}};
+                       show(desc);
+                       std::cout << std::erase_if(nums, [](const auto& e) { return e.second > 3; }) << " ";
+                       show(nums);
+                       auto c = std::move(nums).extract();
+                       std::cout << nums.empty() << c.keys.size() << c.values[1] << "\n";
+                       nums.replace(std::move(c.keys), std::move(c.values));
+                       std::flat_map<int, double> same(std::sorted_unique, {{1, 1.5}, {3, 3.5}});
+                       std::cout << (nums == same) << (nums != same) << " ";
+                       auto [lo, hi] = nums.equal_range(3);
+                       std::cout << (hi - lo) << " ";
+                       std::flat_map<int, double>::const_iterator ci = nums.begin();
+                       std::cout << ci->second << " " << nums.begin()[1].second << "\n";
+                       std::pair<int, double> copy = *nums.begin();
+                       std::cout << copy.first << " " << copy.second << "\n";
+
+                       std::flat_multimap<int, std::string> mm{{2, "b"}, {1, "a"}, {2, "c"}};
+                       mm.insert({2, "d"});
+                       mm.emplace(0, "z");
+                       show(mm);
+                       std::cout << mm.count(2) << " " << mm.find(2)->second << " " << mm.erase(2) << " ";
+                       show(mm);
+                       std::flat_map m2(std::vector<char>{'b', 'a'}, std::vector<int>{2, 1});
+                       show(m2);
+                       std::flat_map<int, int> a{{1, 1}}, b{{2, 2}, {3, 3}};
+                       a.swap(b);
+                       std::cout << a.size() << b.size() << " " << a.key_comp()(1, 2) << "\n";
+                   }
+             )cpp");
+}
+
+TEST(brace_list_overloads_const_pointer_difference_unused_catch) {
+    like_gpp("brace_list_overloads_const_pointer_difference_unused_catch",
+             R"cpp(#include <initializer_list>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+                   // `Ref<T*>` also matches `const int*` (`T` is `const int`)
+                   template <typename It>
+                   struct Ref {
+                       static constexpr int kind = 0;
+                   };
+                   template <typename T>
+                   struct Ref<T*> {
+                       static constexpr int kind = 1;
+                       using type = T&;
+                   };
+
+                   struct Bag {
+                       int n = 0;
+                       std::string last;
+                       void add(const std::pair<std::string, int>& p) {
+                           n += p.second;
+                           last = p.first;
+                       }
+                       void add(std::initializer_list<std::pair<std::string, int>> list) {
+                           for (const auto& p : list) add(p);
+                       }
+                   };
+
+                   int main() {
+                       Bag b;
+                       b.add({"one", 1});                // one pair: "one" is no pair
+                       b.add({{"two", 2}, {"six", 6}});  // a list of pairs
+                       std::cout << b.n << " " << b.last << "\n";
+                       int a[4] = {1, 2, 3, 4};
+                       const int* p = a + 3;
+                       int* q = a;
+                       std::cout << (p - q) << (q - p) << "\n";
+                       try {
+                           throw std::runtime_error("x");
+                       } catch (const std::exception& e) {
+                           std::cout << "caught\n";
+                       }
+                       int x = 5;
+                       Ref<const int*>::type r = x;
+                       std::cout << Ref<const int*>::kind << Ref<int*>::kind << Ref<int>::kind << r << "\n";
+                   }
+             )cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

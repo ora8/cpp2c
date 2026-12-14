@@ -3,6 +3,18 @@
 // it holds the iterator one past the element it refers to.
 #pragma once
 
+#include <type_traits>
+
+/// what `*it` gives: `T&` for a pointer, `It::reference` for a class (a proxy of a flat map)
+template <typename It>
+struct __iter_reference {
+    using type = typename It::reference;
+};
+template <typename T>
+struct __iter_reference<T*> {
+    using type = T&;
+};
+
 template <typename It>
 class __reverse_iterator {
 public:
@@ -10,9 +22,16 @@ public:
     explicit __reverse_iterator(It it) : it_(it) {}
 
     It base() const { return it_; }
-    auto& operator*() const { return *(it_ - 1); }
-    auto operator->() const { return it_ - 1; }
-    auto& operator[](long n) const { return *(it_ - 1 - n); }
+    typename __iter_reference<It>::type operator*() const { return *(it_ - 1); }
+    auto operator->() const {
+        if constexpr (is_pointer_v<It>) {
+            return it_ - 1;
+        } else {
+            It prev = it_ - 1;
+            return prev.__arrow();  // `operator->` of the iterator (a flat map's)
+        }
+    }
+    typename __iter_reference<It>::type operator[](long n) const { return *(it_ - 1 - n); }
 
     __reverse_iterator& operator++() {
         --it_;

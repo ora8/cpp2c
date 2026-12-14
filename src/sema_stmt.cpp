@@ -304,6 +304,8 @@ void Sema::stmt_try(const ast::Stmt& s, std::vector<TStmt>& out) {
                         declare_local(c.param.name, et, c.param.konst, LocalMode::Direct, span);
                     k.body.push_back(decl_stmt(name, et, init, destroy_of(et)));
                 }
+                // as in C++ no warning when the handler does not use it (`catch (const E& e)`)
+                if (!k.body.empty()) k.body.back().maybe_unused = true;
             }
         }
         std::vector<TStmt> body = block(c.body.stmts);

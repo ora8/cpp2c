@@ -2619,8 +2619,13 @@ struct PatternMatcher {
         if (pat.kind != arg.kind) return false;
         switch (pat.kind) {
             case AType::Ptr:
-            case AType::Ref:
-                return pat.konst == arg.konst && pat.rvalue == arg.rvalue && type(*pat.inner, *arg.inner);
+            case AType::Ref: {
+                // `T*` is more general than `const U*` (`T` can be `const U`), not the reverse
+                bool const_param = !pat.konst && arg.konst && pat.inner->kind == AType::TParam &&
+                                   names.count(pat.inner->name);
+                if (pat.konst != arg.konst && !const_param) return false;
+                return pat.rvalue == arg.rvalue && type(*pat.inner, *arg.inner);
+            }
             case AType::Array:
                 if (!pat.len_param.empty() && names.count(pat.len_param)) {
                     if (!bind(pat.len_param, arg.len_param.empty() ? std::to_string(arg.len.value_or(0)) : "P:" + arg.len_param)) {
@@ -2694,10 +2699,18 @@ bool Sema::match_spec(const AType& pat, const Type& t, const std::set<std::strin
             return true;
         }
         case AType::Ptr:
-        case AType::Ref:
-            return t.kind == (pat.kind == AType::Ptr ? TypeKind::Ptr : TypeKind::Ref) &&
-                   t.konst == pat.konst && (pat.kind == AType::Ptr || t.rvalue == pat.rvalue) &&
-                   match_spec(*pat.inner, t.elem(), names, b, span);
+        case AType::Ref: {
+            if (t.kind != (pat.kind == AType::Ptr ? TypeKind::Ptr : TypeKind::Ref)) return false;
+            if (pat.kind == AType::Ref && t.rvalue != pat.rvalue) return false;
+            // `T*` against `const int*`: `T` is `const int`
+            bool const_param = !pat.konst && t.konst && pat.inner->kind == AType::TParam;
+            if (t.konst != pat.konst && !const_param) return false;
+            if (!match_spec(*pat.inner, t.elem(), names, b, span)) return false;
+            if (const_param)
+                if (auto it = b.find(pat.inner->name); it != b.end() && it->second.is_type)
+                    it->second.konst = true;
+            return true;
+        }
         case AType::Array:
             if (!t.is(TypeKind::Array)) return false;
             if (!pat.len_param.empty() && names.count(pat.len_param)) {

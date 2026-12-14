@@ -565,6 +565,17 @@ std::optional<int> Sema::brace_rank(const TExprP& e, const Type& to) const {
     }
     if (!t.is_class()) return std::nullopt;
     const Class& k = classes_[t.cls];
+    // `initializer_list<T>`: every element must convert to `T` (`insert({"a", 1})` is no list
+    // of pairs, but one pair)
+    auto list_elems_ok = [&](const Type& list) {
+        const Class& lc = classes_[list.cls];
+        std::vector<TemplateValue> targs = flatten(lc.targs);
+        if (targs.empty() || !targs[0].is_type) return true;
+        return std::ranges::all_of(e->args,
+                                   [&](const auto& a) { return rank(a.e, targs[0].type).has_value(); });
+    };
+    if (k.tmpl && *k.tmpl == "initializer_list")
+        return list_elems_ok(t) ? std::optional<int>(3) : std::nullopt;
     if (k.aggregate) return n <= k.fields.size() ? std::optional<int>(3) : std::nullopt;
     for (FnId f : k.ctors) {
         const Func& fn = funcs_[f];
@@ -572,7 +583,8 @@ std::optional<int> Sema::brace_rank(const TExprP& e, const Type& to) const {
         const auto& ps = fn.params;
         if (ps.size() == 1) {  // `initializer_list<T>`: any number of elements
             const Type& pt = ps[0].ty.is(TypeKind::Ref) ? ps[0].ty.elem() : ps[0].ty;
-            if (pt.is_class() && classes_[pt.cls].tmpl && *classes_[pt.cls].tmpl == "initializer_list")
+            if (pt.is_class() && classes_[pt.cls].tmpl && *classes_[pt.cls].tmpl == "initializer_list" &&
+                list_elems_ok(pt))
                 return 3;
         }
         if (ps.size() >= n && std::all_of(ps.begin() + static_cast<std::ptrdiff_t>(n), ps.end(),
@@ -2388,7 +2400,8 @@ TExprP Sema::builtin_binary(BinOp op, const TExprP& l, const TExprP& r, Span spa
             }
             if (op == BinOp::Sub) {
                 auto a = ptr_elem(lt), b = ptr_elem(rt);
-                if (a && b && a->first == b->first && a->second == b->second) {
+                // `const int*` and `int*` too (as in C and C++: `const` does not matter)
+                if (a && b && a->first == b->first) {
                     ty = Type::of(Prim::Long);
                     break;
                 }

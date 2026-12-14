@@ -10,6 +10,9 @@ void swap(T& a, T& b) {
     b = std::move(tmp);
 }
 
+template <typename K, typename V>
+struct __flat_ref;  // <flat_map>: `*it`, a key and its value as references
+
 template <typename T1, typename T2>
 struct pair {
     T1 first;
@@ -20,6 +23,9 @@ struct pair {
     // from a pair of other types: `pair<const string, int>` from `make_pair("a", 1)`
     template <typename U1, typename U2>
     pair(const pair<U1, U2>& p) : first(p.first), second(p.second) {}
+    // the element of a flat map: `std::pair<int, double> p = *fm.begin();`
+    template <typename U1, typename U2>
+    pair(const __flat_ref<U1, U2>& r) : first(r.first), second(r.second) {}
 };
 
 /// `std::pair p(1, "one");` is a `pair<int, const char*>` (values decay, as in C++)

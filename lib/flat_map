@@ -1,0 +1,537 @@
+// <flat_map> of cpp2c: `std::flat_map<K, V, Compare>` and `std::flat_multimap` (C++23),
+// written in the C++ subset that cpp2c itself translates.
+//
+// As in the standard library, the keys and the values are kept in two sorted vectors
+// (`keys()`, `values()`); lookups are binary searches, insertions and erasures move the
+// elements behind them. An iterator refers to a key and its value: `*it` is a pair of
+// references (`it->first`, `it->second`, `auto [k, v] = *it`), as `pair<const K&, V&>` in
+// C++ (here the struct `__flat_ref<K, V>`, since cpp2c has no references as template
+// arguments). Iterators are invalidated by every insertion and erasure.
+#pragma once
+
+#include <bits/reverse_iterator>
+#include <functional>
+#include <initializer_list>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+struct sorted_unique_t {
+    explicit sorted_unique_t() {}
+};
+const sorted_unique_t sorted_unique = sorted_unique_t();
+struct sorted_equivalent_t {
+    explicit sorted_equivalent_t() {}
+};
+const sorted_equivalent_t sorted_equivalent = sorted_equivalent_t();
+
+/// `*it` of a flat map: a key and its value (`V` is `const X` for a `const_iterator`)
+template <typename K, typename V>
+struct __flat_ref {
+    const K& first;
+    V& second;
+};
+
+/// `it->second`: `operator->` returns this, whose `operator->` points to the pair of references
+template <typename K, typename V>
+struct __flat_arrow {
+    __flat_ref<K, V> ref;
+    __flat_ref<K, V>* operator->() { return &ref; }
+};
+
+template <typename T>
+struct __flat_const {
+    static constexpr bool value = false;
+};
+template <typename T>
+struct __flat_const<const T> {
+    static constexpr bool value = true;
+};
+
+template <typename K, typename V>
+class __flat_iterator {
+public:
+    using difference_type = long;
+    using reference = __flat_ref<K, V>;
+
+    __flat_iterator() : k_(nullptr), v_(nullptr) {}
+    __flat_iterator(const K* k, V* v) : k_(k), v_(v) {}
+    /// `iterator` converts to `const_iterator`
+    template <typename W>
+        requires(__flat_const<V>::value && !__flat_const<W>::value)
+    __flat_iterator(const __flat_iterator<K, W>& other) : k_(other.__key()), v_(other.__value()) {}
+
+    __flat_ref<K, V> operator*() const { return __flat_ref<K, V>{*k_, *v_}; }
+    __flat_arrow<K, V> operator->() const { return __arrow(); }
+    __flat_arrow<K, V> __arrow() const { return __flat_arrow<K, V>{__flat_ref<K, V>{*k_, *v_}}; }
+    __flat_ref<K, V> operator[](long n) const { return __flat_ref<K, V>{k_[n], v_[n]}; }
+
+    __flat_iterator& operator++() {
+        ++k_;
+        ++v_;
+        return *this;
+    }
+    __flat_iterator operator++(int) {
+        __flat_iterator old = *this;
+        ++*this;
+        return old;
+    }
+    __flat_iterator& operator--() {
+        --k_;
+        --v_;
+        return *this;
+    }
+    __flat_iterator operator--(int) {
+        __flat_iterator old = *this;
+        --*this;
+        return old;
+    }
+    __flat_iterator& operator+=(long n) {
+        k_ += n;
+        v_ += n;
+        return *this;
+    }
+    __flat_iterator& operator-=(long n) {
+        k_ -= n;
+        v_ -= n;
+        return *this;
+    }
+    __flat_iterator operator+(long n) const { return __flat_iterator(k_ + n, v_ + n); }
+    __flat_iterator operator-(long n) const { return __flat_iterator(k_ - n, v_ - n); }
+    template <typename W>
+    long operator-(const __flat_iterator<K, W>& other) const {
+        return k_ - other.__key();
+    }
+
+    template <typename W>
+    bool operator==(const __flat_iterator<K, W>& other) const {
+        return k_ == other.__key();
+    }
+    template <typename W>
+    bool operator!=(const __flat_iterator<K, W>& other) const {
+        return k_ != other.__key();
+    }
+    template <typename W>
+    bool operator<(const __flat_iterator<K, W>& other) const {
+        return k_ < other.__key();
+    }
+    template <typename W>
+    bool operator>(const __flat_iterator<K, W>& other) const {
+        return other.__key() < k_;
+    }
+    template <typename W>
+    bool operator<=(const __flat_iterator<K, W>& other) const {
+        return !(other.__key() < k_);
+    }
+    template <typename W>
+    bool operator>=(const __flat_iterator<K, W>& other) const {
+        return !(k_ < other.__key());
+    }
+
+    const K* __key() const { return k_; }
+    V* __value() const { return v_; }
+
+private:
+    const K* k_;
+    V* v_;
+};
+
+/// the order of the elements `0..n-1` by their keys, stable (merge sort)
+template <typename K, typename Compare>
+vector<size_t> __flat_order(const vector<K>& keys, const Compare& comp) {
+    size_t n = keys.size();
+    vector<size_t> idx(n);
+    vector<size_t> tmp(n);
+    for (size_t i = 0; i < n; ++i) idx[i] = i;
+    for (size_t width = 1; width < n; width *= 2) {
+        for (size_t lo = 0; lo < n; lo += 2 * width) {
+            size_t mid = lo + width < n ? lo + width : n;
+            size_t hi = lo + 2 * width < n ? lo + 2 * width : n;
+            size_t a = lo, b = mid, out = lo;
+            while (a < mid && b < hi) {
+                if (comp(keys[idx[b]], keys[idx[a]]))
+                    tmp[out++] = idx[b++];
+                else
+                    tmp[out++] = idx[a++];
+            }
+            while (a < mid) tmp[out++] = idx[a++];
+            while (b < hi) tmp[out++] = idx[b++];
+        }
+        idx.swap(tmp);
+    }
+    return idx;
+}
+
+/// the common part of `flat_map` (`Multi` false) and `flat_multimap`
+template <typename K, typename V, typename Compare, bool Multi>
+class __flat_base {
+public:
+    using key_type = K;
+    using mapped_type = V;
+    using value_type = pair<K, V>;
+    using key_compare = Compare;
+    using reference = __flat_ref<K, V>;
+    using const_reference = __flat_ref<K, const V>;
+    using size_type = size_t;
+    using difference_type = long;
+    using iterator = __flat_iterator<K, V>;
+    using const_iterator = __flat_iterator<K, const V>;
+    using reverse_iterator = __reverse_iterator<__flat_iterator<K, V>>;
+    using const_reverse_iterator = __reverse_iterator<__flat_iterator<K, const V>>;
+    using key_container_type = vector<K>;
+    using mapped_container_type = vector<V>;
+
+    struct containers {
+        vector<K> keys;
+        vector<V> values;
+    };
+
+    size_t size() const { return keys_.size(); }
+    bool empty() const { return keys_.size() == 0; }
+    size_t max_size() const { return static_cast<size_t>(-1) / (sizeof(K) + sizeof(V)); }
+
+    iterator begin() { return iterator(keys_.data(), values_.data()); }
+    iterator end() { return iterator(keys_.data() + keys_.size(), values_.data() + values_.size()); }
+    const_iterator begin() const { return const_iterator(keys_.data(), values_.data()); }
+    const_iterator end() const {
+        return const_iterator(keys_.data() + keys_.size(), values_.data() + values_.size());
+    }
+    const_iterator cbegin() const { return begin(); }
+    const_iterator cend() const { return end(); }
+    reverse_iterator rbegin() { return reverse_iterator(end()); }
+    reverse_iterator rend() { return reverse_iterator(begin()); }
+    const_reverse_iterator rbegin() const { return const_reverse_iterator(end()); }
+    const_reverse_iterator rend() const { return const_reverse_iterator(begin()); }
+    const_reverse_iterator crbegin() const { return const_reverse_iterator(end()); }
+    const_reverse_iterator crend() const { return const_reverse_iterator(begin()); }
+
+    const vector<K>& keys() const { return keys_; }
+    const vector<V>& values() const { return values_; }
+    key_compare key_comp() const { return comp_; }
+
+    iterator find(const K& key) {
+        size_t i = lower(key);
+        return i < keys_.size() && !comp_(key, keys_[i]) ? at_index(i) : end();
+    }
+    const_iterator find(const K& key) const {
+        size_t i = lower(key);
+        return i < keys_.size() && !comp_(key, keys_[i]) ? at_index(i) : end();
+    }
+    size_t count(const K& key) const { return upper(key) - lower(key); }
+    bool contains(const K& key) const {
+        size_t i = lower(key);
+        return i < keys_.size() && !comp_(key, keys_[i]);
+    }
+    iterator lower_bound(const K& key) { return at_index(lower(key)); }
+    const_iterator lower_bound(const K& key) const { return at_index(lower(key)); }
+    iterator upper_bound(const K& key) { return at_index(upper(key)); }
+    const_iterator upper_bound(const K& key) const { return at_index(upper(key)); }
+    pair<iterator, iterator> equal_range(const K& key) {
+        return pair<iterator, iterator>(at_index(lower(key)), at_index(upper(key)));
+    }
+    pair<const_iterator, const_iterator> equal_range(const K& key) const {
+        return pair<const_iterator, const_iterator>(at_index(lower(key)), at_index(upper(key)));
+    }
+
+    /// returns the element after the erased one
+    iterator erase(const_iterator pos) {
+        size_t i = static_cast<size_t>(pos.__key() - keys_.data());
+        keys_.erase(keys_.data() + i);
+        values_.erase(values_.data() + i);
+        return at_index(i);
+    }
+    iterator erase(iterator pos) { return erase(const_iterator(pos)); }
+    iterator erase(const_iterator first, const_iterator last) {
+        size_t i = static_cast<size_t>(first.__key() - keys_.data());
+        for (long n = last - first; n > 0; --n) {
+            keys_.erase(keys_.data() + i);
+            values_.erase(values_.data() + i);
+        }
+        return at_index(i);
+    }
+    /// the number of erased elements
+    size_t erase(const K& key) {
+        size_t lo = lower(key);
+        size_t n = upper(key) - lo;
+        for (size_t k = 0; k < n; ++k) {
+            keys_.erase(keys_.data() + lo);
+            values_.erase(values_.data() + lo);
+        }
+        return n;
+    }
+    void clear() {
+        keys_.clear();
+        values_.clear();
+    }
+
+    /// moves the containers out; the map is empty afterwards
+    containers extract() {
+        containers c;
+        c.keys = move(keys_);
+        c.values = move(values_);
+        keys_.clear();
+        values_.clear();
+        return c;
+    }
+    /// takes containers that are already sorted (unique for `flat_map`)
+    void replace(vector<K>&& keys, vector<V>&& values) {
+        keys_ = move(keys);
+        values_ = move(values);
+    }
+
+    size_t __lower(const K& key) const { return lower(key); }
+
+protected:
+    __flat_base() : comp_() {}
+    explicit __flat_base(const Compare& c) : comp_(c) {}
+
+    /// sorts the containers (stable) and, for `flat_map`, keeps the first of equal keys
+    void sort_unique() {
+        vector<size_t> idx = __flat_order(keys_, comp_);
+        vector<K> ks;
+        vector<V> vs;
+        for (size_t j = 0; j < idx.size(); ++j) {
+            const K& k = keys_[idx[j]];
+            if (!Multi && ks.size() > 0 && !comp_(ks[ks.size() - 1], k)) continue;
+            ks.push_back(k);
+            vs.push_back(values_[idx[j]]);
+        }
+        keys_ = move(ks);
+        values_ = move(vs);
+    }
+    iterator at_index(size_t i) { return iterator(keys_.data() + i, values_.data() + i); }
+    const_iterator at_index(size_t i) const { return const_iterator(keys_.data() + i, values_.data() + i); }
+    /// the first index whose key is not less than `key` / greater than `key`
+    size_t lower(const K& key) const {
+        size_t lo = 0, hi = keys_.size();
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (comp_(keys_[mid], key))
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        return lo;
+    }
+    size_t upper(const K& key) const {
+        size_t lo = 0, hi = keys_.size();
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (comp_(key, keys_[mid]))
+                hi = mid;
+            else
+                lo = mid + 1;
+        }
+        return lo;
+    }
+    iterator insert_at(size_t i, const K& key, const V& value) {
+        keys_.insert(keys_.data() + i, key);
+        values_.insert(values_.data() + i, value);
+        return at_index(i);
+    }
+
+    vector<K> keys_;
+    vector<V> values_;
+    Compare comp_;
+};
+
+template <typename K, typename V, typename Compare = less<K>>
+class flat_map : public __flat_base<K, V, Compare, false> {
+public:
+    using iterator = __flat_iterator<K, V>;
+    using const_iterator = __flat_iterator<K, const V>;
+
+    flat_map() {}
+    explicit flat_map(const Compare& c) : __flat_base<K, V, Compare, false>(c) {}
+    /// sorts the containers; of equal keys the first one stays
+    flat_map(vector<K> keys, vector<V> values) {
+        if (keys.size() != values.size()) throw invalid_argument("flat_map: the containers differ in size");
+        this->keys_ = move(keys);
+        this->values_ = move(values);
+        this->sort_unique();
+    }
+    flat_map(sorted_unique_t, vector<K> keys, vector<V> values) {
+        this->keys_ = move(keys);
+        this->values_ = move(values);
+    }
+    flat_map(initializer_list<pair<K, V>> list) {
+        for (const pair<K, V>& p : list) {
+            this->keys_.push_back(p.first);
+            this->values_.push_back(p.second);
+        }
+        this->sort_unique();
+    }
+    flat_map(sorted_unique_t, initializer_list<pair<K, V>> list) {
+        for (const pair<K, V>& p : list) {
+            this->keys_.push_back(p.first);
+            this->values_.push_back(p.second);
+        }
+    }
+    /// the elements of `[first, last)` (pairs), sorted
+    template <typename It>
+        requires requires(It i) {
+            (*i).first;
+            ++i;
+        }
+    flat_map(It first, It last) {
+        for (; first != last; ++first) {
+            this->keys_.push_back((*first).first);
+            this->values_.push_back((*first).second);
+        }
+        this->sort_unique();
+    }
+
+    V& operator[](const K& key) {
+        size_t i = this->lower(key);
+        if (i == this->keys_.size() || this->comp_(key, this->keys_[i])) this->insert_at(i, key, V());
+        return this->values_[i];
+    }
+    V& at(const K& key) {
+        size_t i = this->lower(key);
+        if (i == this->keys_.size() || this->comp_(key, this->keys_[i])) throw out_of_range("flat_map::at");
+        return this->values_[i];
+    }
+    const V& at(const K& key) const {
+        size_t i = this->lower(key);
+        if (i == this->keys_.size() || this->comp_(key, this->keys_[i])) throw out_of_range("flat_map::at");
+        return this->values_[i];
+    }
+
+    /// inserts if the key is new; the iterator refers to the element with the key
+    pair<iterator, bool> insert(const pair<K, V>& value) { return try_emplace(value.first, value.second); }
+    void insert(initializer_list<pair<K, V>> list) {
+        for (const pair<K, V>& p : list) insert(p);
+    }
+    template <typename It>
+        requires requires(It i) {
+            (*i).first;
+            ++i;
+        }
+    void insert(It first, It last) {
+        for (; first != last; ++first) try_emplace((*first).first, (*first).second);
+    }
+    pair<iterator, bool> emplace(const K& key, const V& value) { return try_emplace(key, value); }
+    pair<iterator, bool> try_emplace(const K& key, const V& value) {
+        size_t i = this->lower(key);
+        if (i < this->keys_.size() && !this->comp_(key, this->keys_[i]))
+            return pair<iterator, bool>(this->at_index(i), false);
+        return pair<iterator, bool>(this->insert_at(i, key, value), true);
+    }
+    pair<iterator, bool> try_emplace(const K& key) { return try_emplace(key, V()); }
+    pair<iterator, bool> insert_or_assign(const K& key, const V& value) {
+        size_t i = this->lower(key);
+        if (i < this->keys_.size() && !this->comp_(key, this->keys_[i])) {
+            this->values_[i] = value;
+            return pair<iterator, bool>(this->at_index(i), false);
+        }
+        return pair<iterator, bool>(this->insert_at(i, key, value), true);
+    }
+
+    void swap(flat_map& other) {
+        this->keys_.swap(other.keys_);
+        this->values_.swap(other.values_);
+    }
+};
+
+template <typename K, typename V, typename Compare = less<K>>
+class flat_multimap : public __flat_base<K, V, Compare, true> {
+public:
+    using iterator = __flat_iterator<K, V>;
+    using const_iterator = __flat_iterator<K, const V>;
+
+    flat_multimap() {}
+    explicit flat_multimap(const Compare& c) : __flat_base<K, V, Compare, true>(c) {}
+    /// sorts the containers (equal keys keep their order)
+    flat_multimap(vector<K> keys, vector<V> values) {
+        if (keys.size() != values.size())
+            throw invalid_argument("flat_multimap: the containers differ in size");
+        this->keys_ = move(keys);
+        this->values_ = move(values);
+        this->sort_unique();
+    }
+    flat_multimap(sorted_equivalent_t, vector<K> keys, vector<V> values) {
+        this->keys_ = move(keys);
+        this->values_ = move(values);
+    }
+    flat_multimap(initializer_list<pair<K, V>> list) {
+        for (const pair<K, V>& p : list) {
+            this->keys_.push_back(p.first);
+            this->values_.push_back(p.second);
+        }
+        this->sort_unique();
+    }
+
+    /// always inserts, after the elements with an equal key
+    iterator insert(const pair<K, V>& value) { return emplace(value.first, value.second); }
+    void insert(initializer_list<pair<K, V>> list) {
+        for (const pair<K, V>& p : list) insert(p);
+    }
+    iterator emplace(const K& key, const V& value) { return this->insert_at(this->upper(key), key, value); }
+
+    void swap(flat_multimap& other) {
+        this->keys_.swap(other.keys_);
+        this->values_.swap(other.values_);
+    }
+};
+
+template <typename K, typename V, typename C>
+bool operator==(const flat_map<K, V, C>& a, const flat_map<K, V, C>& b) {
+    return a.keys() == b.keys() && a.values() == b.values();
+}
+template <typename K, typename V, typename C>
+bool operator!=(const flat_map<K, V, C>& a, const flat_map<K, V, C>& b) {
+    return !(a == b);
+}
+template <typename K, typename V, typename C>
+bool operator==(const flat_multimap<K, V, C>& a, const flat_multimap<K, V, C>& b) {
+    return a.keys() == b.keys() && a.values() == b.values();
+}
+template <typename K, typename V, typename C>
+bool operator!=(const flat_multimap<K, V, C>& a, const flat_multimap<K, V, C>& b) {
+    return !(a == b);
+}
+
+template <typename K, typename V, typename C>
+void swap(flat_map<K, V, C>& a, flat_map<K, V, C>& b) {
+    a.swap(b);
+}
+template <typename K, typename V, typename C>
+void swap(flat_multimap<K, V, C>& a, flat_multimap<K, V, C>& b) {
+    a.swap(b);
+}
+
+/// erases the elements for which `pred(element)` is true; returns their number
+template <typename K, typename V, typename C, typename Pred>
+size_t erase_if(flat_map<K, V, C>& m, Pred pred) {
+    size_t n = 0;
+    for (auto it = m.begin(); it != m.end();) {
+        if (pred(*it)) {
+            it = m.erase(it);
+            ++n;
+        } else {
+            ++it;
+        }
+    }
+    return n;
+}
+template <typename K, typename V, typename C, typename Pred>
+size_t erase_if(flat_multimap<K, V, C>& m, Pred pred) {
+    size_t n = 0;
+    for (auto it = m.begin(); it != m.end();) {
+        if (pred(*it)) {
+            it = m.erase(it);
+            ++n;
+        } else {
+            ++it;
+        }
+    }
+    return n;
+}
+
+// deduction guides: `std::flat_map m(keys, values);`
+template <typename K, typename V>
+flat_map(vector<K>, vector<V>) -> flat_map<K, V>;
+template <typename K, typename V>
+flat_map(sorted_unique_t, vector<K>, vector<V>) -> flat_map<K, V>;
+template <typename K, typename V>
+flat_multimap(vector<K>, vector<V>) -> flat_multimap<K, V>;
