@@ -543,7 +543,11 @@ void Sema::stmt_co_yield(const ast::Stmt& s, std::vector<TStmt>& out) {
         Span span = s.span;
         TExprP g = expr(*y.args[0]);
         const Type& gt = g->ty;
-        if (!gt.is_class() || !classes_[gt.cls].tmpl || *classes_[gt.cls].tmpl != "generator")
+        // ranges whose elements are rvalues: generators and `views::iota`
+        bool rvalues =
+            gt.is_class() && classes_[gt.cls].tmpl &&
+            (*classes_[gt.cls].tmpl == "generator" || *classes_[gt.cls].tmpl == "ranges::iota_view");
+        if (!rvalues)
             fail("`co_yield std::ranges::elements_of(r)` needs a `std::generator` as `r`, not `" +
                      type_name(gt) + "` (a `std::generator<T>` yields rvalues; the elements of `" +
                      type_name(gt) + "` are lvalues)",
@@ -555,6 +559,7 @@ void Sema::stmt_co_yield(const ast::Stmt& s, std::vector<TStmt>& out) {
         d.name = "__elem" + std::to_string(++tmp_counter_);
         d.ty = ast::AType::simple(ast::AType::Ref);
         d.ty.inner = make_ref_count_ptr<const ast::AType>(ast::AType::simple(ast::AType::Auto));
+        d.ty.rvalue = true;  // `auto&&`: also the values of `views::iota`
         d.span = span;
         auto yield = make_arena_unique<ast::Stmt>();
         yield->kind = ast::SK::CoYield;
@@ -905,12 +910,12 @@ void Sema::var_decl_one(const ast::VarDecl& d, std::vector<TStmt>& out) {
         return;
     }
     if (d.ty.kind == ast::AType::Ref && d.ty.inner && d.ty.inner->kind == ast::AType::Auto) {
-        // `auto& r = x;` / `const auto& r = f();`: the type comes from the initializer
+        // `auto& r = x;` / `const auto& r = f();` / `auto&& r = 5;`: the type comes from the initializer
         if (!d.aligns.empty()) fail("`alignas` cannot be applied to a reference", span);
         TExprP v = expr(single("a reference"));
         if (!d.bindings.empty()) no_array_binding(v, span);
         if (!v->ty.is_scalar() && !v->ty.is_class()) fail("type cannot be deduced here", span);
-        bind_ref(d.name, v->ty, d.ty.konst || v->konst, v, span, span, out);
+        bind_ref(d.name, v->ty, d.ty.konst || v->konst, v, span, span, out, d.ty.rvalue);
         return;
     }
     if (d.ty.kind == ast::AType::TemplateId && d.ty.ctad) deduce_class_init(d.ty, d.init, span);

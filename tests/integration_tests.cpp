@@ -5670,12 +5670,19 @@ TEST(generator_elements_of) {
                        co_yield std::ranges::elements_of(digits(2));
                    }
 
+                   std::generator<int> squares(int n) {
+                       for (int i : std::views::iota(1, n + 1)) co_yield i* i;
+                       co_yield std::ranges::elements_of(std::views::iota(100, 102));
+                   }
+
                    int main() {
                        for (int x : concat()) std::cout << x << ' ';
                        std::cout << '\n';
                        Node tree{"root", {Node{"a", {Node{"a1", {}}, Node{"a2", {}}}}, Node{"b", {}}}};
                        for (const std::string& s : walk(tree, "")) std::cout << s << '\n';
                        for (long l : widen()) std::cout << l;
+                       std::cout << '\n';
+                       for (int s : squares(4)) std::cout << s << ' ';
                        std::cout << '\n';
                        int count = 0;
                        for (int x : concat()) {
@@ -5686,6 +5693,63 @@ TEST(generator_elements_of) {
                    }
              )cpp",
              "", true);  // g++'s std::generator needs copy elision
+}
+
+TEST(views_iota) {
+    like_gpp("views_iota",
+             R"cpp(#include <iostream>
+#include <print>
+#include <ranges>
+#include <string>
+#include <vector>
+
+                   int main() {
+                       for (int i : std::views::iota(1, 6)) std::cout << i << ' ';
+                       std::cout << '\n';
+                       for (long n : std::views::iota(10L)) {
+                           if (n > 13) break;
+                           std::cout << n << ' ';
+                       }
+                       std::cout << '\n';
+                       for (char c : std::views::iota('a', 'f')) std::cout << c;
+                       std::cout << '\n';
+                       std::vector<std::string> names{"x", "y", "z"};
+                       for (size_t i : std::views::iota(size_t{0}, names.size())) std::cout << i << names[i] << ' ';
+                       std::cout << '\n';
+                       auto r = std::views::iota(3, 8);
+                       std::cout << r.size() << r.empty() << r.front() << r.back() << r[2] << ' '
+                                 << (r.end() - r.begin()) << '\n';
+                       std::ranges::iota_view<int, int> v(0, 3);
+                       std::ranges::iota_view w{5, 7};
+                       for (int x : v) std::cout << x;
+                       for (int x : w) std::cout << x;
+                       std::cout << ' ' << std::views::iota(4, 4).empty() << '\n';
+                       auto it = r.begin();
+                       it += 2;
+                       std::cout << *it << *(it + 1) << it[2] << (it < r.end()) << '\n';
+                       std::println("{} {::02}", std::views::iota(1, 4), std::views::iota(7, 10));
+                       int sum = 0;
+                       for (int i : std::views::iota(0, 101)) sum += i;
+                       std::cout << sum << '\n';
+                   }
+             )cpp");
+}
+
+TEST(auto_forwarding_reference_binds_values) {
+    like_gpp("auto_forwarding_reference_binds_values",
+             R"cpp(#include <iostream>
+#include <ranges>
+
+                   int main() {
+                       for (auto&& x : std::views::iota(1, 4)) std::cout << x;  // `auto&&` binds the values
+                       int&& r = 5;
+                       auto&& q = 6;
+                       int v = 7;
+                       auto&& lv = v;  // an lvalue: a reference to `v`
+                       lv = 8;
+                       std::cout << ' ' << r << q << v << '\n';
+                   }
+             )cpp");
 }
 
 TEST(any) {

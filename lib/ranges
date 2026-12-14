@@ -1,5 +1,9 @@
-// <ranges> of cpp2c: so far only `std::ranges::elements_of` (C++23), written in the C++
-// subset that cpp2c itself translates. (As in libstdc++, <generator> includes it.)
+// <ranges> of cpp2c: so far `std::views::iota` (`std::ranges::iota_view`) and
+// `std::ranges::elements_of` (C++23), written in the C++ subset that cpp2c itself translates.
+// (As in libstdc++, <generator> includes it.)
+//
+//   for (int i : std::views::iota(1, 4)) ...   // 1 2 3
+//   for (long n : std::views::iota(0L)) ...    // 0 1 2 ... (without end)
 #pragma once
 
 #include <utility>
@@ -15,4 +19,126 @@ struct elements_of {
 };
 template <typename R>
 elements_of(R) -> elements_of<R>;
+
+/// the end of an `iota_view` without bound: never reached (`std::unreachable_sentinel_t`)
+struct unreachable_sentinel_t {};
+const unreachable_sentinel_t unreachable_sentinel = unreachable_sentinel_t();
+
+/// an iterator of `iota_view`: the value itself (random access, `*it` is a value)
+template <typename W>
+class __iota_iterator {
+public:
+    using value_type = W;
+    using difference_type = long;
+
+    __iota_iterator() : value_() {}
+    explicit __iota_iterator(W value) : value_(value) {}
+
+    W operator*() const { return value_; }
+    W operator[](long n) const { return static_cast<W>(value_ + n); }
+    __iota_iterator& operator++() {
+        ++value_;
+        return *this;
+    }
+    __iota_iterator operator++(int) {
+        __iota_iterator old = *this;
+        ++value_;
+        return old;
+    }
+    __iota_iterator& operator--() {
+        --value_;
+        return *this;
+    }
+    __iota_iterator operator--(int) {
+        __iota_iterator old = *this;
+        --value_;
+        return old;
+    }
+    __iota_iterator& operator+=(long n) {
+        value_ = static_cast<W>(value_ + n);
+        return *this;
+    }
+    __iota_iterator& operator-=(long n) {
+        value_ = static_cast<W>(value_ - n);
+        return *this;
+    }
+    __iota_iterator operator+(long n) const { return __iota_iterator(static_cast<W>(value_ + n)); }
+    __iota_iterator operator-(long n) const { return __iota_iterator(static_cast<W>(value_ - n)); }
+    long operator-(const __iota_iterator& other) const {
+        return static_cast<long>(value_) - static_cast<long>(other.value_);
+    }
+    bool operator==(const __iota_iterator& other) const { return value_ == other.value_; }
+    bool operator!=(const __iota_iterator& other) const { return value_ != other.value_; }
+    bool operator<(const __iota_iterator& other) const { return value_ < other.value_; }
+    bool operator>(const __iota_iterator& other) const { return other.value_ < value_; }
+    bool operator<=(const __iota_iterator& other) const { return !(other.value_ < value_); }
+    bool operator>=(const __iota_iterator& other) const { return !(value_ < other.value_); }
+    bool operator==(unreachable_sentinel_t) const { return false; }
+    bool operator!=(unreachable_sentinel_t) const { return true; }
+
+private:
+    W value_;
+};
+
+/// `std::ranges::iota_view<W, Bound>`: the values `value, value + 1, …` up to `bound`
+/// (excluded), without `Bound` endless
+template <typename W, typename Bound = unreachable_sentinel_t>
+class iota_view {
+public:
+    using iterator = __iota_iterator<W>;
+
+    iota_view() : value_(), bound_() {}
+    iota_view(W value, Bound bound) : value_(value), bound_(bound) {}
+
+    __iota_iterator<W> begin() const { return __iota_iterator<W>(value_); }
+    __iota_iterator<W> end() const { return __iota_iterator<W>(static_cast<W>(bound_)); }
+    size_t size() const { return static_cast<size_t>(bound_ - value_); }
+    bool empty() const { return !(value_ < static_cast<W>(bound_)); }
+    explicit operator bool() const { return !empty(); }
+    W front() const { return value_; }
+    W back() const { return static_cast<W>(bound_ - 1); }
+    W operator[](long n) const { return static_cast<W>(value_ + n); }
+
+private:
+    W value_;
+    Bound bound_;
+};
+
+template <typename W>
+class iota_view<W, unreachable_sentinel_t> {
+public:
+    using iterator = __iota_iterator<W>;
+
+    iota_view() : value_() {}
+    explicit iota_view(W value) : value_(value) {}
+
+    __iota_iterator<W> begin() const { return __iota_iterator<W>(value_); }
+    unreachable_sentinel_t end() const { return unreachable_sentinel_t(); }
+    bool empty() const { return false; }
+    explicit operator bool() const { return true; }
+    W front() const { return value_; }
+    W operator[](long n) const { return static_cast<W>(value_ + n); }
+
+private:
+    W value_;
+};
+
+template <typename W, typename B>
+iota_view(W, B) -> iota_view<W, B>;
+template <typename W>
+iota_view(W) -> iota_view<W, unreachable_sentinel_t>;
+
+namespace views {
+/// `std::views::iota(1, 4)`: 1, 2, 3; `std::views::iota(1)`: 1, 2, 3, … without end
+template <typename W>
+iota_view<W, unreachable_sentinel_t> iota(W value) {
+    return iota_view<W, unreachable_sentinel_t>(value);
+}
+template <typename W, typename B>
+iota_view<W, B> iota(W value, B bound) {
+    return iota_view<W, B>(value, bound);
+}
+}  // namespace views
 }  // namespace ranges
+
+namespace views = ranges::views;

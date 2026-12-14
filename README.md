@@ -164,7 +164,7 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
   `<array>`, `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
-  `<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `std::ranges::elements_of`), `<ratio>`, `<semaphore>`,
+  `<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `std::views::iota` and `std::ranges::elements_of`), `<ratio>`, `<semaphore>`,
   `<stack>`, `<span>`, `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` come from cpp2c's
   own library (see below). Other standard headers
   (`<regex>`, `<numeric>`, …) are reported as not supported.
@@ -724,6 +724,10 @@ if (!seen.insert(name).second) std::cout << "again: " << name << "\n";
   `vector`, with the functions of `set` and `extract()`, `replace`, `std::erase_if`,
   `std::sorted_unique`/`std::sorted_equivalent` and construction from a container (sorted; of
   equal elements the first stays). The iterators are pointers to `const K`.
+- `std::views::iota(a, b)` (`<ranges>`): the values `a, a + 1, …` up to `b` (excluded),
+  `std::views::iota(a)` without end; `std::ranges::iota_view<W, Bound>` with random-access
+  iterators, `size`, `empty`, `front`, `back` and `[]`. As in C++ formatted by `std::print`
+  as `[1, 2, 3]`. (Other views and the `|` of ranges are not supported yet.)
 - `unordered_map<K, V, Hash, Eq>`: the same functions as `map` without `lower_bound`,
   `upper_bound` and `--`, plus `bucket_count`, `bucket`, `load_factor`, `reserve` and `rehash`.
   `Hash` defaults to `std::hash<K>`, which exists for integers, characters, `bool`, enums,
@@ -1053,8 +1057,9 @@ static bool fib_resume(struct cpp_co *_co) {
 
 `co_return;` ends the body early. Generators can call generators (also recursively);
 `co_yield std::ranges::elements_of(g);` yields all values of the generator `g` (a temporary,
-a variable or `std::move(g)`; translated as `for (auto&& x : g) co_yield x;`). As in C++ other
-ranges are rejected there: their elements are lvalues, a `std::generator<T>` yields rvalues.
+a variable or `std::move(g)`) or of `std::views::iota(…)`, translated as
+`for (auto&& x : g) co_yield x;`. As in C++ other ranges are rejected there: their elements
+are lvalues, a `std::generator<T>` yields rvalues.
 Exceptions from the body reach the loop that iterates. The generator is move-only; when it is
 destroyed before the end (`break`), the objects of the suspended body are destroyed, newest
 first, as in C++. Not supported: `co_await`, `co_yield` inside `try` blocks and handlers and
@@ -1324,7 +1329,7 @@ Not supported: the standard library apart from `<string>`, `<vector>`, `<initial
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
 `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
-`<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `elements_of`), `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
+`<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `views::iota` and `elements_of`), `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
 `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` (no views,
 `<algorithm>`, …), the calendar and time zones of `<chrono>`,
 `thread_local` objects (classes) and `thread_local` with an initializer that is not constant,
