@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <bits/reverse_iterator>
 #include <concepts>
 #include <cstddef>
 #include <type_traits>
@@ -18,8 +19,13 @@ public:
     using size_type = size_t;
     using difference_type = long;
     using pointer = T*;
+    using const_pointer = const T*;
     using reference = T&;
+    using const_reference = const T&;
     using iterator = T*;
+    using const_iterator = const T*;
+    using reverse_iterator = __reverse_iterator<T*>;
+    using const_reverse_iterator = __reverse_iterator<const T*>;
 
     static constexpr size_t extent = Extent;
 
@@ -62,6 +68,12 @@ public:
 
     T* begin() const { return ptr_; }
     T* end() const { return ptr_ + size(); }
+    const T* cbegin() const { return ptr_; }
+    const T* cend() const { return ptr_ + size(); }
+    __reverse_iterator<T*> rbegin() const { return __reverse_iterator<T*>(end()); }
+    __reverse_iterator<T*> rend() const { return __reverse_iterator<T*>(begin()); }
+    __reverse_iterator<const T*> crbegin() const { return __reverse_iterator<const T*>(cend()); }
+    __reverse_iterator<const T*> crend() const { return __reverse_iterator<const T*>(cbegin()); }
 
     /// The first, the last `count` elements, and `count` elements from `offset` (to the end
     /// by default).
@@ -77,6 +89,17 @@ public:
     template <size_t Count>
     span<T, Count> last() const {
         return span<T, Count>(ptr_ + (size() - Count), Count);
+    }
+    /// `Count` elements from `Offset`, to the end by default; its extent is fixed when the
+    /// span's extent or `Count` is
+    template <size_t Offset, size_t Count = dynamic_extent>
+    auto subspan() const {
+        if constexpr (Count != dynamic_extent)
+            return span<T, Count>(ptr_ + Offset, Count);
+        else if constexpr (Extent != dynamic_extent)
+            return span<T, Extent - Offset>(ptr_ + Offset, Extent - Offset);
+        else
+            return span<T>(ptr_ + Offset, size() - Offset);
     }
 
 private:
@@ -106,3 +129,24 @@ template <typename R>
 span(R&) -> span<typename __span_of<R>::type, __span_of<R>::extent>;
 template <typename R>
 span(const R&) -> span<const typename __span_of<R>::type, __span_of<R>::extent>;
+
+/// the bytes of the elements (C++17 `std::byte`)
+template <typename T, size_t E>
+span<const byte, E == dynamic_extent ? dynamic_extent : E * sizeof(T)> as_bytes(span<T, E> s) {
+    return span<const byte, E == dynamic_extent ? dynamic_extent : E * sizeof(T)>(
+        reinterpret_cast<const byte*>(s.data()), s.size_bytes());
+}
+template <typename T>
+struct __span_const {
+    static constexpr bool value = false;
+};
+template <typename T>
+struct __span_const<const T> {
+    static constexpr bool value = true;
+};
+template <typename T, size_t E>
+    requires(!__span_const<T>::value)
+span<byte, E == dynamic_extent ? dynamic_extent : E * sizeof(T)> as_writable_bytes(span<T, E> s) {
+    return span<byte, E == dynamic_extent ? dynamic_extent : E * sizeof(T)>(reinterpret_cast<byte*>(s.data()),
+                                                                            s.size_bytes());
+}

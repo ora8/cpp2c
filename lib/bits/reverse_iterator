@@ -1,0 +1,56 @@
+// <bits/reverse_iterator> of cpp2c: the reverse iterator of `span` (`rbegin`, `rend`) over a
+// random-access iterator, written in the C++ subset that cpp2c itself translates. As in C++,
+// it holds the iterator one past the element it refers to.
+#pragma once
+
+template <typename It>
+class __reverse_iterator {
+public:
+    __reverse_iterator() : it_() {}
+    explicit __reverse_iterator(It it) : it_(it) {}
+
+    It base() const { return it_; }
+    auto& operator*() const { return *(it_ - 1); }
+    auto operator->() const { return it_ - 1; }
+    auto& operator[](long n) const { return *(it_ - 1 - n); }
+
+    __reverse_iterator& operator++() {
+        --it_;
+        return *this;
+    }
+    __reverse_iterator operator++(int) {
+        __reverse_iterator old = *this;
+        --it_;
+        return old;
+    }
+    __reverse_iterator& operator--() {
+        ++it_;
+        return *this;
+    }
+    __reverse_iterator operator--(int) {
+        __reverse_iterator old = *this;
+        ++it_;
+        return old;
+    }
+    __reverse_iterator& operator+=(long n) {
+        it_ -= n;
+        return *this;
+    }
+    __reverse_iterator& operator-=(long n) {
+        it_ += n;
+        return *this;
+    }
+    __reverse_iterator operator+(long n) const { return __reverse_iterator(it_ - n); }
+    __reverse_iterator operator-(long n) const { return __reverse_iterator(it_ + n); }
+    long operator-(const __reverse_iterator& other) const { return other.it_ - it_; }
+
+    bool operator==(const __reverse_iterator& other) const { return it_ == other.it_; }
+    bool operator!=(const __reverse_iterator& other) const { return it_ != other.it_; }
+    bool operator<(const __reverse_iterator& other) const { return other.it_ < it_; }
+    bool operator>(const __reverse_iterator& other) const { return it_ < other.it_; }
+    bool operator<=(const __reverse_iterator& other) const { return !(it_ < other.it_); }
+    bool operator>=(const __reverse_iterator& other) const { return !(other.it_ < it_); }
+
+private:
+    It it_;
+};

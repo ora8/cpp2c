@@ -1416,7 +1416,17 @@ VarInitP Sema::init_for(const Type& ty, const ast::Init& init, Span span) {
         case ast::Init::Assign: return vi_expr(convert(expr(*init.expr), ty, init.expr->span));
         case ast::Init::Paren:
         case ast::Init::Brace:
-            if (init.list.size() == 1) return vi_expr(convert(expr(*init.list[0]), ty, init.list[0]->span));
+            if (init.list.size() == 1) {
+                TExprP v = expr(*init.list[0]);
+                // `std::byte b{0x3c};`: an enum with a fixed underlying type from an integer
+                if (init.kind == ast::Init::Brace && ty.is_enum() && v->ty.is_integer() && !v->ty.is_enum() &&
+                    enums_[ty.enm - 1].fixed) {
+                    auto c = mk(TKind::Cast, ty);
+                    c->a = convert(v, ty.underlying(), init.list[0]->span);
+                    return vi_expr(c);
+                }
+                return vi_expr(convert(v, ty, init.list[0]->span));
+            }
             if (init.list.empty() && init.kind == ast::Init::Brace) return vi(VIK::Zero);
             fail("too many initializers", span);
     }
@@ -2133,6 +2143,11 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
 
 TExprP Sema::unary(UnOp op, const ast::Expr& x, Span span) {
     TExprP v = expr(x);
+    if (v->ty.is_enum() && (op == UnOp::Neg || op == UnOp::Plus || op == UnOp::BitNot || op == UnOp::Not)) {
+        // `~flags` with `Flags operator~(Flags)` (`std::byte`)
+        const char* sym = op == UnOp::Neg ? "-" : op == UnOp::Plus ? "+" : op == UnOp::BitNot ? "~" : "!";
+        if (auto f = find_operator(sym, v, nullptr, span)) return operator_call(*f, v, nullptr, span);
+    }
     if (v->ty.is_class()) {
         const char* sym = nullptr;
         if (op == UnOp::Neg) sym = "-";

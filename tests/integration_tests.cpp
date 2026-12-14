@@ -4787,6 +4787,164 @@ TEST(stream_manipulators_and_flush) {
              )cpp");
 }
 
+TEST(span_reverse_bytes_and_fixed_subspans) {
+    like_gpp("span_reverse_bytes_and_fixed_subspans",
+             R"cpp(#include <array>
+#include <cstddef>
+#include <iostream>
+#include <span>
+#include <string>
+#include <vector>
+
+                   void show(std::span<const int> s) {
+                       for (int x : s) std::cout << x << ' ';
+                       std::cout << "| ";
+                   }
+
+                   int main() {
+                       std::vector<int> v{1, 2, 3, 4, 5, 6};
+                       std::span<int> s(v);
+                       auto mid = s.subspan<1, 3>();
+                       show(mid);
+                       auto tail = s.subspan<4>();
+                       show(tail);
+                       std::cout << decltype(mid)::extent << " " << (decltype(tail)::extent == std::dynamic_extent) << "\n";
+
+                       for (auto it = s.rbegin(); it != s.rend(); ++it) std::cout << *it;
+                       std::cout << " " << *s.cbegin() << " " << s.cend() - s.cbegin() << "\n";
+
+                       int arr[4] = {0x01020304, 5, 6, 7};
+                       std::span<int, 4> fixed(arr);
+                       std::span<int> dyn = fixed;
+                       std::span<const int, 4> cfixed = fixed;
+                       std::cout << dyn.size() << " " << cfixed.back() << " " << sizeof(std::span<int>) << "\n";
+                       auto bytes = std::as_bytes(fixed);
+                       std::cout << bytes.size() << " " << decltype(bytes)::extent << " "
+                                 << std::to_integer<int>(bytes[0]) << "\n";
+                       auto wb = std::as_writable_bytes(std::span(arr, 1));
+                       wb[0] = std::byte{0xff};
+                       std::cout << (arr[0] & 0xff) << "\n";
+
+                       std::span<int>::value_type a = 1;
+                       std::span<const int>::element_type b = 2;
+                       std::span<int>::reference r = v[0];
+                       std::span<int>::const_reference cr = v[1];
+                       std::span<int>::pointer p = v.data();
+                       std::span<int>::size_type n = s.size();
+                       std::span<int>::difference_type d = -1;
+                       std::cout << a << b << r << cr << *p << n << d << "\n";
+
+                       show(v);
+                       std::cout << s.first<2>()[1] << " " << s.last(2)[0] << "\n";
+                       std::string str = "hello";
+                       std::span<char> cs(str);
+                       cs[0] = 'J';
+                       std::span<const char, 5> cc(str.data(), 5);
+                       std::cout << str << " " << cc.size_bytes() << " " << std::span<int, 0>().empty() << "\n";
+                       std::array<int, 3> ar{7, 8, 9};
+                       std::span sa(ar);
+                       std::cout << decltype(sa)::extent << " " << sa.subspan(1).front() << " " << sa.last<1>()[0] << "\n";
+                   }
+             )cpp");
+}
+
+TEST(const_deduced_from_pointers_and_arrays) {
+    like_gpp("const_deduced_from_pointers_and_arrays",
+             R"cpp(#include <iostream>
+#include <span>
+#include <vector>
+
+                   template <typename T>
+                   struct Box {
+                       T* p;
+                       Box(T* q) : p(q) {}
+                   };
+                   template <typename T>
+                   Box(T*) -> Box<T>;
+
+                   template <typename T>
+                   void kind(T*) {
+                       std::cout << "ptr ";
+                   }
+                   template <typename T, unsigned long N>
+                   unsigned long len(T (&)[N]) {
+                       return N;
+                   }
+
+                   int main() {
+                       const int a[2] = {1, 2};
+                       int b[3] = {4, 5, 6};
+                       const int* p = a;
+                       Box bx(p);
+                       Box by(b + 1);
+                       *by.p = 9;
+                       std::cout << *bx.p << " " << b[1] << " " << len(a) << len(b) << "\n";
+                       std::span s(a);
+                       std::span<const int, 2> s2 = s;
+                       std::span t(b);
+                       t[0] = 7;
+                       std::span u(p, 2);
+                       std::cout << s.size() << s2[1] << decltype(s)::extent << " " << b[0] << " " << u.back() << "\n";
+                       const std::vector<int> cv{3, 4};
+                       std::span w(cv);
+                       std::cout << w.front() << "\n";
+                       kind(p);
+                       kind(b);
+                       std::cout << "\n";
+                   }
+             )cpp");
+}
+
+TEST(std_byte) {
+    like_gpp("std_byte",
+             R"cpp(#include <cstddef>
+#include <iostream>
+
+                   int main() {
+                       std::byte b{0x3c};
+                       std::byte m = std::byte{0x0f};
+                       std::cout << std::to_integer<int>(b | m) << " " << std::to_integer<int>(b & m) << " "
+                                 << std::to_integer<int>(b ^ m) << " " << std::to_integer<int>(~b) << " "
+                                 << std::to_integer<int>(b << 2) << " " << std::to_integer<int>(b >> 3)
+                                 << "\n";
+                       b |= std::byte{1};
+                       b &= std::byte{0xf1};
+                       b ^= std::byte{0x80};
+                       b <<= 1;
+                       b >>= 2;
+                       std::cout << std::to_integer<unsigned>(b) << " " << (b == std::byte{0x2c}) << " "
+                                 << sizeof(std::byte) << "\n";
+                       std::size_t n = 3;
+                       std::ptrdiff_t d = -2;
+                       std::cout << n + d << "\n";
+                   }
+             )cpp");
+}
+
+TEST(enum_brace_init_and_unary_operators) {
+    like_gpp("enum_brace_init_and_unary_operators",
+             R"cpp(#include <iostream>
+                   enum class Flags : unsigned { none = 0, a = 1, b = 2, c = 4 };
+                   Flags operator|(Flags x, Flags y) {
+                       return Flags(unsigned(x) | unsigned(y));
+                   }
+                   Flags operator~(Flags x) {
+                       return Flags(~unsigned(x) & 7u);
+                   }
+                   bool operator!(Flags x) {
+                       return x == Flags::none;
+                   }
+                   enum Color : unsigned char { red, green };
+                   int main() {
+                       Flags f{3};
+                       Flags g = ~f;
+                       Color c{1};
+                       std::cout << unsigned(g) << " " << !Flags::none << !f << " " << unsigned(f | Flags::c)
+                                 << " " << int(c) << " " << -red << ~green << "\n";
+                   }
+             )cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

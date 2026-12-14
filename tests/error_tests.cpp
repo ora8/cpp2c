@@ -789,6 +789,14 @@ TEST(span) {
            "the template arguments of `S` cannot be deduced from (int, double)");
     expect("template <typename T>\nstruct S { S(T a) {} };\nS(int) -> int;\nint main() {}",
            "a deduction guide must end in `-> S<...>`");
+    // <span>, <cstddef>
+    expect(
+        "#include <span>\nint main() { const int a[2] = {1, 2}; auto w = "
+        "std::as_writable_bytes(std::span(a)); }",
+        "the constraints of `as_writable_bytes<const int, 2>` are not satisfied");
+    expect("enum E { a, b };\nint main() { E e{1}; }", "`int` cannot be converted to `E`");
+    expect("#include <cstddef>\nint main() { std::byte b{1}; int x = b; }",
+           "`byte` cannot be converted to `int`");
     // <syncstream>
     expect(
         "#include <iostream>\n#include <syncstream>\nint main() { std::osyncstream a(std::cout); "

@@ -518,7 +518,7 @@ void Sema::declare_enum(const ast::EnumDecl& d) {
     bool fixed = d.scoped || d.underlying;
     Prim u = d.underlying ? resolve_type(*d.underlying, d.span).prim : Prim::Int;
     auto id = static_cast<uint32_t>(enums_.size() + 1);
-    enums_.push_back(EnumInfo{d.name.empty() ? "(anonymous enum)" : d.name, u, d.scoped});
+    enums_.push_back(EnumInfo{d.name.empty() ? "(anonymous enum)" : d.name, u, d.scoped, fixed});
     if (!d.name.empty()) enum_ids_[d.name] = id;
     std::string saved = enum_scope_;
     enum_scope_ = d.scoped ? d.name : d.scope;

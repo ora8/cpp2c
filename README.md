@@ -163,7 +163,7 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<cmath>`, …) are skipped, the library is built in. `<string>`, `<vector>`,
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
-  `<array>`, `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<deque>`, `<expected>`, `<future>`, `<latch>`, `<limits>`,
+  `<array>`, `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<future>`, `<latch>`, `<limits>`,
   `<list>`, `<map>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<semaphore>`,
   `<stack>`, `<span>`, `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` come from cpp2c's
   own library (see below). Other standard headers
@@ -651,9 +651,14 @@ if (!seen.insert(name).second) std::cout << "again: " << name << "\n";
   with `data()` and `size()` (`vector`, `array`, `string`, another `span`); `span<const T>`
   views elements read-only, and a `span<T>` converts to it. Functions taking a `span` accept
   these arguments directly (`sum(v)`, `sum(raw_array)`). `[]`, `front`/`back`, `data`,
-  `size`/`size_bytes`/`empty`, iterators (pointers), `first`/`last`/`subspan` (also
-  `first<N>()`/`last<N>()`). A span of fixed extent also stores its length, so its `sizeof` is
-  16 bytes (8 with g++).
+  `size`/`size_bytes`/`empty`, iterators (pointers; `cbegin`/`cend`, `rbegin`/`rend`,
+  `crbegin`/`crend`), `first`/`last`/`subspan` (also `first<N>()`/`last<N>()`/
+  `subspan<Offset, Count>()` with a fixed extent where it is known), the member types
+  (`element_type`, `const_reference`, `reverse_iterator`, …), `std::as_bytes` and
+  `std::as_writable_bytes` (spans of `std::byte`, not for `span<const T>`). A span of fixed
+  extent also stores its length, so its `sizeof` is 16 bytes (8 with g++).
+- `<cstddef>`: `std::byte` (`to_integer<I>`, `| & ^ ~ << >>` and the compound assignments),
+  `ptrdiff_t`, `nullptr_t` (no `max_align_t`)
 - `array<T, N>`: an aggregate around `T elems_[N]` as in libstdc++, without heap memory and
   copied element by element. Brace lists with or without inner braces (`array<int, 3> a{1, 2, 3}`,
   `array<Point, 2> p{{{1, 2}, {3, 4}}}`; missing elements are value-initialized), `[]`, `at`
@@ -1085,7 +1090,8 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
   and of methods on `const`
 - operator overloading as a method or free function: `+ - * / % == != < <= > >= ! ~ & | ^ =
   += -= *= /= %= &= |= ^= <<= >>= [] () << >> ++ -- ->`, also
-  `ostream& operator<<(ostream&, const T&)`, and `operator bool` (without `explicit` it also
+  `ostream& operator<<(ostream&, const T&)`, operators of enums (`Flags operator|(Flags, Flags)`,
+  `operator~`), and `operator bool` (without `explicit` it also
   converts implicitly: `bool b = bits[0];`, `bits[0] + 1`, `std::cout << bits[0]`); prefix `++x` calls `operator++()`, postfix `x++` calls `operator++(int)`,
   conversion operators `operator T()` to a number, enum or pointer (`operator double()`,
   `operator const char*()`, `operator T()` in a class template, also `explicit` for
@@ -1101,6 +1107,8 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
 - `std::cout`/`std::cerr`/`std::clog` with `<<`, `std::endl`, `std::flush` and manipulators
   (`os << tab` with your own `std::ostream& tab(std::ostream&)`), `std::cin` (see above), `printf`, `snprintf`, some functions from
   `<cmath>`/`<cstdlib>`
+- an enum with a fixed underlying type (`enum class E`, `enum E : unsigned char`) from an
+  integer in braces (C++17: `E e{3};`, `std::byte b{0x3c};`)
 - `using namespace std;` and `std::` are accepted
 
 ## How things are translated
@@ -1209,7 +1217,7 @@ UndefinedBehaviorSanitizer.
 Not supported: the standard library apart from `<string>`, `<vector>`, `<initializer_list>`,
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
-`<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<deque>`, `<expected>`, `<future>`, `<latch>`, `<limits>`,
+`<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<future>`, `<latch>`, `<limits>`,
 `<list>`, `<map>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
 `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` (no `<ranges>`,
 `<algorithm>`, …), the calendar and time zones of `<chrono>`,

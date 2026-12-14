@@ -1778,7 +1778,13 @@ bool Sema::deduce(const AType& pattern, const Type& arg, const std::set<std::str
         case AType::Ptr: {
             Type a = arg.is(TypeKind::Array) ? Type::ptr(arg.elem(), false) : arg;
             if (!a.is(TypeKind::Ptr)) return !mentions_tparam(pattern);
-            return deduce(*pattern.inner, a.elem(), fixed, b, false);
+            if (!deduce(*pattern.inner, a.elem(), fixed, b, false)) return false;
+            // `T*` from `const int*`: `T` is `const int`
+            if (a.konst && pattern.inner->kind == AType::TParam && !pattern.inner->konst &&
+                !fixed.count(pattern.inner->name))
+                if (auto it = b.find(pattern.inner->name); it != b.end() && it->second.is_type)
+                    it->second.konst = true;
+            return true;
         }
         case AType::Array: {  // `T (&a)[N]`: element type and length of the array
             if (!arg.is(TypeKind::Array)) return !mentions_tparam(pattern);
@@ -1807,6 +1813,11 @@ bool Sema::deduce(const AType& pattern, const Type& arg, const std::set<std::str
                 }
                 if (ta.is_type) {
                     if (!cargs[i].is_type || !deduce(ta.type, cargs[i].type, fixed, b, false)) return false;
+                    // `span<T>` from `span<const int>`: `T` is `const int`
+                    if (cargs[i].konst && ta.type.kind == AType::TParam && !ta.type.konst &&
+                        !fixed.count(ta.type.name))
+                        if (auto it = b.find(ta.type.name); it != b.end() && it->second.is_type)
+                            it->second.konst = true;
                 } else if (ta.value->kind == EK::Name && !fixed.count(ta.value->s1)) {
                     auto it = b.find(ta.value->s1);
                     if (it != b.end() && (it->second.is_type || it->second.value != cargs[i].value)) return false;
@@ -1870,9 +1881,19 @@ std::optional<std::vector<TemplateValue>> Sema::deduce_args(const std::vector<Pa
         if (!arg->lvalue || !arg->konst || fixed.count(pat.inner->name)) return;
         if (auto it = m.find(pat.inner->name); it != m.end() && it->second.is_type) it->second.konst = true;
     };
+    // `T (&)[N]` from a `const` array: `T` is `const X`
+    auto const_array = [&](const AType& pat, const TExprP& arg, std::map<std::string, TemplateValue>& m) {
+        if (pat.kind != AType::Ref || !pat.inner || pat.inner->kind != AType::Array || !pat.inner->inner)
+            return;
+        const AType& el = *pat.inner->inner;
+        if (el.kind != AType::TParam || el.konst || fixed.count(el.name)) return;
+        if (!arg->konst && !(arg->ty.is(TypeKind::Array) && arg->ty.konst)) return;
+        if (auto it = m.find(el.name); it != m.end() && it->second.is_type) it->second.konst = true;
+    };
     for (size_t i = 0; i < args.size() && i < fixed_n && ok; ++i) {
         ok = deduce(fparams[i].ty, args[i]->ty, fixed, b, true);
         if (ok) const_lvalue(fparams[i].ty, args[i], b);
+        if (ok) const_array(fparams[i].ty, args[i], b);
     }
     if (ok && fn_pack) {
         // `Ts... args`: every further argument yields one element of the pack

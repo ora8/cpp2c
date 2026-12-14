@@ -19,9 +19,8 @@ namespace {
 
 /// Standard headers that are skipped (the library is built in).
 const char* const SYSTEM_HEADERS[] = {
-    "cstdio",  "cstdlib",  "cmath",     "cstring",  "cstdint",  "cstddef",  "climits",
-    "stdio.h", "stdlib.h", "math.h",    "string.h", "stdint.h", "stddef.h", "limits.h",
-    "ostream", "iomanip",  "algorithm", "cassert",  "assert.h",
+    "cstdio",   "cstdlib",  "cmath",    "cstring",  "cstdint", "climits", "stdio.h",   "stdlib.h", "math.h",
+    "string.h", "stdint.h", "stddef.h", "limits.h", "ostream", "iomanip", "algorithm", "cassert",  "assert.h",
 };
 
 /// Standard headers that exist in C++ but whose library cpp2c does not provide.

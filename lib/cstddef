@@ -1,0 +1,65 @@
+// <cstddef> of cpp2c: `std::byte` (C++17), written in the C++ subset that cpp2c itself
+// translates, `ptrdiff_t` and `nullptr_t` (`size_t` and `NULL` are built into the compiler;
+// there is no `max_align_t`: cpp2c has no `long double`).
+#pragma once
+
+#include <type_traits>
+
+using ptrdiff_t = long;
+using nullptr_t = decltype(nullptr);
+
+/// a byte that is not a number: only the bit operators and `to_integer`
+enum class byte : unsigned char {};
+
+template <typename I>
+    requires is_integral_v<I>
+constexpr I to_integer(byte b) {
+    return static_cast<I>(static_cast<unsigned char>(b));
+}
+
+constexpr byte operator|(byte a, byte b) {
+    return static_cast<byte>(static_cast<unsigned char>(a) | static_cast<unsigned char>(b));
+}
+constexpr byte operator&(byte a, byte b) {
+    return static_cast<byte>(static_cast<unsigned char>(a) & static_cast<unsigned char>(b));
+}
+constexpr byte operator^(byte a, byte b) {
+    return static_cast<byte>(static_cast<unsigned char>(a) ^ static_cast<unsigned char>(b));
+}
+constexpr byte operator~(byte a) {
+    return static_cast<byte>(~static_cast<unsigned char>(a));
+}
+template <typename I>
+    requires is_integral_v<I>
+constexpr byte operator<<(byte a, I shift) {
+    return static_cast<byte>(static_cast<unsigned char>(static_cast<unsigned>(a) << shift));
+}
+template <typename I>
+    requires is_integral_v<I>
+constexpr byte operator>>(byte a, I shift) {
+    return static_cast<byte>(static_cast<unsigned>(a) >> shift);
+}
+inline byte& operator|=(byte& a, byte b) {
+    a = a | b;
+    return a;
+}
+inline byte& operator&=(byte& a, byte b) {
+    a = a & b;
+    return a;
+}
+inline byte& operator^=(byte& a, byte b) {
+    a = a ^ b;
+    return a;
+}
+template <typename I>
+    requires is_integral_v<I>
+byte& operator<<=(byte& a, I shift) {
+    a = a << shift;
+    return a;
+}
+template <typename I>
+    requires is_integral_v<I>
+byte& operator>>=(byte& a, I shift) {
+    a = a >> shift;
+    return a;
+}

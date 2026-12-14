@@ -560,6 +560,7 @@ private:
         std::string name;  // for messages
         Prim underlying = Prim::Int;
         bool scoped = false;
+        bool fixed = false;  // `enum E : T` or `enum class`: `E e{1};` is allowed (C++17)
     };
     struct EnumConst {
         Type ty;
