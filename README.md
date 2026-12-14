@@ -163,7 +163,7 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<cmath>`, …) are skipped, the library is built in. `<string>`, `<vector>`,
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
-  `<array>`, `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<latch>`, `<limits>`,
+  `<array>`, `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
   `<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<semaphore>`,
   `<stack>`, `<span>`, `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` come from cpp2c's
   own library (see below). Other standard headers
@@ -994,6 +994,71 @@ handlers, `std::nested_exception`; deduction of forwarding references (`template
 as for `const T&`), so `make_unique`/`make_shared` take their arguments by value;
 `unique_ptr<T[]>`, custom deleters and `enable_shared_from_this`.
 
+## Coroutines: `std::generator` (`<generator>`)
+
+A function (also a method or a lambda with `-> std::generator<T>`) that contains `co_yield`
+is a coroutine. Its body runs only while the generator is iterated, each time up to the next
+`co_yield`:
+
+```cpp
+std::generator<long> fib() {
+    long a = 0, b = 1;
+    while (true) {
+        co_yield a;
+        long t = a + b;
+        a = b;
+        b = t;
+    }
+}
+
+for (long f : fib()) {
+    if (f > 100) break;
+    std::cout << f << ' ';
+}
+```
+
+As in C++ the coroutine is stackless. Its parameters (class parameters copied), variables
+and the current value live in a frame on the heap, and the body becomes a function that
+continues at the last resume point:
+
+```c
+struct fib_frame {
+    struct cpp_co co;
+    long a;
+    long b;
+    long t;
+    long _value;
+};
+
+static bool fib_resume(struct cpp_co *_co) {
+    struct fib_frame *_f = (struct fib_frame *)_co;
+    switch (_co->state) {
+    case 1: goto _co1;
+    default: break;
+    }
+    _f->a = 0;
+    _f->b = 1;
+    while (true) {
+        _f->_value = _f->a;
+        _co->state = 1;
+        return true;
+    _co1:;
+        _f->t = (_f->a + _f->b);
+        _f->a = _f->b;
+        _f->b = _f->t;
+    }
+    return false;
+}
+```
+
+`co_return;` ends the body early. Generators can call generators (also recursively).
+Exceptions from the body reach the loop that iterates. The generator is move-only; when it is
+destroyed before the end (`break`), the objects of the suspended body are destroyed, newest
+first, as in C++. Not supported: `co_await`, `co_yield` inside `try` blocks and handlers,
+`std::generator<T&>` and `std::ranges::elements_of`; the iterator's `*it` is a `T&` (in C++
+`T&&`). Coroutines of constructors, destructors and virtual methods of derived classes are
+reported as errors.
+
 ## Namespaces and static local variables
 
 ```cpp
@@ -1255,7 +1320,7 @@ UndefinedBehaviorSanitizer.
 Not supported: the standard library apart from `<string>`, `<vector>`, `<initializer_list>`,
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
-`<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<latch>`, `<limits>`,
+`<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
 `<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
 `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` (no `<ranges>`,
 `<algorithm>`, …), the calendar and time zones of `<chrono>`,

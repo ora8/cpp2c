@@ -2831,6 +2831,19 @@ private:
             }
             return s;
         }
+        if (eat_kw(Kw::CoYield)) {  // only as a statement of its own: `co_yield e;`
+            s->kind = SK::CoYield;
+            s->e = expr();
+            expect(P::Semi);
+            return s;
+        }
+        if (eat_kw(Kw::CoReturn)) {
+            s->kind = SK::CoReturn;
+            if (!at(P::Semi))
+                error("`co_return` with a value is not supported (a `std::generator` returns nothing)");
+            expect(P::Semi);
+            return s;
+        }
         if (eat_kw(Kw::Return)) {
             s->kind = SK::Return;
             if (!at(P::Semi)) {

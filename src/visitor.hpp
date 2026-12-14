@@ -153,6 +153,8 @@ public:
             case SK::Goto: return self.stmt_goto(s, args...);
             case SK::Label: return self.stmt_label(s, args...);
             case SK::StaticAssert: return self.stmt_static_assert(s, args...);
+            case SK::CoYield: return self.stmt_co_yield(s, args...);
+            case SK::CoReturn: return self.stmt_co_return(s, args...);
         }
         detail::bad_kind();
     }
@@ -175,6 +177,8 @@ public:
     R stmt_goto(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
     R stmt_label(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
     R stmt_static_assert(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
+    R stmt_co_yield(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
+    R stmt_co_return(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
 };
 
 }  // namespace ast
@@ -268,6 +272,8 @@ public:
             case TSK::Case: return self.tstmt_case(s, args...);
             case TSK::Goto: return self.tstmt_goto(s, args...);
             case TSK::Label: return self.tstmt_label(s, args...);
+            case TSK::Yield: return self.tstmt_yield(s, args...);
+            case TSK::CoReturn: return self.tstmt_co_return(s, args...);
         }
         detail::bad_kind();
     }
@@ -292,6 +298,8 @@ public:
     R tstmt_case(this auto& self, const TStmt& s, Args... a) { return self.tstmt_default(s, a...); }
     R tstmt_goto(this auto& self, const TStmt& s, Args... a) { return self.tstmt_default(s, a...); }
     R tstmt_label(this auto& self, const TStmt& s, Args... a) { return self.tstmt_default(s, a...); }
+    R tstmt_yield(this auto& self, const TStmt& s, Args... a) { return self.tstmt_default(s, a...); }
+    R tstmt_co_return(this auto& self, const TStmt& s, Args... a) { return self.tstmt_default(s, a...); }
 };
 
 /// Visitor over object initializations (`VIK`). Handlers: `var_init_<kind>(const VarInit&, Args...)`.

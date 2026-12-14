@@ -75,6 +75,8 @@ enum class Kw : uint8_t {  // one byte is enough: keeps Token and Expr small
     Catch,
     Throw,
     Noexcept,
+    CoYield,   // `co_yield` (coroutines of `std::generator`)
+    CoReturn,  // `co_return`
 };
 
 enum class P : uint8_t {

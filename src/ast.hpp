@@ -270,6 +270,8 @@ enum class SK {
     Goto,          // goto label
     Label,         // `label:`
     StaticAssert,  // `static_assert(e, "label");` (label: the message, may be empty)
+    CoYield,       // `co_yield e;` (a coroutine of `std::generator`)
+    CoReturn,      // `co_return;`
 };
 
 /// `catch (T name) { ... }`; `catch (...)` has `all`.

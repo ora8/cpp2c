@@ -335,6 +335,9 @@ struct Ctx {
     std::vector<Switch> switches;
     std::set<std::string> labels;                     // labels of the function
     std::vector<std::pair<std::string, Span>> gotos;  // their uses (checked at the end)
+    std::optional<Type> co_value;  // a coroutine: the type of its values (`T` of `generator<T>`)
+    int co_yields = 0;             // its resume points so far
+    int tries = 0;                 // depth of `try` blocks (no `co_yield` in them)
 };
 
 /// Result of overload ranking: function and rank per argument.
@@ -796,11 +799,15 @@ private:
     void stmt_goto(const ast::Stmt& s, std::vector<TStmt>& out);
     void stmt_label(const ast::Stmt& s, std::vector<TStmt>& out);
     void stmt_static_assert(const ast::Stmt& s, std::vector<TStmt>& out);
+    void stmt_co_yield(const ast::Stmt& s, std::vector<TStmt>& out);
+    void stmt_co_return(const ast::Stmt& s, std::vector<TStmt>& out);
+    void coroutine_setup(FnId fid, TFunction& tf);
     void throw_stmt(const ast::Expr& e, std::vector<TStmt>& out);
     /// Run-time descriptor of a thrown or caught type (registered once, with its base classes).
     std::string exc_type(const Type& t);
     std::string gpp_name(const Type& t) const;
     bool exceptions_ = false;
+    bool coroutines_ = false;  // a coroutine exists (`co_yield`)
     std::vector<ExcType> exc_types_;
     std::set<std::string> exc_type_names_;
     std::optional<ClassId> destroy_of(const Type& ty) const;

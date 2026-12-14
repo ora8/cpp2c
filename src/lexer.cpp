@@ -65,10 +65,14 @@ constexpr KwEntry KEYWORDS[] = {
     {"catch", Kw::Catch},
     {"throw", Kw::Throw},
     {"noexcept", Kw::Noexcept},
+    {"co_yield", Kw::CoYield},
+    {"co_return", Kw::CoReturn},
 };
 
 constexpr std::string_view UNSUPPORTED[] = {
-    "co_await", "co_return", "co_yield", "asm", "typeid",
+    "co_await",
+    "asm",
+    "typeid",
 };
 
 struct PEntry {

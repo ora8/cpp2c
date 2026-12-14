@@ -931,6 +931,79 @@ static CPP_UNUSED _Noreturn void cpp_rethrow(void) {
 }
 )";
 
+const char* const COROUTINES = R"(
+/* ---- Coroutines (std::generator) ----
+   The frame of a coroutine starts with struct cpp_co. The body is the function `resume`: it
+   continues at the resume point `state`, returns true at `co_yield` (the value is at `value`)
+   and false at its end. While the coroutine is suspended, its objects with a destructor are
+   kept in the frame (`kept`) instead of in cpp_cl. */
+struct cpp_co {
+    int state;
+    bool done;
+    bool (*resume)(struct cpp_co *);
+    void *value;
+    struct cpp_cleanup *kept;
+    size_t n_kept, cap_kept;
+};
+
+static CPP_UNUSED void *cpp_co_new(size_t size, bool (*resume)(struct cpp_co *)) {
+    struct cpp_co *co = calloc(1, size);
+    if (!co) {
+        fputs("cpp2c: out of memory\n", stderr);
+        abort();
+    }
+    co->resume = resume;
+    return co;
+}
+
+/* an object of the frame with a destructor, kept while the coroutine is suspended */
+static CPP_UNUSED void cpp_co_keep(struct cpp_co *co, void *obj, void (*dtor)(void *)) {
+    if (co->n_kept == co->cap_kept) {
+        co->cap_kept = co->cap_kept ? 2 * co->cap_kept : 8;
+        co->kept = realloc(co->kept, co->cap_kept * sizeof *co->kept);
+        if (!co->kept) {
+            fputs("cpp2c: out of memory\n", stderr);
+            abort();
+        }
+    }
+    co->kept[co->n_kept].obj = obj;
+    co->kept[co->n_kept].dtor = dtor;
+    co->n_kept++;
+}
+
+/* runs the coroutine to its next `co_yield` or to its end */
+static CPP_UNUSED void cpp_co_resume(void *p) {
+    struct cpp_co *co = p;
+    if (!co || co->done) return;
+    size_t base = cpp_cl_n;
+    for (size_t i = 0; i < co->n_kept; i++) cpp_cl_push(co->kept[i].obj, co->kept[i].dtor);
+    co->n_kept = 0;
+    co->done = true; /* until it suspends: an exception from the body ends it */
+    if (co->resume(co)) {
+        co->done = false;
+        for (size_t i = base; i < cpp_cl_n; i++) cpp_co_keep(co, cpp_cl[i].obj, cpp_cl[i].dtor);
+        cpp_cl_n = base;
+    } else {
+        while (cpp_cl_n > base) { /* the parameters */
+            struct cpp_cleanup c = cpp_cl[--cpp_cl_n];
+            c.dtor(c.obj);
+        }
+    }
+}
+
+static CPP_UNUSED bool cpp_co_done(void *p) { return !p || ((struct cpp_co *)p)->done; }
+static CPP_UNUSED void *cpp_co_value(void *p) { return ((struct cpp_co *)p)->value; }
+
+/* the generator is destroyed: the objects of the suspended coroutine, newest first */
+static CPP_UNUSED void cpp_co_destroy(void *p) {
+    struct cpp_co *co = p;
+    if (!co) return;
+    for (size_t i = co->n_kept; i-- > 0;) co->kept[i].dtor(co->kept[i].obj);
+    free(co->kept);
+    free(co);
+}
+)";
+
 struct LoopInfo {
     size_t depth;
     std::string cont_label;  // empty = native `continue`
@@ -968,6 +1041,7 @@ public:
     std::string run() {
         out_ = PRELUDE;
         if (p_.exceptions) out_ += EXCEPTIONS;
+        if (p_.coroutines) out_ += COROUTINES;
         if (p_.statics) out_ += STATICS;
         if (!p_.thread_entry.empty()) out_ += THREADS;
         program();
@@ -995,10 +1069,24 @@ private:
     void push_scope() {
         scopes_.emplace_back();
         scope_ids_.push_back(++scope_counter_);
+        co_names_.emplace_back();
     }
     void pop_scope() {
         scopes_.pop_back();
         scope_ids_.pop_back();
+        co_names_.pop_back();
+    }
+    // In the body of a coroutine (`<f>_resume`) the variables are fields of the frame `_f`:
+    // per scope the C++ local's C name → its field (shadowed names get fields of their own)
+    bool in_coroutine_ = false;
+    std::vector<std::map<std::string, std::string>> co_names_;
+    std::map<std::string, std::string> co_params_;
+    std::map<const TStmt*, std::string> co_fields_;
+    std::optional<std::string> co_lookup(const std::string& name) const {
+        for (auto it = co_names_.rbegin(); it != co_names_.rend(); ++it)
+            if (auto f = it->find(name); f != it->end()) return f->second;
+        if (auto f = co_params_.find(name); f != co_params_.end()) return f->second;
+        return std::nullopt;
     }
     Type ret_;
     bool has_epilogue_ = false;
@@ -1181,7 +1269,10 @@ private:
 
         for (size_t i = 0; i < p_.functions.size(); ++i) {
             out_ += '\n';
-            function(p_.functions[i], headers[i]);
+            if (p_.functions[i].coroutine)
+                coroutine(p_.functions[i], headers[i]);
+            else
+                function(p_.functions[i], headers[i]);
         }
     }
 
@@ -1383,6 +1474,119 @@ private:
         line("}");
     }
 
+    /// The variables of a coroutine body (declarations at any depth).
+    static void co_collect(const std::vector<TStmt>& body, std::vector<const TStmt*>& out) {
+        for (const TStmt& s : body) {
+            if (s.kind == TSK::Decl) out.push_back(&s);
+            co_collect(s.body, out);
+            co_collect(s.els, out);
+            co_collect(s.init_stmts, out);
+            for (const auto& c : s.catches) co_collect(c.body, out);
+        }
+    }
+
+    /// A coroutine `f`: the frame `struct f_frame` (parameters, variables, the current value),
+    /// `f_resume` with the body, whose resume points are labels `_coN`, and `f` itself, which
+    /// creates the frame and returns the generator. The body only runs when the generator is
+    /// iterated (cpp_co_resume).
+    void coroutine(const TFunction& f, const std::string& head) {
+        std::string frame = f.c_name + "_frame";
+        std::set<std::string> used = {"co", "_value"};
+        std::vector<std::pair<std::string, Type>> fields;
+        co_params_.clear();
+        for (const auto& [n, t] : f.params) {
+            if (n == "_ret") continue;
+            used.insert(n);
+            fields.emplace_back(n, t);
+            co_params_[n] = "_f->" + n;
+        }
+        for (const std::string& n : f.co_owned) {
+            const Type& pt = std::ranges::find(f.params, n, &std::pair<std::string, Type>::first)->second;
+            fields.emplace_back("_own_" + n, pt.elem());
+            used.insert("_own_" + n);
+        }
+        std::vector<const TStmt*> decls;
+        co_collect(f.body, decls);
+        co_fields_.clear();
+        for (const TStmt* d : decls) {
+            std::string n = d->name;
+            for (int k = 2; used.count(n); ++k) n = d->name + "_" + std::to_string(k);
+            used.insert(n);
+            co_fields_[d] = n;
+            fields.emplace_back(n, d->ty);
+        }
+        fields.emplace_back("_value", f.co_value);
+
+        line("struct " + frame + " {");
+        ++indent_;
+        line("struct cpp_co co;");
+        for (const auto& [n, t] : fields) line(decl(t, n) + ";");
+        --indent_;
+        line("};");
+
+        // the body
+        counter_ = 0;
+        labels_.clear();
+        pending_gotos_.clear();
+        has_try_ = false;
+        locals_.clear();
+        ret_ = Type::of(Prim::Bool);
+        has_epilogue_ = false;
+        epilogue_ = &f.epilogue;
+        line("");
+        line("static bool " + f.c_name + "_resume(struct cpp_co *_co) {");
+        ++indent_;
+        line("struct " + frame + " *_f = (struct " + frame + " *)_co;");
+        int points = 0;
+        std::function<void(const std::vector<TStmt>&)> count = [&](const std::vector<TStmt>& b) {
+            for (const TStmt& s : b) {
+                if (s.kind == TSK::Yield) points = std::max(points, std::stoi(s.name));
+                count(s.body);
+                count(s.els);
+                count(s.init_stmts);
+            }
+        };
+        count(f.body);
+        line("switch (_co->state) {");
+        for (int k = 1; k <= points; ++k)
+            line("case " + std::to_string(k) + ": goto _co" + std::to_string(k) + ";");
+        line("default: break;");
+        line("}");
+        in_coroutine_ = true;
+        scoped(f.body);
+        in_coroutine_ = false;
+        line("return false;");
+        --indent_;
+        line("}");
+
+        // the function: the frame with the parameters, the generator
+        line("");
+        line(head + " {");
+        ++indent_;
+        line("struct " + frame + " *_f = cpp_co_new(sizeof *_f, " + f.c_name + "_resume);");
+        for (const auto& [n, t] : f.params) {
+            if (n == "_ret") continue;
+            if (std::ranges::find(f.co_owned, n) != f.co_owned.end()) {
+                ClassId c = t.elem().cls;
+                std::string own = "_f->_own_" + n;
+                if (const auto& cp = p_.classes[c].copy)
+                    line(*cp + "(&" + own + ", " + n + ");");
+                else
+                    line(own + " = *" + n + ";");
+                line("_f->" + n + " = &" + own + ";");
+                if (p_.classes[c].dtor) line("cpp_co_keep(&_f->co, &" + own + ", " + dtor_fn(c) + ");");
+            } else {
+                line("_f->" + n + " = " + n + ";");
+            }
+        }
+        line("_f->co.value = &_f->_value;");
+        apply_init("(*_ret)",
+                   std::ranges::find(f.params, "_ret", &std::pair<std::string, Type>::first)->second.elem(),
+                   *f.co_make);
+        --indent_;
+        line("}");
+    }
+
     // ----- Lifetime ----------------------------------------------------------
 
     std::string dtor_call(const std::string& lv, ClassId c) const {
@@ -1492,12 +1696,19 @@ private:
     }
 
     void tstmt_decl(const TStmt& s) {
-        decl_stmt(s.name, s.ty, *s.init, s.vol, s.maybe_unused, s.align);
+        std::string name = s.name;
+        if (in_coroutine_) {  // a field of the frame: it survives the suspensions
+            name = "_f->" + co_fields_.at(&s);
+            co_names_.back()[s.name] = name;
+            apply_init(name, s.ty, *s.init);
+        } else {
+            decl_stmt(s.name, s.ty, *s.init, s.vol, s.maybe_unused, s.align);
+        }
         end_full_expr();
-        locals_.emplace_back(s.name, s.ty);
+        locals_.emplace_back(name, s.ty);
         if (s.destroy) {
-            scopes_.back().emplace_back(s.name, s.ty);
-            track(s.name, s.ty);
+            scopes_.back().emplace_back(name, s.ty);
+            track(name, s.ty);
         }
     }
 
@@ -1779,6 +1990,24 @@ private:
         } else {
             line("return;");
         }
+    }
+
+    /// `co_yield v;`: the value into the frame, suspend; the next resume continues at the label
+    void tstmt_yield(const TStmt& s) {
+        apply_init("_f->_value", s.ty, *s.init);
+        end_full_expr();
+        track("_f->_value", s.ty);
+        line("_co->state = " + s.name + ";");
+        line("return true;");
+        --indent_;
+        line("_co" + s.name + ":;");
+        ++indent_;
+        if (s.ty.is_class() && p_.classes[s.ty.cls].dtor) destroy_local("_f->_value", s.ty);
+    }
+
+    void tstmt_co_return(const TStmt&) {
+        destroy_scopes_from(0);
+        line("return false;");
     }
 
     void tstmt_return_class(const TStmt& s) {
@@ -2075,7 +2304,11 @@ private:
     // ----- Expression visitor (TExprVisitor): returns the C text ---------
 
     std::string texpr_lit(const TExprP& e) { return e->s; }
-    std::string texpr_var(const TExprP& e) { return e->s; }
+    std::string texpr_var(const TExprP& e) {
+        if (in_coroutine_)
+            if (auto f = co_lookup(e->s)) return *f;
+        return e->s;
+    }
 
     std::string texpr_deref(const TExprP& e) {
         if (e->a->kind == TKind::AddrOf) return expr(e->a->a);

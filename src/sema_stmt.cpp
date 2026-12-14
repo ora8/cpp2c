@@ -279,6 +279,11 @@ void Sema::throw_stmt(const ast::Expr& e, std::vector<TStmt>& out) {
 
 void Sema::stmt_try(const ast::Stmt& s, std::vector<TStmt>& out) {
     exceptions_ = true;
+    ++cx_.tries;
+    struct Leave {
+        int& n;
+        ~Leave() { --n; }
+    } leave{cx_.tries};
     TStmt t = stmt_of(TSK::Try);
     t.body = block(s.block.stmts);
     for (const ast::Catch& c : s.catches) {
@@ -449,7 +454,8 @@ void Sema::stmt_for_range(const ast::Stmt& s, std::vector<TStmt>& out) {
         e->b->ival = v->ty.len;
         auto_decl(end, std::move(e));
     } else if (v->ty.is_class()) {
-        bind_ref(range, v->ty, !v->lvalue || v->konst, v, span, s.e->span, t.init_stmts);
+        // `auto&& __range = e;`: a temporary is not `const` (`begin()` of a generator changes it)
+        bind_ref(range, v->ty, v->konst, v, span, s.e->span, t.init_stmts, true);
         for (const auto& [name, method] : {std::pair{begin, "begin"}, std::pair{end, "end"}}) {
             auto m = ast_node(ast::EK::Member, span);
             m->a = ast_name(range, span);
@@ -520,7 +526,25 @@ void Sema::stmt_continue(const ast::Stmt& s, std::vector<TStmt>& out) {
 
 void Sema::stmt_empty(const ast::Stmt&, std::vector<TStmt>&) {}
 
+void Sema::stmt_co_yield(const ast::Stmt& s, std::vector<TStmt>& out) {
+    if (!cx_.co_value) fail("`co_yield` outside of a coroutine", s.span);
+    if (cx_.tries > 0) fail("`co_yield` in a `try` block or handler is not supported", s.span);
+    TStmt t = stmt_of(TSK::Yield);
+    t.ty = *cx_.co_value;
+    TExprP v = expr(*s.e);  // as `T value = e;`
+    t.init = t.ty.is_class() ? ctor_init(t.ty.cls, {v}, false, s.e->span, true)
+                             : vi_expr(convert(v, t.ty, s.e->span));
+    t.name = std::to_string(++cx_.co_yields);
+    out.push_back(t);
+}
+
+void Sema::stmt_co_return(const ast::Stmt& s, std::vector<TStmt>& out) {
+    if (!cx_.co_value) fail("`co_return` outside of a coroutine", s.span);
+    out.push_back(stmt_of(TSK::CoReturn));
+}
+
 void Sema::stmt_return(const ast::Stmt& s, std::vector<TStmt>& out) {
+    if (cx_.co_value) fail("a coroutine ends with `co_return;`, not with `return`", s.span);
     if (cx_.auto_ret && !s.decls.empty()) fail("return type cannot be deduced from `{...}`", s.span);
     if (cx_.auto_ret && s.e) {
         // `auto`: the first `return` fixes the type (value without reference, array → pointer)
@@ -964,6 +988,61 @@ void mark_maybe_unused(std::vector<TStmt>& stmts, const std::set<std::string>& n
 
 }  // namespace
 
+/// Does the body contain `co_yield` or `co_return` (then the function is a coroutine)?
+static bool has_co(const std::vector<ast::StmtP>& stmts);
+static bool has_co(const ast::Stmt& s) {
+    if (s.kind == ast::SK::CoYield || s.kind == ast::SK::CoReturn) return true;
+    if (s.s1 && has_co(*s.s1)) return true;
+    if (s.s2 && has_co(*s.s2)) return true;
+    if (has_co(s.block.stmts)) return true;
+    for (const auto& c : s.catches)
+        if (has_co(c.body.stmts)) return true;
+    return false;
+}
+static bool has_co(const std::vector<ast::StmtP>& stmts) {
+    for (const auto& s : stmts)
+        if (s && has_co(*s)) return true;
+    return false;
+}
+
+/// A coroutine: its value type, the constructor of `std::generator` from the frame and the
+/// parameters that are copied into the frame.
+void Sema::coroutine_setup(FnId fid, TFunction& tf) {
+    const Func f = funcs_[fid];
+    Span span = f.def_span.value_or(f.span);
+    // functions and methods (also lambdas: `this` is a parameter, kept in the frame)
+    if (f.kind != FnKind::Free && f.kind != FnKind::Method)
+        fail("constructors and destructors cannot be coroutines", span);
+    if (tf.downcast_this) fail("a virtual method of a derived class cannot be a coroutine", span);
+    if (f.auto_ret) fail("a coroutine needs its return type (`std::generator<T>`), not `auto`", span);
+    const Type& r = f.ret;
+    if (!r.is_class() || !classes_[r.cls].tmpl || *classes_[r.cls].tmpl != "generator")
+        fail("coroutines are supported with the return type `std::generator<T>` only", span);
+    std::vector<TemplateValue> targs = flatten(classes_[r.cls].targs);
+    if (targs.empty() || !targs[0].is_type) fail("`std::generator<T>` expected", span);
+    Type value = targs[0].type;
+    if (value.is(TypeKind::Ref) || value.is_void())
+        fail("`std::generator<T>` with a reference or `void` as `T` is not supported", span);
+    std::optional<FnId> make;
+    for (FnId c : classes_[r.cls].ctors) {
+        const auto& ps = funcs_[c].params;
+        if (ps.size() == 1 && ps[0].ty.is(TypeKind::Ptr) && ps[0].ty.elem().is_void()) make = c;
+    }
+    if (!make) fail("`std::generator` has no constructor from its frame", span);
+    tf.coroutine = true;
+    tf.co_value = value;
+    tf.co_make = ctor_call(*make, {mk_text(TKind::Lit, "(void *)_f", Type::ptr(Type::void_(), false))}, span);
+    for (size_t i = 0; i < f.params.size(); ++i)
+        if (f.params[i].ty.is_class()) {
+            require_copyable(f.params[i].ty.cls, span);
+            tf.co_owned.push_back(tf.params[i + (tf.sret ? 1 : 0) + (f.cls && !f.is_static ? 1 : 0)].first);
+        }
+    if (value.is_class()) require_copyable(value.cls, span);
+    cx_.co_value = value;
+    exceptions_ = true;  // the objects of a suspended coroutine are kept in its frame (cpp_cl)
+    coroutines_ = true;
+}
+
 TFunction Sema::check_function(FnId fid) {
     struct Restore {
         std::set<std::string>& ref;
@@ -1065,6 +1144,7 @@ TFunction Sema::check_function_body(FnId fid) {
         for (auto& s : block(b.block->stmts)) tf.body.push_back(std::move(s));
         tf.epilogue = dtor_epilogue(*f.cls);
     } else {
+        if (has_co(b.block->stmts)) coroutine_setup(fid, tf);
         tf.body = block(b.block->stmts);
     }
     for (const auto& [l, sp] : cx_.gotos)

@@ -88,19 +88,23 @@ std::string stdout_of(const std::string& name, const std::string& src, const cpp
 bool have_gpp() { return run("g++ --version >/dev/null 2>&1").code == 0; }
 
 /// The same program with g++ (without optional copy elision, like cpp2c).
-std::string gpp_stdout(const std::string& name, const std::string& src, const std::string& include_dir = "") {
+/// `elide`: with g++'s copy elision (its `std::generator` crashes without it)
+std::string gpp_stdout(const std::string& name, const std::string& src, const std::string& include_dir = "",
+                       bool elide = false) {
     fs::path d = work_dir("gpp-" + name);
     write_file(d / "prog.cpp", src);
     std::string inc = include_dir.empty() ? "" : " -I " + quote(include_dir);
-    RunResult build = run("g++ -std=c++23 -fno-elide-constructors -w" + inc + " -o " +
-                          quote((d / "prog").string()) + " " + quote((d / "prog.cpp").string()) + " 2>&1");
+    RunResult build =
+        run(std::string("g++ -std=c++23 ") + (elide ? "" : "-fno-elide-constructors ") + "-w" + inc + " -o " +
+            quote((d / "prog").string()) + " " + quote((d / "prog.cpp").string()) + " 2>&1");
     if (build.code != 0) throw test::Failure{"  g++ rejects " + name + ":\n" + build.out};
     return run(quote((d / "prog").string())).out;
 }
 
 /// Checks that cpp2c and g++ produce the same output; returns it.
 /// `dir`: folder of the source file (for `#include "..."`).
-std::string like_gpp(const std::string& name, const std::string& src, const std::string& dir = "") {
+std::string like_gpp(const std::string& name, const std::string& src, const std::string& dir = "",
+                     bool elide = false) {
     cpp2c::CompileOptions opts;
     if (!dir.empty()) {
         opts.file_name = (fs::path(dir) / (name + ".cpp")).string();
@@ -108,7 +112,7 @@ std::string like_gpp(const std::string& name, const std::string& src, const std:
     }
     std::string got = stdout_of(name, src, opts);
     if (have_gpp()) {
-        std::string want = gpp_stdout(name, src, dir);
+        std::string want = gpp_stdout(name, src, dir, elide);
         if (got != want) {
             throw test::Failure{"  output of " + name + " differs from g++\n  cpp2c:\n" + got + "\n  g++:\n" + want};
         }
@@ -5371,6 +5375,259 @@ TEST(cerr_is_tied_to_cout) {
                           quote((d / "prog.c").string()) + " -lm 2>&1");
     CHECK_EQ(build.code, 0);
     CHECK_EQ(run(quote((d / "prog").string()) + " 2>&1").out, std::string("a\nb\nc\nd\ne\nf\n"));
+}
+
+TEST(generator_basics) {
+    like_gpp("generator_basics",
+             R"cpp(#include <generator>
+#include <iostream>
+#include <string>
+
+                   std::generator<int> count(int from, int n) {
+                       for (int i = 0; i < n; ++i) co_yield from + i;
+                   }
+
+                   std::generator<long> fib() {
+                       long a = 0, b = 1;
+                       while (true) {
+                           co_yield a;
+                           long t = a + b;
+                           a = b;
+                           b = t;
+                       }
+                   }
+
+                   int main() {
+                       for (int x : count(5, 4)) std::cout << x << ' ';
+                       std::cout << '\n';
+                       for (long f : fib()) {
+                           if (f > 100) break;
+                           std::cout << f << ' ';
+                       }
+                       std::cout << '\n';
+                   }
+             )cpp",
+             "", true);  // g++'s std::generator needs copy elision
+}
+
+TEST(generator_objects_destruction_exceptions) {
+    like_gpp("generator_objects_destruction_exceptions",
+             R"cpp(#include <generator>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+                   struct Noisy {
+                       std::string name;
+                       explicit Noisy(std::string n) : name(std::move(n)) { std::cout << "+" << name << ' '; }
+                       ~Noisy() { std::cout << "-" << name << ' '; }
+                   };
+
+                   std::generator<std::string> words(std::vector<std::string> list, std::string suffix) {
+                       for (const auto& w : list) co_yield w + suffix;
+                   }
+
+                   std::generator<int> guarded(int n) {
+                       Noisy outer("outer");
+                       for (int i = 0; i < n; ++i) {
+                           Noisy inner("in" + std::to_string(i));
+                           co_yield i;
+                       }
+                       if (n > 2) co_return;
+                       std::cout << "end ";
+                   }
+
+                   std::generator<int> evens(int limit) {
+                       for (int x : guarded(limit))
+                           if (x % 2 == 0) co_yield x * 10;
+                   }
+
+                   std::generator<char> classify(std::string s) {
+                       for (char c : s) {
+                           switch (c) {
+                               case 'a': co_yield 'A'; break;
+                               default: co_yield '.';
+                           }
+                       }
+                       int x = 1;
+                       {
+                           int x = 2;
+                           co_yield static_cast<char>('0' + x);
+                       }
+                       co_yield static_cast<char>('0' + x);
+                   }
+
+                   std::generator<int> failing() {
+                       co_yield 1;
+                       throw std::runtime_error("broken");
+                   }
+
+                   int main() {
+                       for (const std::string& w : words({"a", "b"}, "!")) std::cout << w << ' ';
+                       std::cout << '\n';
+                       for (int x : guarded(2)) std::cout << x << ' ';
+                       std::cout << '\n';
+                       for (int x : guarded(5)) {
+                           std::cout << x << ' ';
+                           if (x == 1) break;  // the suspended body is destroyed with the generator
+                       }
+                       std::cout << '\n';
+                       for (int x : evens(5)) std::cout << x << ' ';
+                       std::cout << '\n';
+                       for (char c : classify("xay")) std::cout << c;
+                       std::cout << '\n';
+                       {
+                           auto g = guarded(3);  // never started: nothing to destroy
+                       }
+                       std::cout << "unused\n";
+                       auto g = guarded(3);
+                       auto it = g.begin();
+                       std::cout << *it << ' ';
+                       ++it;
+                       std::cout << *it << ' ';
+                       auto moved = std::move(g);
+                       ++it;
+                       std::cout << *it << (it == moved.end()) << ' ';
+                       ++it;
+                       std::cout << (it == moved.end()) << '\n';
+                       try {
+                           for (int x : failing()) std::cout << x << ' ';
+                       } catch (const std::runtime_error& e) {
+                           std::cout << "caught " << e.what() << '\n';
+                       }
+                   }
+             )cpp",
+             "", true);  // g++'s std::generator needs copy elision
+}
+
+TEST(generator_recursion_try_structs) {
+    like_gpp("generator_recursion_try_structs",
+             R"cpp(#include <generator>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+                   struct Node {
+                       int value;
+                       std::unique_ptr<Node> left, right;
+                   };
+
+                   std::unique_ptr<Node> leaf(int v) {
+                       auto n = std::make_unique<Node>();
+                       n->value = v;
+                       return n;
+                   }
+
+                   // in-order traversal: a generator that iterates generators of itself
+                   std::generator<int> inorder(const Node* n) {
+                       if (!n) co_return;
+                       for (int x : inorder(n->left.get())) co_yield x;
+                       co_yield n->value;
+                       for (int x : inorder(n->right.get())) co_yield x;
+                   }
+
+                   struct Point {
+                       int x, y;
+                   };
+
+                   std::generator<Point> diagonal(int n) {
+                       for (int i = 0; i < n; ++i) {
+                           Point p{i, i * i};
+                           co_yield p;
+                       }
+                   }
+
+                   std::generator<int> safe_div(int a, int b) {
+                       int r = 0;
+                       try {
+                           if (b == 0) throw std::invalid_argument("zero");
+                           r = a / b;
+                       } catch (const std::invalid_argument& e) {
+                           std::cout << "[" << e.what() << "] ";
+                           r = -1;
+                       }
+                       co_yield r;
+                       co_yield r * 2;
+                   }
+
+                   std::generator<const char*> names() {
+                       const char* list[] = {"x", "y", "z"};
+                       for (const char* s : list) co_yield s;
+                   }
+
+                   int main() {
+                       Node root{4, nullptr, nullptr};
+                       root.left = leaf(2);
+                       root.left->left = leaf(1);
+                       root.left->right = leaf(3);
+                       root.right = leaf(6);
+                       root.right->right = leaf(7);
+                       for (int v : inorder(&root)) std::cout << v << ' ';
+                       std::cout << '\n';
+                       for (const Point& p : diagonal(4)) std::cout << '(' << p.x << ',' << p.y << ')';
+                       std::cout << '\n';
+                       for (int v : safe_div(9, 3)) std::cout << v << ' ';
+                       for (int v : safe_div(1, 0)) std::cout << v << ' ';
+                       std::cout << '\n';
+                       for (auto s : names()) std::cout << s;
+                       std::cout << '\n';
+                       std::generator<int> g = inorder(&root);
+                       int sum = 0;
+                       for (auto it = g.begin(); it != g.end(); ++it) sum += *it;
+                       std::cout << sum << '\n';
+                   }
+             )cpp",
+             "", true);  // g++'s std::generator needs copy elision
+}
+
+TEST(generator_methods_and_lambdas) {
+    like_gpp("generator_methods_and_lambdas",
+             R"cpp(#include <generator>
+#include <iostream>
+#include <string>
+#include <vector>
+
+                   class Inventory {
+                   public:
+                       void add(std::string item, int count) {
+                           items_.push_back(item);
+                           counts_.push_back(count);
+                       }
+                       std::generator<std::string> in_stock() const {
+                           for (size_t i = 0; i < items_.size(); ++i)
+                               if (counts_[i] > 0) co_yield items_[i] + "x" + std::to_string(counts_[i]);
+                       }
+                       static std::generator<int> range(int n) {
+                           for (int i = 0; i < n; ++i) co_yield i;
+                       }
+
+                   private:
+                       std::vector<std::string> items_;
+                       std::vector<int> counts_;
+                   };
+
+                   int main() {
+                       Inventory inv;
+                       inv.add("apple", 3);
+                       inv.add("pear", 0);
+                       inv.add("plum", 7);
+                       for (const auto& s : inv.in_stock()) std::cout << s << ' ';
+                       std::cout << '\n';
+                       for (int i : Inventory::range(3)) std::cout << i;
+                       std::cout << '\n';
+                       int step = 3;
+                       auto multiples = [step](int n) -> std::generator<int> {
+                           for (int i = 1; i <= n; ++i) co_yield i* step;
+                       };
+                       for (int m : multiples(4)) std::cout << m << ' ';
+                       std::cout << '\n';
+                   }
+             )cpp",
+             "", true);  // g++'s std::generator needs copy elision
 }
 
 TEST(any) {

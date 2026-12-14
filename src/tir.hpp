@@ -150,6 +150,9 @@ enum class TSK {
     Case,         // label: `case name:` (the value as C text), `default:` if name is empty
     Goto,         // goto name
     Label,        // name:
+    Yield,        // `co_yield`: the value (init, of type ty) is stored in the frame, the
+                  // coroutine suspends; name = number of the resume point
+    CoReturn,     // `co_return;` (also the end of the body): the coroutine is finished
 };
 
 struct TCatch;
@@ -226,6 +229,12 @@ struct TFunction {
     std::vector<TStmt> epilogue;  // runs after the body, also on `return`
     bool sret = false;
     bool is_main = false;
+    // a coroutine (`co_yield`): the function allocates its frame and returns the generator,
+    // the body runs in `<c_name>_resume`, see Gen::coroutine
+    bool coroutine = false;
+    Type co_value;                      // the type of the values (`T` of `generator<T>`)
+    VarInitP co_make;                   // constructs the generator from the frame `_f`
+    std::vector<std::string> co_owned;  // parameters of class type: copied into the frame
 };
 
 struct TProgram {
@@ -236,6 +245,7 @@ struct TProgram {
     std::vector<TFunction> functions;
     bool statics = false;            // static local objects: destroyed at the end of `main`
     bool exceptions = false;         // `throw` or `try` is used: the run time of exceptions is needed
+    bool coroutines = false;         // a coroutine (`std::generator`): their run time is needed
     std::vector<ExcType> exc_types;  // bases before derived classes
     std::set<ClassId> dyncasts;      // targets of `dynamic_cast`: a check function `cpp_dyncast_K` each
     std::string thread_entry;  // <thread>: the C name of `__thread_run` (the threads' run time is needed)

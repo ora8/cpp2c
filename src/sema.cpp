@@ -308,6 +308,11 @@ void Sema::add_builtins() {
         {"cpp_os_addr", {os}, vp, false},
         {"cpp_os_flush", {os}, Type::void_(), false},
         {"cpp_os_tie", {os}, Type::void_(), false},
+        // <generator>: the frame of a coroutine
+        {"cpp_co_resume", {vp}, Type::void_(), false},
+        {"cpp_co_done", {vp}, b, false},
+        {"cpp_co_value", {vp}, vp, false},
+        {"cpp_co_destroy", {vp}, Type::void_(), false},
     };
     list.insert(list.end(), fmt.begin(), fmt.end());
     for (auto& b : list) {
@@ -1685,6 +1690,7 @@ TProgram Sema::check_all() {
     for (ClassId id = 0; id < classes_.size(); ++id) prog.classes.push_back(layout(id));
     prog.class_order = class_order_;
     prog.exceptions = exceptions_;
+    prog.coroutines = coroutines_;
     if (auto t = free_fns_.find("__thread_run"); t != free_fns_.end() && !t->second.empty())
         prog.thread_entry = funcs_[t->second[0]].c_name;
     prog.dyncasts = dyncasts_;

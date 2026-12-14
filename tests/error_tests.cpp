@@ -98,7 +98,7 @@ TEST(type_errors) {
 }
 
 TEST(unsupported) {
-    expect("int main() { co_return; }", "`co_return` is not supported by this C++ subset");
+    expect("int main() { co_await 1; }", "`co_await` is not supported by this C++ subset");
     expect("#include <string>\nthread_local std::string s;\nint main() {}",
            "`thread_local` is only supported for numbers, pointers and arrays of numbers, not for `string`");
     expect("int f() { return 3; }\nint main() { thread_local int x = f(); return x; }",
@@ -376,7 +376,7 @@ TEST(multiple_errors_syntax) {
     // error at end of file: only one message
     CHECK_EQ(all_errors("int main() { return 0;").size(), 1u);
     // unsupported keywords: all at once
-    CHECK_EQ(all_errors("int main() { co_return; co_yield 1; }").size(), 2u);
+    CHECK_EQ(all_errors("int main() { co_await 1; asm(\"\"); }").size(), 2u);
 }
 
 TEST(multiple_errors_preprocessor) {
@@ -659,7 +659,7 @@ TEST(containers) {
         "#include <regex>\n",
         "<utility>, <any>, <array>, <atomic>, <barrier>, <bitset>, <chrono>, <condition_variable>, <deque>, "
         "<expected>, <flat_map>, <flat_set>, "
-        "<future>, <latch>, "
+        "<future>, <generator>, <latch>, "
         "<limits>, "
         "<list>, <map>, <mdspan>, <mutex>, <semaphore>, <set>, <shared_mutex>, "
         "<unordered_map>, "
@@ -794,6 +794,22 @@ TEST(span) {
            "no matching `operator<` for `S` and `S` (in the instantiation of `less<S>`)");
     expect("#include <flat_map>\nint main() { std::flat_multimap<int, int> m; m[1] = 2; }",
            "no matching `operator[]` for `flat_multimap<int, int, less<int>>` and `int`");
+    // <generator>: coroutines
+    expect("#include <generator>\nint f() { co_yield 1; }\nint main() { f(); }",
+           "coroutines are supported with the return type `std::generator<T>` only");
+    expect("#include <generator>\nstd::generator<int> f() { co_yield 1; return; }\nint main() {}",
+           "a coroutine ends with `co_return;`, not with `return`");
+    expect(
+        "#include <generator>\nstd::generator<int> f() { try { co_yield 1; } catch (...) {} }\nint main() {}",
+        "`co_yield` in a `try` block or handler is not supported");
+    expect("#include <generator>\nstd::generator<int> f() { co_return 5; }\nint main() {}",
+           "`co_return` with a value is not supported (a `std::generator` returns nothing)");
+    expect("int main() { co_yield 1; }",
+           "coroutines are supported with the return type `std::generator<T>` only");
+    expect(
+        "#include <generator>\nstd::generator<int> f() { co_yield 1; }\nint main() { auto a = f(); auto b = "
+        "a; }",
+        "`generator<int>` cannot be copied (its copy constructor is deleted)");
     // <flat_set>: the elements cannot be changed
     expect("#include <flat_set>\nint main() { std::flat_set<int> s{1}; *s.begin() = 2; }",
            "assignment to a `const` value");

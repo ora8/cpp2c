@@ -1,0 +1,72 @@
+// <generator> of cpp2c: `std::generator<T>` (C++23), written in the C++ subset that cpp2c
+// itself translates.
+//
+//   std::generator<int> count(int n) {
+//       for (int i = 0; i < n; ++i) co_yield i;
+//   }
+//   for (int x : count(3)) ...
+//
+// A function with `co_yield` is a coroutine: cpp2c puts its parameters and variables into a
+// frame on the heap; the body runs only while the generator is iterated, up to the next
+// `co_yield`. The generator owns the frame (it can be moved, not copied); destroyed before
+// the end, it destroys the objects of the suspended body.
+#pragma once
+
+template <typename T>
+class generator {
+public:
+    using value_type = T;
+    using reference = T&;
+
+    /// iterates the values; `++it` runs the body to the next `co_yield`
+    class iterator {
+    public:
+        using value_type = T;
+        using difference_type = long;
+
+        iterator() : co_(nullptr) {}
+        explicit iterator(void* co) : co_(co) {}
+        T& operator*() const { return *static_cast<T*>(cpp_co_value(co_)); }
+        T* operator->() const { return static_cast<T*>(cpp_co_value(co_)); }
+        iterator& operator++() {
+            cpp_co_resume(co_);
+            return *this;
+        }
+        void operator++(int) { cpp_co_resume(co_); }
+        /// against `end()` (the sentinel): is the body finished?
+        bool operator==(const iterator& other) const {
+            if (other.co_ == nullptr) return cpp_co_done(co_);
+            if (co_ == nullptr) return cpp_co_done(other.co_);
+            return co_ == other.co_;
+        }
+        bool operator!=(const iterator& other) const { return !(*this == other); }
+
+    private:
+        void* co_;
+    };
+
+    /// made by the coroutine: `co` is its frame
+    explicit generator(void* co) : co_(co) {}
+    generator(generator&& other) : co_(other.co_) { other.co_ = nullptr; }
+    generator(const generator&) = delete;
+    generator& operator=(generator&& other) {
+        if (this != &other) {
+            cpp_co_destroy(co_);
+            co_ = other.co_;
+            other.co_ = nullptr;
+        }
+        return *this;
+    }
+    generator& operator=(const generator&) = delete;
+    ~generator() { cpp_co_destroy(co_); }
+
+    /// starts the body (up to the first `co_yield`); a generator is iterated once
+    iterator begin() {
+        cpp_co_resume(co_);
+        return iterator(co_);
+    }
+    iterator end() { return iterator(); }
+
+private:
+    void* co_;
+};
