@@ -53,6 +53,7 @@ inline void __list_transfer(__list_node_base* pos, __list_node_base* first, __li
 template <typename T>
 class __list_iterator {
 public:
+    using reference = T&;  // what `*it` gives
     __list_iterator() : node_(nullptr) {}
     explicit __list_iterator(__list_node_base* n) : node_(n) {}
 
@@ -85,6 +86,7 @@ public:
 template <typename T>
 class __list_const_iterator {
 public:
+    using reference = const T&;  // what `*it` gives
     __list_const_iterator() : node_(nullptr) {}
     explicit __list_const_iterator(__list_node_base* n) : node_(n) {}
     __list_const_iterator(const __list_iterator<T>& it) : node_(it.node_) {}

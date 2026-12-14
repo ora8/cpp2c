@@ -13,6 +13,7 @@
 template <typename T>
 class __uset_iterator {
 public:
+    using reference = const T&;  // what `*it` gives
     __uset_iterator() : node_(nullptr) {}
     explicit __uset_iterator(__hash_node_base* n) : node_(n) {}
 

@@ -14,38 +14,42 @@
 
 #include <ranges>
 
+/// iterates the values; `++it` runs the body to the next `co_yield`
+template <typename T>
+class __generator_iterator {
+public:
+    using value_type = T;
+    using reference = T&;
+    using difference_type = long;
+
+    __generator_iterator() : co_(nullptr) {}
+    explicit __generator_iterator(void* co) : co_(co) {}
+    T& operator*() const { return *static_cast<T*>(cpp_co_value(co_)); }
+    T* operator->() const { return static_cast<T*>(cpp_co_value(co_)); }
+    __generator_iterator& operator++() {
+        cpp_co_resume(co_);
+        return *this;
+    }
+    void operator++(int) { cpp_co_resume(co_); }
+    /// against `end()` (the sentinel): is the body finished?
+    bool operator==(const __generator_iterator& other) const {
+        if (other.co_ == nullptr) return cpp_co_done(co_);
+        if (co_ == nullptr) return cpp_co_done(other.co_);
+        return co_ == other.co_;
+    }
+    bool operator!=(const __generator_iterator& other) const { return !(*this == other); }
+
+private:
+    void* co_;
+};
+
 template <typename T>
 class generator {
 public:
     using value_type = T;
     using reference = T&;
 
-    /// iterates the values; `++it` runs the body to the next `co_yield`
-    class iterator {
-    public:
-        using value_type = T;
-        using difference_type = long;
-
-        iterator() : co_(nullptr) {}
-        explicit iterator(void* co) : co_(co) {}
-        T& operator*() const { return *static_cast<T*>(cpp_co_value(co_)); }
-        T* operator->() const { return static_cast<T*>(cpp_co_value(co_)); }
-        iterator& operator++() {
-            cpp_co_resume(co_);
-            return *this;
-        }
-        void operator++(int) { cpp_co_resume(co_); }
-        /// against `end()` (the sentinel): is the body finished?
-        bool operator==(const iterator& other) const {
-            if (other.co_ == nullptr) return cpp_co_done(co_);
-            if (co_ == nullptr) return cpp_co_done(other.co_);
-            return co_ == other.co_;
-        }
-        bool operator!=(const iterator& other) const { return !(*this == other); }
-
-    private:
-        void* co_;
-    };
+    using iterator = __generator_iterator<T>;
 
     /// made by the coroutine: `co` is its frame
     explicit generator(void* co) : co_(co) {}

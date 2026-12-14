@@ -23,6 +23,7 @@ class deque;
 template <typename T>
 class __deque_iterator {
 public:
+    using reference = T&;  // what `*it` gives
     __deque_iterator() : d_(nullptr), i_(0) {}
     __deque_iterator(deque<T>* d, size_t i) : d_(d), i_(i) {}
 
@@ -72,6 +73,7 @@ public:
 template <typename T>
 class __deque_const_iterator {
 public:
+    using reference = const T&;  // what `*it` gives
     __deque_const_iterator() : d_(nullptr), i_(0) {}
     __deque_const_iterator(const deque<T>* d, size_t i) : d_(d), i_(i) {}
     __deque_const_iterator(const __deque_iterator<T>& it) : d_(it.d_), i_(it.i_) {}

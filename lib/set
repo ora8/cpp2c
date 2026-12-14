@@ -15,6 +15,7 @@
 template <typename T>
 class __set_iterator {
 public:
+    using reference = const T&;  // what `*it` gives
     __set_iterator() : node_(nullptr) {}
     explicit __set_iterator(__tree_node_base* n) : node_(n) {}
 

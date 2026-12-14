@@ -13,6 +13,7 @@
 template <typename K, typename V>
 class __umap_iterator {
 public:
+    using reference = pair<const K, V>&;  // what `*it` gives
     __umap_iterator() : node_(nullptr) {}
     explicit __umap_iterator(__hash_node_base* n) : node_(n) {}
 
@@ -36,6 +37,7 @@ public:
 template <typename K, typename V>
 class __umap_const_iterator {
 public:
+    using reference = const pair<const K, V>&;  // what `*it` gives
     __umap_const_iterator() : node_(nullptr) {}
     explicit __umap_const_iterator(__hash_node_base* n) : node_(n) {}
     __umap_const_iterator(const __umap_iterator<K, V>& it) : node_(it.node_) {}

@@ -15,6 +15,7 @@
 template <typename K, typename V>
 class __map_iterator {
 public:
+    using reference = pair<const K, V>&;  // what `*it` gives
     __map_iterator() : node_(nullptr) {}
     explicit __map_iterator(__tree_node_base* n) : node_(n) {}
 
@@ -47,6 +48,7 @@ public:
 template <typename K, typename V>
 class __map_const_iterator {
 public:
+    using reference = const pair<const K, V>&;  // what `*it` gives
     __map_const_iterator() : node_(nullptr) {}
     explicit __map_const_iterator(__tree_node_base* n) : node_(n) {}
     __map_const_iterator(const __map_iterator<K, V>& it) : node_(it.node_) {}

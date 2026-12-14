@@ -2106,7 +2106,11 @@ private:
         std::string d = (maybe_unused ? "CPP_UNUSED " : "") + alignas_c(align) +
                         decl(ty, (vol ? "volatile " : "") + name);
         if (ty.is_class() || (ty.is(TypeKind::Array) && init.kind == VIK::Expr)) {
-            line(d + ";");
+            // a class without data (a lambda without captures) has only `char _empty;`: set, so
+            // that copying it reads no uninitialized byte
+            const ClassLayout* k = ty.is_class() ? &p_.classes[ty.cls] : nullptr;
+            bool empty = k && k->fields.empty() && !k->base && !k->owns_vptr;
+            line(d + (empty ? " = {0};" : ";"));
             apply_init(name, ty, init);
         } else if (init.kind == VIK::Expr) {
             line(d + " = " + expr(init.e) + ";");

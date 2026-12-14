@@ -5752,6 +5752,73 @@ TEST(auto_forwarding_reference_binds_values) {
              )cpp");
 }
 
+TEST(views_filter) {
+    like_gpp("views_filter",
+             R"cpp(#include <generator>
+#include <iostream>
+#include <list>
+#include <map>
+#include <print>
+#include <ranges>
+#include <string>
+#include <vector>
+
+                   std::generator<int> naturals() {
+                       for (int i = 1;; ++i) co_yield i;
+                   }
+
+                   int main() {
+                       std::vector<int> v{5, 2, 8, 1, 9, 4};
+                       auto even = [](int x) { return x % 2 == 0; };
+                       for (int x : v | std::views::filter(even)) std::cout << x << ' ';
+                       std::cout << '\n';
+                       for (int& x : v | std::views::filter([](int x) { return x > 4; })) x *= 10;  // changes
+                                                                                                    // v
+                       for (int x : v) std::cout << x << ' ';
+                       std::cout << '\n';
+                       for (int x : std::views::filter(v, even)) std::cout << x << ' ';
+                       std::cout << '\n';
+                       for (int x : std::views::iota(1, 30) | std::views::filter([](int x) { return x % 7 == 0; }))
+                           std::cout << x << ' ';
+                       std::cout << '\n';
+                       auto threes = std::views::iota(1, 100) |
+                                     std::views::filter([](int x) { return x % 3 == 0; }) |
+                                     std::views::filter([](int x) { return x % 5 == 0; });
+                       for (int x : threes) std::cout << x << ' ';
+                       std::cout << '\n';
+                       size_t limit = 3;
+                       std::list<std::string> words{"a", "abcd", "xyz", "hello", "hi"};
+                       for (const std::string& w : words | std::views::filter([limit](const std::string& s) {
+                                                       return s.size() >= limit;
+                                                   }))
+                           std::cout << w << ' ';
+                       std::cout << '\n';
+                       std::map<std::string, int> ages{{"ann", 31}, {"bob", 17}, {"cy", 45}};
+                       for (const auto& [name, age] : ages | std::views::filter([](const auto& p) { return p.second >= 18; }))
+                           std::cout << name << '=' << age << ' ';
+                       std::cout << '\n';
+                       for (int x : naturals() | std::views::filter([](int x) { return x % 4 == 0; })) {
+                           if (x > 20) break;
+                           std::cout << x << ' ';
+                       }
+                       std::cout << '\n';
+                       for (int x : std::vector<int>{1, 2, 3, 4} | std::views::filter(even)) std::cout << x;
+                       std::cout << '\n';
+                       const std::vector<int> cv{10, 11, 12};
+                       for (int x : cv | std::views::filter(even)) std::cout << x << ' ';
+                       auto none = v | std::views::filter([](int x) { return x < 0; });
+                       std::cout << none.empty() << (v | std::views::filter(even)).empty() << '\n';
+                       std::println("{}", std::views::iota(1, 11) | std::views::filter(even));
+                       auto evens = v | std::views::filter(even);
+                       auto it = evens.begin();
+                       std::cout << *it << ' ';
+                       ++it;
+                       std::cout << *it << (it == evens.end()) << '\n';
+                   }
+             )cpp",
+             "", true);  // g++'s std::generator needs copy elision
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>
