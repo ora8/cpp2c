@@ -184,6 +184,10 @@ static CPP_UNUSED void cpp_ss_free(void *p) {
 
 static CPP_UNUSED FILE *cpp_ss_stream(void *p) { return ((struct cpp_sstream *)p)->out; }
 
+/* the identity of a stream and `flush` for the library (lib/syncstream) */
+static CPP_UNUSED void *cpp_os_addr(FILE *f) { return f; }
+static CPP_UNUSED void cpp_os_flush(FILE *f) { fflush(f); }
+
 static CPP_UNUSED char *cpp_ss_str(void *p) {
     struct cpp_sstream *s = p;
     fflush(s->out);
@@ -2365,6 +2369,7 @@ private:
                 line("fputc('\\n', " + s + ");");
                 line("fflush(" + s + ");");
                 break;
+            case PrintK::Flush: line("fflush(" + s + ");"); break;
         }
         return s;
     }

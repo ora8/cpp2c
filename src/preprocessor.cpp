@@ -479,6 +479,7 @@ private:
                          "<semaphore>, <set>, <shared_mutex>, "
                          "<unordered_map>, "
                          "<unordered_set>, <queue>, <ratio>, <stack>, <span>, <stop_token>, <string_view>, "
+                         "<syncstream>, "
                          "<thread>, "
                          "<tuple>, <variant> and "
                          "some C "

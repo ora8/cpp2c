@@ -165,7 +165,7 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
   `<array>`, `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<deque>`, `<expected>`, `<future>`, `<latch>`, `<limits>`,
   `<list>`, `<map>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<semaphore>`,
-  `<stack>`, `<span>`, `<stop_token>`, `<string_view>`, `<thread>`, `<tuple>` and `<variant>` come from cpp2c's
+  `<stack>`, `<span>`, `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` come from cpp2c's
   own library (see below). Other standard headers
   (`<ranges>`, `<regex>`, …) are reported as not supported.
 - `#pragma once` and classic include guards
@@ -851,6 +851,11 @@ try {
   thread's function, end the program (`terminate called …`); `join` of a thread that is not
   joinable throws `std::system_error`. The run time of exceptions is per thread (`_Thread_local`).
   The generated C uses `<pthread.h>` (glibc ≥ 2.34 needs no `-pthread`, older ones do).
+- `<syncstream>`: `osyncstream` (C++20) collects its output and writes it to the wrapped stream
+  in one piece on `emit()` and when it is destroyed (under a mutex, so the lines of several
+  threads do not interleave); `std::flush`/`std::endl` only request the flush, after
+  `std::emit_on_flush` they emit (`noemit_on_flush`), `std::flush_emit`. Not `get_wrapped`
+  (cpp2c has no `streambuf`), not movable
 - `std::jthread` (C++20, in `<thread>`): as `std::thread`, but its destructor requests the stop
   and joins; a function whose first parameter is a `std::stop_token` gets the jthread's token
   (`get_stop_source`, `get_stop_token`, `request_stop`). `<stop_token>`: `stop_source`
@@ -1093,7 +1098,8 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
 - `int`, `long`, `unsigned`, `char`, `bool`, `double`, …, pointers, arrays of numbers and pointers
 - `if`, `while`, `do … while`, `for`, range-based `for`, `break`, `continue`, `?:` (also with
   objects), `auto`, `auto&`, `static_cast`, C casts
-- `std::cout`/`std::cerr`/`std::clog` with `<<` and `std::endl`, `std::cin` (see above), `printf`, `snprintf`, some functions from
+- `std::cout`/`std::cerr`/`std::clog` with `<<`, `std::endl`, `std::flush` and manipulators
+  (`os << tab` with your own `std::ostream& tab(std::ostream&)`), `std::cin` (see above), `printf`, `snprintf`, some functions from
   `<cmath>`/`<cstdlib>`
 - `using namespace std;` and `std::` are accepted
 
@@ -1205,7 +1211,7 @@ Not supported: the standard library apart from `<string>`, `<vector>`, `<initial
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
 `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<deque>`, `<expected>`, `<future>`, `<latch>`, `<limits>`,
 `<list>`, `<map>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
-`<stop_token>`, `<string_view>`, `<thread>`, `<tuple>` and `<variant>` (no `<ranges>`,
+`<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` (no `<ranges>`,
 `<algorithm>`, …), the calendar and time zones of `<chrono>`,
 `thread_local` objects (classes) and `thread_local` with an initializer that is not constant,
 conversion of `std::reference_wrapper` to `T&` (use `get()`; thread arguments are unwrapped),

@@ -1,0 +1,106 @@
+// <syncstream> of cpp2c: `std::osyncstream` (C++20), written in the C++ subset that cpp2c
+// itself translates.
+//
+// An `osyncstream` collects its output in a string stream and writes it to the wrapped
+// stream in one piece when it is destroyed or on `emit()`, so that the lines of several
+// threads do not interleave. As in libstdc++, `emit()` holds a mutex while it writes (here
+// one for all streams). `std::flush` and `std::endl` only request that the wrapped stream be
+// flushed at the next `emit()`; after `std::emit_on_flush` they emit as well. The compiler
+// sends them to `__osync_flush` when this header is included; the open `osyncstream`s are
+// registered so that it can find the one whose buffer the stream is.
+#pragma once
+
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <vector>
+
+class osyncstream;
+
+mutex __osync_emit_mutex;     // held while one `osyncstream` writes to its stream
+mutex __osync_streams_mutex;  // protects `__osync_streams`
+vector<osyncstream*> __osync_streams;
+
+class osyncstream {
+public:
+    explicit osyncstream(ostream& os) : os_(os), emit_on_flush_(false), flush_pending_(false) {
+        lock_guard<mutex> g(__osync_streams_mutex);
+        __osync_streams.push_back(this);
+    }
+    osyncstream(const osyncstream&) = delete;
+    osyncstream& operator=(const osyncstream&) = delete;
+    /// writes what is left
+    ~osyncstream() {
+        emit();
+        lock_guard<mutex> g(__osync_streams_mutex);
+        for (size_t i = 0; i < __osync_streams.size(); ++i)
+            if (__osync_streams[i] == this) {
+                __osync_streams.erase(__osync_streams.begin() + static_cast<long>(i));
+                break;
+            }
+    }
+
+    /// writes the collected output to the wrapped stream in one piece (and flushes it, if a
+    /// flush was requested)
+    void emit() {
+        string text = buf_.str();
+        {
+            lock_guard<mutex> g(__osync_emit_mutex);
+            if (!text.empty()) os_ << text;
+            if (flush_pending_) cpp_os_flush(os_);
+        }
+        buf_.str("");
+        flush_pending_ = false;
+    }
+
+    /// the stream that `<<` writes to (used by the compiler)
+    ostream& __stream() { return buf_.__stream(); }
+    void __flush() {
+        flush_pending_ = true;
+        if (emit_on_flush_) emit();
+    }
+    void __set_emit_on_flush(bool on) { emit_on_flush_ = on; }
+
+private:
+    ostringstream buf_;
+    ostream& os_;
+    bool emit_on_flush_;
+    bool flush_pending_;
+};
+
+/// the `osyncstream` whose buffer `os` is, or `nullptr`
+inline osyncstream* __osync_find(ostream& os) {
+    lock_guard<mutex> g(__osync_streams_mutex);
+    for (osyncstream* s : __osync_streams)
+        if (cpp_os_addr(s->__stream()) == cpp_os_addr(os)) return s;
+    return nullptr;
+}
+
+/// `std::flush` and `std::endl` with <syncstream> (used by the compiler)
+inline ostream& __osync_flush(ostream& os) {
+    if (osyncstream* s = __osync_find(os))
+        s->__flush();
+    else
+        cpp_os_flush(os);
+    return os;
+}
+
+/// flushes and emits (for an `osyncstream`; otherwise only flushes)
+inline ostream& flush_emit(ostream& os) {
+    if (osyncstream* s = __osync_find(os)) {
+        s->__flush();
+        s->emit();
+    } else {
+        cpp_os_flush(os);
+    }
+    return os;
+}
+/// from now on, `std::flush` and `std::endl` emit
+inline ostream& emit_on_flush(ostream& os) {
+    if (osyncstream* s = __osync_find(os)) s->__set_emit_on_flush(true);
+    return os;
+}
+inline ostream& noemit_on_flush(ostream& os) {
+    if (osyncstream* s = __osync_find(os)) s->__set_emit_on_flush(false);
+    return os;
+}

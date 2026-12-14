@@ -4700,6 +4700,93 @@ TEST(functional_cast_with_conversion_operator) {
              )cpp");
 }
 
+TEST(osyncstream) {
+    like_gpp("osyncstream",
+             R"cpp(#include <iostream>
+#include <sstream>
+#include <string>
+#include <syncstream>
+#include <thread>
+#include <vector>
+
+                   int main() {
+                       // whole lines from 4 threads: each line comes out in one piece
+                       std::ostringstream out;
+                       {
+                           std::vector<std::thread> ts;
+                           for (int t = 0; t < 4; ++t)
+                               ts.emplace_back([&out, t] {
+                                   for (int i = 0; i < 50; ++i) {
+                                       std::osyncstream sync(out);
+                                       sync << "thread " << t << " line " << i << " "
+                                            << std::string(20, char('a' + t)) << '\n';
+                                   }
+                               });
+                           for (auto& t : ts) t.join();
+                       }
+                       std::istringstream in(out.str());
+                       std::string line;
+                       int lines = 0, bad = 0;
+                       while (std::getline(in, line)) {
+                           ++lines;
+                           std::istringstream ls(line);
+                           std::string word, tail;
+                           int t = -1, i = -1;
+                           ls >> word >> t >> word >> i >> tail;
+                           if (tail != std::string(20, char('a' + t))) ++bad;
+                       }
+                       std::cout << lines << " lines, " << bad << " broken\n";
+
+                       // nothing is written before emit() or the end
+                       std::ostringstream target;
+                       {
+                           std::osyncstream s(target);
+                           s << "one " << 1;
+                           std::cout << "[" << target.str() << "] ";
+                           s.emit();
+                           std::cout << "[" << target.str() << "] ";
+                           s << " two" << std::endl;  // endl only requests the flush
+                           std::cout << "[" << target.str() << "] ";
+                           s << std::emit_on_flush << "three" << std::flush;
+                           std::cout << "[" << target.str() << "] ";
+                           s << std::noemit_on_flush << "four\n" << std::flush;
+                           std::cout << "[" << target.str() << "] ";
+                           s << "five\n" << std::flush_emit;
+                           std::cout << "[" << target.str() << "] ";
+                           s << "six\n";
+                           std::cout << "\n";
+                       }
+                       std::cout << "[" << target.str() << "]\n";
+
+                       std::osyncstream(std::cout) << "temporary " << 42 << std::endl;
+                       std::cout << "plain" << std::flush_emit << std::endl;
+                   }
+             )cpp");
+}
+
+TEST(stream_manipulators_and_flush) {
+    like_gpp("stream_manipulators_and_flush",
+             R"cpp(#include <iostream>
+#include <sstream>
+
+                   std::ostream& tab(std::ostream& os) {
+                       return os << "\t";
+                   }
+                   std::ostream& stars(std::ostream& os) {
+                       for (int i = 0; i < 3; ++i) os << '*';
+                       return os;
+                   }
+
+                   int main() {
+                       std::cout << "a" << tab << "b" << std::flush << stars << "\n";
+                       std::ostringstream ss;
+                       ss << stars << 1 << tab << 2 << std::flush;
+                       std::cout << ss.str() << std::endl;
+                       std::cerr << "err" << std::flush << tab << "x\n";
+                   }
+             )cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

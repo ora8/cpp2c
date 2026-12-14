@@ -2209,9 +2209,40 @@ TExprP Sema::binary(BinOp op, const ast::Expr& l, const ast::Expr& r, Span span)
     if (op == BinOp::Shl && lv->ty.is(TypeKind::Ostream)) {
         auto print = mk(TKind::Print, Type::ostream());
         print->a = lv;
+        // with <syncstream>, `std::endl` and `std::flush` go through `__osync_flush`, which
+        // knows whether the stream is the buffer of an `osyncstream`
+        auto sync_flush = [&](TExprP s) -> TExprP {
+            auto it = free_fns_.find("__osync_flush");
+            if (it == free_fns_.end()) return nullptr;
+            return make_call(resolve(it->second, nullptr, {s}, "__osync_flush", span), nullptr, {s}, false,
+                             span);
+        };
         if (r.kind == EK::Name && r.s1 == "endl" && !lookup_local("endl")) {
             print->print = PrintK::Endl;
+            if (free_fns_.count("__osync_flush")) {
+                print->print = PrintK::Str;
+                print->s = "\n";
+                return sync_flush(print);
+            }
             return print;
+        }
+        if (r.kind == EK::Name && r.s1 == "flush" && !lookup_local("flush") &&
+            !free_fns_.count(find_ns("flush"))) {
+            if (TExprP f = sync_flush(lv)) return f;
+            print->print = PrintK::Flush;
+            return print;
+        }
+        // a manipulator: `os << tab` with `std::ostream& tab(std::ostream&)` is `tab(os)`
+        if (r.kind == EK::Name && !lookup_local(r.s1)) {
+            auto it = free_fns_.find(find_ns(r.s1));
+            if (it != free_fns_.end() && std::ranges::any_of(it->second, [&](FnId f) {
+                    const auto& ps = funcs_[f].params;
+                    return ps.size() == 1 && ps[0].ty.is(TypeKind::Ref) &&
+                           ps[0].ty.elem().is(TypeKind::Ostream);
+                })) {
+                std::vector<TExprP> args{lv};
+                return make_call(resolve(it->second, nullptr, args, r.s1, span), nullptr, args, false, span);
+            }
         }
         if (r.kind == EK::Name && (r.s1 == "boolalpha" || r.s1 == "noboolalpha") && !lookup_local(r.s1)) {
             print->print = PrintK::BoolAlpha;

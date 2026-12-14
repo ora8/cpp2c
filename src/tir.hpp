@@ -75,6 +75,7 @@ enum class PrintK {
     Fmt,
     Str,
     Endl,
+    Flush,      // `std::flush`
     Bool,       // b: a `bool` (`1`/`0`, or `true`/`false` after `std::boolalpha`)
     BoolAlpha,  // `std::boolalpha` (flag) or `std::noboolalpha`
 };

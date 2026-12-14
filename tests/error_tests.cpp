@@ -664,7 +664,8 @@ TEST(containers) {
         "<list>, <map>, <mutex>, <semaphore>, <set>, <shared_mutex>, "
         "<unordered_map>, "
         "<unordered_set>, "
-        "<queue>, <ratio>, <stack>, <span>, <stop_token>, <string_view>, <thread>, <tuple>, <variant> and "
+        "<queue>, <ratio>, <stack>, <span>, <stop_token>, <string_view>, <syncstream>, <thread>, <tuple>, "
+        "<variant> and "
         "some C headers");
     expect(
         "#include <unordered_set>\nstruct P { int x; };\nint main() { std::unordered_set<P> s; "
@@ -788,6 +789,13 @@ TEST(span) {
            "the template arguments of `S` cannot be deduced from (int, double)");
     expect("template <typename T>\nstruct S { S(T a) {} };\nS(int) -> int;\nint main() {}",
            "a deduction guide must end in `-> S<...>`");
+    // <syncstream>
+    expect(
+        "#include <iostream>\n#include <syncstream>\nint main() { std::osyncstream a(std::cout); "
+        "std::osyncstream b = a; }",
+        "`osyncstream` cannot be copied (its copy constructor is deleted)");
+    expect("#include <syncstream>\nint main() { int x = 0; std::osyncstream s(x); }",
+           "no matching overload of `osyncstream` for (int)");
     // std::atomic_ref
     expect("#include <atomic>\nstruct P { int a; };\nint main() { P p; std::atomic_ref<P> r(p); }",
            "static assertion failed: cpp2c's std::atomic_ref<T> needs a number, bool, enum or pointer type");

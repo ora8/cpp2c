@@ -305,6 +305,8 @@ void Sema::add_builtins() {
         {"cpp_fmt_bool", {os, cstr, ul, b}, Type::void_(), false},
         {"cpp_fmt_double", {os, cstr, ul, d}, Type::void_(), false},
         {"cpp_fmt_fail", {cstr}, Type::void_(), false},
+        {"cpp_os_addr", {os}, vp, false},
+        {"cpp_os_flush", {os}, Type::void_(), false},
     };
     list.insert(list.end(), fmt.begin(), fmt.end());
     for (auto& b : list) {
