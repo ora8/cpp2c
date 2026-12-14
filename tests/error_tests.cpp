@@ -658,7 +658,7 @@ TEST(containers) {
     expect(
         "#include <regex>\n",
         "<utility>, <any>, <array>, <atomic>, <barrier>, <bitset>, <chrono>, <condition_variable>, <deque>, "
-        "<expected>, <flat_map>, "
+        "<expected>, <flat_map>, <flat_set>, "
         "<future>, <latch>, "
         "<limits>, "
         "<list>, <map>, <mdspan>, <mutex>, <semaphore>, <set>, <shared_mutex>, "
@@ -794,6 +794,9 @@ TEST(span) {
            "no matching `operator<` for `S` and `S` (in the instantiation of `less<S>`)");
     expect("#include <flat_map>\nint main() { std::flat_multimap<int, int> m; m[1] = 2; }",
            "no matching `operator[]` for `flat_multimap<int, int, less<int>>` and `int`");
+    // <flat_set>: the elements cannot be changed
+    expect("#include <flat_set>\nint main() { std::flat_set<int> s{1}; *s.begin() = 2; }",
+           "assignment to a `const` value");
     // <mdspan>, `m[i, j]`
     expect("#include <mdspan>\nint main() { int a[6] = {}; std::mdspan m(a, 2, 3); m[0, 0, 0] = 1; }",
            "no matching `operator[]` for `mdspan<int, extents<unsigned long, 18446744073709551615, "

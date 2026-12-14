@@ -5216,6 +5216,65 @@ TEST(brace_list_overloads_const_pointer_difference_unused_catch) {
              )cpp");
 }
 
+TEST(flat_set) {
+    like_gpp("flat_set",
+             R"cpp(#include <flat_set>
+#include <functional>
+#include <iostream>
+#include <string>
+#include <vector>
+
+                   template <typename S>
+                   void show(const S& s) {
+                       for (const auto& x : s) std::cout << x << ' ';
+                       std::cout << "(" << s.size() << ")\n";
+                   }
+
+                   int main() {
+                       std::flat_set<int> s{5, 1, 4, 1, 3};
+                       show(s);
+                       auto [it, ok] = s.insert(2);
+                       std::cout << *it << ok << " " << s.insert(4).second << " " << *s.emplace(9).first << "\n";
+                       s.insert({7, 0, 7});
+                       show(s);
+                       std::cout << s.contains(3) << s.contains(6) << s.count(7) << " "
+                                 << (s.find(6) == s.end()) << " " << *s.lower_bound(6) << " "
+                                 << *s.upper_bound(7) << " " << (s.end() - s.begin()) << "\n";
+                       std::cout << s.erase(4) << s.erase(42) << " " << *s.erase(s.find(0)) << " ";
+                       show(s);
+                       for (auto r = s.rbegin(); r != s.rend(); ++r) std::cout << *r << ' ';
+                       std::cout << "\n";
+                       std::cout << std::erase_if(s, [](int x) { return x % 2 == 0; }) << " ";
+                       show(s);
+
+                       std::vector<std::string> words{"pear", "apple", "fig", "apple"};
+                       std::flat_set<std::string> ws(words);
+                       show(ws);
+                       std::flat_set<std::string, std::greater<std::string>> desc(words.begin(), words.end());
+                       show(desc);
+                       std::flat_set ded{2.5, 1.5};
+                       show(ded);
+                       std::vector<int> v = std::move(s).extract();
+                       std::cout << s.empty() << v.size() << v[0] << " ";
+                       s.replace(std::move(v));
+                       std::flat_set<int> same(std::sorted_unique, {1, 3, 5, 7, 9});
+                       std::cout << (s == same) << (s != same) << " ";
+                       auto [lo, hi] = same.equal_range(5);
+                       std::cout << (hi - lo) << *lo << " " << same.key_comp()(1, 2) << "\n";
+
+                       std::flat_multiset<int> ms{3, 1, 3, 2};
+                       ms.insert(3);
+                       ms.emplace(0);
+                       show(ms);
+                       std::cout << ms.count(3) << " " << (ms.find(3) - ms.begin()) << " " << ms.erase(3) << " ";
+                       show(ms);
+                       std::flat_set<int> a{1}, b{2, 3};
+                       a.swap(b);
+                       std::cout << a.size() << b.size() << "\n";
+                   }
+             )cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

@@ -574,8 +574,16 @@ std::optional<int> Sema::brace_rank(const TExprP& e, const Type& to) const {
         return std::ranges::all_of(e->args,
                                    [&](const auto& a) { return rank(a.e, targs[0].type).has_value(); });
     };
-    if (k.tmpl && *k.tmpl == "initializer_list")
-        return list_elems_ok(t) ? std::optional<int>(3) : std::nullopt;
+    // to `initializer_list<T>` itself: the worst conversion of an element, no user-defined one as
+    // to another class (`f(sorted_unique, {1, 2})` takes the list, not a `vector`)
+    if (k.tmpl && *k.tmpl == "initializer_list") {
+        if (!list_elems_ok(t)) return std::nullopt;
+        std::vector<TemplateValue> targs = flatten(k.targs);
+        int worst = 0;
+        if (!targs.empty() && targs[0].is_type)
+            for (const auto& a : e->args) worst = std::max(worst, *rank(a.e, targs[0].type));
+        return std::min(worst, 2);
+    }
     if (k.aggregate) return n <= k.fields.size() ? std::optional<int>(3) : std::nullopt;
     for (FnId f : k.ctors) {
         const Func& fn = funcs_[f];

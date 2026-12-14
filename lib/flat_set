@@ -1,0 +1,296 @@
+// <flat_set> of cpp2c: `std::flat_set<K, Compare>` and `std::flat_multiset` (C++23), written
+// in the C++ subset that cpp2c itself translates.
+//
+// As in the standard library, the elements are kept in one sorted `vector`; lookups are
+// binary searches, insertions and erasures move the elements behind them. The iterators are
+// those of the vector (pointers to `const K`: the elements cannot be changed). Iterators are
+// invalidated by every insertion and erasure.
+#pragma once
+
+#include <bits/flat_tree>
+#include <bits/reverse_iterator>
+#include <functional>
+#include <initializer_list>
+#include <utility>
+#include <vector>
+
+/// the common part of `flat_set` (`Multi` false) and `flat_multiset`
+template <typename K, typename Compare, bool Multi>
+class __flat_set_base {
+public:
+    using key_type = K;
+    using value_type = K;
+    using key_compare = Compare;
+    using value_compare = Compare;
+    using reference = K&;
+    using const_reference = const K&;
+    using size_type = size_t;
+    using difference_type = long;
+    using iterator = const K*;
+    using const_iterator = const K*;
+    using reverse_iterator = __reverse_iterator<const K*>;
+    using const_reverse_iterator = __reverse_iterator<const K*>;
+    using container_type = vector<K>;
+
+    size_t size() const { return keys_.size(); }
+    bool empty() const { return keys_.size() == 0; }
+    size_t max_size() const { return static_cast<size_t>(-1) / sizeof(K); }
+
+    const K* begin() const { return keys_.data(); }
+    const K* end() const { return keys_.data() + keys_.size(); }
+    const K* cbegin() const { return begin(); }
+    const K* cend() const { return end(); }
+    __reverse_iterator<const K*> rbegin() const { return __reverse_iterator<const K*>(end()); }
+    __reverse_iterator<const K*> rend() const { return __reverse_iterator<const K*>(begin()); }
+    __reverse_iterator<const K*> crbegin() const { return rbegin(); }
+    __reverse_iterator<const K*> crend() const { return rend(); }
+
+    key_compare key_comp() const { return comp_; }
+    value_compare value_comp() const { return comp_; }
+
+    const K* find(const K& key) const {
+        size_t i = lower(key);
+        return i < keys_.size() && !comp_(key, keys_[i]) ? keys_.data() + i : end();
+    }
+    size_t count(const K& key) const { return upper(key) - lower(key); }
+    bool contains(const K& key) const {
+        size_t i = lower(key);
+        return i < keys_.size() && !comp_(key, keys_[i]);
+    }
+    const K* lower_bound(const K& key) const { return keys_.data() + lower(key); }
+    const K* upper_bound(const K& key) const { return keys_.data() + upper(key); }
+    pair<const K*, const K*> equal_range(const K& key) const {
+        return pair<const K*, const K*>(keys_.data() + lower(key), keys_.data() + upper(key));
+    }
+
+    /// returns the element after the erased one
+    const K* erase(const K* pos) {
+        size_t i = static_cast<size_t>(pos - keys_.data());
+        keys_.erase(keys_.data() + i);
+        return keys_.data() + i;
+    }
+    const K* erase(const K* first, const K* last) {
+        size_t i = static_cast<size_t>(first - keys_.data());
+        for (long n = last - first; n > 0; --n) keys_.erase(keys_.data() + i);
+        return keys_.data() + i;
+    }
+    /// the number of erased elements
+    size_t erase(const K& key) {
+        size_t lo = lower(key);
+        size_t n = upper(key) - lo;
+        for (size_t k = 0; k < n; ++k) keys_.erase(keys_.data() + lo);
+        return n;
+    }
+    void clear() { keys_.clear(); }
+
+    /// moves the container out; the set is empty afterwards
+    vector<K> extract() {
+        vector<K> c = move(keys_);
+        keys_.clear();
+        return c;
+    }
+    /// takes a container that is already sorted (without duplicates for `flat_set`)
+    void replace(vector<K>&& keys) { keys_ = move(keys); }
+
+    const vector<K>& __keys() const { return keys_; }
+
+protected:
+    __flat_set_base() : comp_() {}
+    explicit __flat_set_base(const Compare& c) : comp_(c) {}
+
+    /// sorts (stable) and, for `flat_set`, keeps the first of equal elements
+    void sort_unique() {
+        vector<size_t> idx = __flat_order(keys_, comp_);
+        vector<K> ks;
+        for (size_t j = 0; j < idx.size(); ++j) {
+            const K& k = keys_[idx[j]];
+            if (!Multi && ks.size() > 0 && !comp_(ks[ks.size() - 1], k)) continue;
+            ks.push_back(k);
+        }
+        keys_ = move(ks);
+    }
+    /// the first index whose key is not less than `key` / greater than `key`
+    size_t lower(const K& key) const {
+        size_t lo = 0, hi = keys_.size();
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (comp_(keys_[mid], key))
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        return lo;
+    }
+    size_t upper(const K& key) const {
+        size_t lo = 0, hi = keys_.size();
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (comp_(key, keys_[mid]))
+                hi = mid;
+            else
+                lo = mid + 1;
+        }
+        return lo;
+    }
+    const K* insert_at(size_t i, const K& key) {
+        keys_.insert(keys_.data() + i, key);
+        return keys_.data() + i;
+    }
+
+    vector<K> keys_;
+    Compare comp_;
+};
+
+template <typename K, typename Compare = less<K>>
+class flat_set : public __flat_set_base<K, Compare, false> {
+public:
+    using iterator = const K*;
+
+    flat_set() {}
+    explicit flat_set(const Compare& c) : __flat_set_base<K, Compare, false>(c) {}
+    /// sorts the container; of equal elements the first one stays
+    explicit flat_set(vector<K> keys) {
+        this->keys_ = move(keys);
+        this->sort_unique();
+    }
+    flat_set(sorted_unique_t, vector<K> keys) { this->keys_ = move(keys); }
+    flat_set(initializer_list<K> list) {
+        for (const K& k : list) this->keys_.push_back(k);
+        this->sort_unique();
+    }
+    flat_set(sorted_unique_t, initializer_list<K> list) {
+        for (const K& k : list) this->keys_.push_back(k);
+    }
+    /// the elements of `[first, last)`, sorted
+    template <typename It>
+        requires requires(It i) {
+            *i;
+            ++i;
+        } && (!__is_same(It, K))
+    flat_set(It first, It last) {
+        for (; first != last; ++first) this->keys_.push_back(*first);
+        this->sort_unique();
+    }
+
+    /// inserts if the element is new; the iterator refers to the element
+    pair<const K*, bool> insert(const K& key) {
+        size_t i = this->lower(key);
+        if (i < this->keys_.size() && !this->comp_(key, this->keys_[i]))
+            return pair<const K*, bool>(this->keys_.data() + i, false);
+        return pair<const K*, bool>(this->insert_at(i, key), true);
+    }
+    void insert(initializer_list<K> list) {
+        for (const K& k : list) insert(k);
+    }
+    template <typename It>
+        requires requires(It i) {
+            *i;
+            ++i;
+        } && (!__is_same(It, K))
+    void insert(It first, It last) {
+        for (; first != last; ++first) insert(*first);
+    }
+    template <typename... Args>
+    pair<const K*, bool> emplace(Args... args) {
+        return insert(K(args...));
+    }
+
+    void swap(flat_set& other) { this->keys_.swap(other.keys_); }
+};
+
+template <typename K, typename Compare = less<K>>
+class flat_multiset : public __flat_set_base<K, Compare, true> {
+public:
+    using iterator = const K*;
+
+    flat_multiset() {}
+    explicit flat_multiset(const Compare& c) : __flat_set_base<K, Compare, true>(c) {}
+    /// sorts the container (equal elements keep their order)
+    explicit flat_multiset(vector<K> keys) {
+        this->keys_ = move(keys);
+        this->sort_unique();
+    }
+    flat_multiset(sorted_equivalent_t, vector<K> keys) { this->keys_ = move(keys); }
+    flat_multiset(initializer_list<K> list) {
+        for (const K& k : list) this->keys_.push_back(k);
+        this->sort_unique();
+    }
+
+    /// always inserts, after the equal elements
+    const K* insert(const K& key) { return this->insert_at(this->upper(key), key); }
+    void insert(initializer_list<K> list) {
+        for (const K& k : list) insert(k);
+    }
+    template <typename... Args>
+    const K* emplace(Args... args) {
+        return insert(K(args...));
+    }
+
+    void swap(flat_multiset& other) { this->keys_.swap(other.keys_); }
+};
+
+template <typename K, typename C>
+bool operator==(const flat_set<K, C>& a, const flat_set<K, C>& b) {
+    return a.__keys() == b.__keys();
+}
+template <typename K, typename C>
+bool operator!=(const flat_set<K, C>& a, const flat_set<K, C>& b) {
+    return !(a == b);
+}
+template <typename K, typename C>
+bool operator==(const flat_multiset<K, C>& a, const flat_multiset<K, C>& b) {
+    return a.__keys() == b.__keys();
+}
+template <typename K, typename C>
+bool operator!=(const flat_multiset<K, C>& a, const flat_multiset<K, C>& b) {
+    return !(a == b);
+}
+
+template <typename K, typename C>
+void swap(flat_set<K, C>& a, flat_set<K, C>& b) {
+    a.swap(b);
+}
+template <typename K, typename C>
+void swap(flat_multiset<K, C>& a, flat_multiset<K, C>& b) {
+    a.swap(b);
+}
+
+/// erases the elements for which `pred(element)` is true; returns their number
+template <typename K, typename C, typename Pred>
+size_t erase_if(flat_set<K, C>& s, Pred pred) {
+    size_t n = 0;
+    for (const K* it = s.begin(); it != s.end();) {
+        if (pred(*it)) {
+            it = s.erase(it);
+            ++n;
+        } else {
+            ++it;
+        }
+    }
+    return n;
+}
+template <typename K, typename C, typename Pred>
+size_t erase_if(flat_multiset<K, C>& s, Pred pred) {
+    size_t n = 0;
+    for (const K* it = s.begin(); it != s.end();) {
+        if (pred(*it)) {
+            it = s.erase(it);
+            ++n;
+        } else {
+            ++it;
+        }
+    }
+    return n;
+}
+
+// deduction guides: `std::flat_set s(v);`, `std::flat_set s{3, 1, 2};`
+template <typename K>
+flat_set(vector<K>) -> flat_set<K>;
+template <typename K>
+flat_set(sorted_unique_t, vector<K>) -> flat_set<K>;
+template <typename K>
+flat_set(initializer_list<K>) -> flat_set<K>;
+template <typename K>
+flat_multiset(vector<K>) -> flat_multiset<K>;
+template <typename K>
+flat_multiset(initializer_list<K>) -> flat_multiset<K>;

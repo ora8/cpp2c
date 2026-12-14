@@ -9,21 +9,13 @@
 // arguments). Iterators are invalidated by every insertion and erasure.
 #pragma once
 
+#include <bits/flat_tree>
 #include <bits/reverse_iterator>
 #include <functional>
 #include <initializer_list>
 #include <stdexcept>
 #include <utility>
 #include <vector>
-
-struct sorted_unique_t {
-    explicit sorted_unique_t() {}
-};
-const sorted_unique_t sorted_unique = sorted_unique_t();
-struct sorted_equivalent_t {
-    explicit sorted_equivalent_t() {}
-};
-const sorted_equivalent_t sorted_equivalent = sorted_equivalent_t();
 
 /// `*it` of a flat map: a key and its value (`V` is `const X` for a `const_iterator`)
 template <typename K, typename V>
@@ -135,32 +127,6 @@ private:
     const K* k_;
     V* v_;
 };
-
-/// the order of the elements `0..n-1` by their keys, stable (merge sort)
-template <typename K, typename Compare>
-vector<size_t> __flat_order(const vector<K>& keys, const Compare& comp) {
-    size_t n = keys.size();
-    vector<size_t> idx(n);
-    vector<size_t> tmp(n);
-    for (size_t i = 0; i < n; ++i) idx[i] = i;
-    for (size_t width = 1; width < n; width *= 2) {
-        for (size_t lo = 0; lo < n; lo += 2 * width) {
-            size_t mid = lo + width < n ? lo + width : n;
-            size_t hi = lo + 2 * width < n ? lo + 2 * width : n;
-            size_t a = lo, b = mid, out = lo;
-            while (a < mid && b < hi) {
-                if (comp(keys[idx[b]], keys[idx[a]]))
-                    tmp[out++] = idx[b++];
-                else
-                    tmp[out++] = idx[a++];
-            }
-            while (a < mid) tmp[out++] = idx[a++];
-            while (b < hi) tmp[out++] = idx[b++];
-        }
-        idx.swap(tmp);
-    }
-    return idx;
-}
 
 /// the common part of `flat_map` (`Multi` false) and `flat_multimap`
 template <typename K, typename V, typename Compare, bool Multi>

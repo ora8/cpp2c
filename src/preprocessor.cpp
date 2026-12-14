@@ -473,7 +473,7 @@ private:
                          "<initializer_list>, <sstream>, <format>, <print>, <functional>, <optional>, "
                          "<memory>, <utility>, <any>, <array>, <atomic>, <barrier>, <bitset>, <chrono>, "
                          "<condition_variable>, "
-                         "<deque>, <expected>, <flat_map>, <future>, <latch>, <limits>, "
+                         "<deque>, <expected>, <flat_map>, <flat_set>, <future>, <latch>, <limits>, "
                          "<list>, <map>, <mdspan>, <mutex>, "
                          "<semaphore>, <set>, <shared_mutex>, "
                          "<unordered_map>, "
