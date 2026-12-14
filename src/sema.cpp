@@ -1037,7 +1037,7 @@ FnId Sema::declare_method(ClassId id, const ast::FuncDecl& f, Access access) {
     }
     if (f.name.is_operator) {
         const std::string& op = f.name.name;
-        bool ok = op == "()"                                                                 ? true
+        bool ok = op == "()" || op == "[]" ? !(op == "[]" && params.empty())  // `[]`: several since C++23
                   : (op == "!" || op == "~" || op == " bool" || op == " cast" || op == "->") ? params.empty()
                   : (op == "-" || op == "+" || op == "*") ? params.size() <= 1
                   : (op == "++" || op == "--")  // prefix `operator++()`, postfix `operator++(int)`

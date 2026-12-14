@@ -356,7 +356,10 @@ struct Subst {
             auto it = s.b.find(e.s1);
             if (it != s.b.end() && !it->second.is_type) {
                 if (it->second.is_pack) unexpanded(e.s1, e.span);
-                if (it->second.type.is_enum()) {  // a value of an enum parameter keeps its type
+                // a value of an enum parameter keeps its type, an unsigned one as well
+                // (`size_t... E` with `dynamic_extent`: not `-1`, which is an `int`)
+                if (it->second.type.is_enum() ||
+                    (it->second.type.is_integer() && is_unsigned(it->second.type.prim))) {
                     auto c = make_arena_unique<Expr>();
                     c->kind = EK::Cast;
                     c->span = e.span;
@@ -1367,7 +1370,7 @@ std::string Sema::template_display(const std::string& name, const std::vector<Te
         if (i) d += ", ";
         if (vals[i].is_type)
             d += (vals[i].konst ? "const " : "") + type_name(vals[i].type);
-        else if (is_unsigned_param(i))
+        else if (is_unsigned_param(i) || (vals[i].type.is_integer() && is_unsigned(vals[i].type.prim)))
             d += std::to_string(static_cast<uint64_t>(vals[i].value));
         else
             d += std::to_string(vals[i].value);
@@ -1811,6 +1814,15 @@ bool Sema::deduce(const AType& pattern, const Type& arg, const std::set<std::str
                     b[ta.type.name] = pack;
                     return true;
                 }
+                if (ta.pack_expand && !ta.is_type && ta.value && ta.value->kind == EK::Name) {
+                    if (fixed.count(ta.value->s1)) return true;
+                    TemplateValue pack;  // `extents<I, E...>`: the remaining values
+                    pack.is_pack = true;
+                    pack.is_type = false;
+                    pack.elems.assign(cargs.begin() + static_cast<long>(i), cargs.end());
+                    b[ta.value->s1] = pack;
+                    return true;
+                }
                 if (ta.is_type) {
                     if (!cargs[i].is_type || !deduce(ta.type, cargs[i].type, fixed, b, false)) return false;
                     // `span<T>` from `span<const int>`: `T` is `const int`
@@ -1821,7 +1833,7 @@ bool Sema::deduce(const AType& pattern, const Type& arg, const std::set<std::str
                 } else if (ta.value->kind == EK::Name && !fixed.count(ta.value->s1)) {
                     auto it = b.find(ta.value->s1);
                     if (it != b.end() && (it->second.is_type || it->second.value != cargs[i].value)) return false;
-                    b[ta.value->s1] = TemplateValue{false, Type{}, cargs[i].value, false, {}};
+                    b[ta.value->s1] = TemplateValue{false, cargs[i].type, cargs[i].value, false, {}};
                 }
             }
             return true;
@@ -2154,13 +2166,15 @@ bool Sema::signature_ok(const FuncDecl& fd, const std::vector<TemplateParam>& pa
 
 bool Sema::constraint_ok(const Expr* c, const std::vector<TemplateParam>& params,
                          const std::vector<TemplateValue>& vals, const std::string& what, Span span,
-                         const std::vector<ParamDecl>* fparams) {
+                         const std::vector<ParamDecl>* fparams, std::optional<ClassId> cls) {
     (void)span;
     if (!c) return true;
     bool ok = false;
     try {
         Subst s = bind_params(params, vals);
         SavedCtx saved(cx_);
+        // a member template: `requires(sizeof...(I) == rank())` sees the class's static members
+        if (cls) cx_.cls = cls;
         if (fparams) {  // a trailing `requires` may use the function's parameters (unevaluated)
             cx_.scopes.emplace_back();
             for (const auto& p : resolve_params(s.params(*fparams))) {
@@ -2521,7 +2535,7 @@ std::optional<std::vector<FnId>> Sema::method_candidates(ClassId cls, const std:
             if (auto vals = deduce_args(fparams, params, has_targs, targs, args, span)) {
                 const Expr* cons = mt.func->constraint.get();
                 if (!constraint_ok(cons, *mt.params, *vals, template_display(name, *vals), span,
-                                   &mt.func->params))
+                                   &mt.func->params, c))
                     continue;
                 FnId f = instantiate_member_template(c, k, *vals, span);
                 funcs_[f].constraint_atoms = constraint_atoms(cons, *mt.params, *vals);
@@ -2544,7 +2558,7 @@ std::vector<FnId> Sema::ctor_template_candidates(ClassId c, const std::vector<TE
         if (auto vals = deduce_args(fparams, params, false, {}, args, span)) {
             const Expr* cons = mt.ctor->constraint.get();
             if (!constraint_ok(cons, *mt.params, *vals, template_display(classes_[c].name, *vals), span,
-                               &mt.ctor->params))
+                               &mt.ctor->params, c))
                 continue;
             FnId f = instantiate_member_template(c, k, *vals, span);
             funcs_[f].constraint_atoms = constraint_atoms(cons, *mt.params, *vals);
@@ -2730,7 +2744,7 @@ bool Sema::match_spec_arg(const TemplateArg& pat, const TemplateValue& v, const 
     if (pat.value->kind == EK::Name && names.count(pat.value->s1)) {
         auto it = b.find(pat.value->s1);
         if (it != b.end()) return !it->second.is_type && it->second.value == v.value;
-        b[pat.value->s1] = TemplateValue{false, Type{}, v.value, false, {}};
+        b[pat.value->s1] = TemplateValue{false, v.type, v.value, false, {}};
         return true;
     }
     return const_value(*pat.value) == v.value;
@@ -3020,7 +3034,7 @@ Type Sema::deduce_class(const AType& t, const std::vector<TExprP>& args, bool br
     int score = 0;  // of the last candidate: lower is better
     // the class instance of a candidate with the parameters `fps` (templates `tps`) or nothing
     auto candidate = [&](const std::vector<ParamDecl>& fps, const std::vector<TemplateParam>& tps,
-                         const AType* result) -> std::optional<ClassId> {
+                         const AType* result, const Expr* constraint = nullptr) -> std::optional<ClassId> {
         std::string saved = constraint_failure_;
         size_t errors = diag_.size();
         std::optional<ClassId> out;
@@ -3028,6 +3042,7 @@ Type Sema::deduce_class(const AType& t, const std::vector<TExprP>& args, bool br
         try {
             auto vals = deduce_args(fps, tps, false, {}, args, span);
             if (!vals) return std::nullopt;
+            if (constraint && !constraint_ok(constraint, tps, *vals, t.name, span)) return std::nullopt;
             Subst s = bind_params(tps, *vals);
             std::vector<Param> ps = resolve_params(s.params(fps));
             if (args.size() > ps.size()) return std::nullopt;
@@ -3084,7 +3099,7 @@ Type Sema::deduce_class(const AType& t, const std::vector<TExprP>& args, bool br
     if (auto g = guides_.find(t.name); g != guides_.end()) {
         int best = 0;
         for (const Item* guide : g->second) {
-            auto c = candidate(guide->func.params, guide->tparams, &guide->ty);
+            auto c = candidate(guide->func.params, guide->tparams, &guide->ty, guide->func.constraint.get());
             if (!c) continue;
             if (found.empty() || score < best) {
                 found = {*c};

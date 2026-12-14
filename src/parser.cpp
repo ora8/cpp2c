@@ -1081,6 +1081,7 @@ private:
         Item it;
         if (!nested && at_guide()) {
             it = guide_decl();
+            it.func.constraint = std::move(head);  // `requires(...)`: checked when the guide is chosen
             tparams_.pop_back();
             it.is_template = true;
             it.tparams = std::move(params);
@@ -1510,7 +1511,11 @@ private:
         const size_t start = pos_;
         // `typename List<T>::Iterator`: the keyword is mere decoration here,
         // because nested classes of instances are resolved anyway.
-        if (peek().is_kw(Kw::Typename) && is_class_template(peek(1)) && peek(2).is_p(P::Lt)) bump();
+        bool typename_kw = false;  // `typename K<T>::name` is a type even if `name` is not known yet
+        if (peek().is_kw(Kw::Typename) && is_class_template(peek(1)) && peek(2).is_p(P::Lt)) {
+            bump();
+            typename_kw = true;
+        }
         if (peek().is_ident("enum") && is_enum(peek(1))) bump();  // `enum Color c;`
         // `typename T::name`: a nested class or member type of a template parameter
         if (peek().is_kw(Kw::Typename) && is_type_param(peek(1)) && peek(2).is_p(P::ColonColon) &&
@@ -1595,8 +1600,9 @@ private:
                 rel += (rel.empty() ? "" : "::") + std::string(bump().text);
             }
             // `remove_reference<T>::type`: a member type of an instance
+            // (with `typename` also one declared later: `typename Dext<I, R - 1>::type` in `Dext`)
             if (rel.empty() && at(P::ColonColon) && peek(1).is_ident() &&
-                aliases_.count(t.name + "::" + std::string(peek(1).text))) {
+                (typename_kw || aliases_.count(t.name + "::" + std::string(peek(1).text)))) {
                 bump();
                 rel = bump().text;
             }
@@ -3107,7 +3113,9 @@ private:
                     n->b = mk(EK::BraceList, span());
                     n->b->args = brace_list();
                 } else {
-                    n->b = expr();
+                    n->b = assign();
+                    // `m[i, j]` (C++23): `operator[]` with several parameters
+                    while (eat(P::Comma)) n->args.push_back(assign());
                 }
                 expect(P::RBracket);
             } else if (at(P::Dot) || at(P::Arrow)) {
@@ -3616,6 +3624,39 @@ void merge_namespace_names(std::vector<Token>& raw, std::deque<std::string>& nam
     raw.erase(raw.begin() + static_cast<std::ptrdiff_t>(out), raw.end());
 }
 
+/// `std::layout_right::mapping<E>` (<mdspan>): cpp2c has no member class templates, so the
+/// library declares the mappings as `__layout_right_mapping<E>`, … and the names are replaced.
+void rename_layout_mappings(std::vector<Token>& raw) {
+    static const std::pair<std::string_view, std::string_view> names[] = {
+        {"layout_left", "__layout_left_mapping"},
+        {"layout_right", "__layout_right_mapping"},
+        {"layout_stride", "__layout_stride_mapping"},
+    };
+    auto mapping_of = [&](size_t i) -> std::string_view {
+        if (!raw[i].is_ident() || i + 2 >= raw.size() || !raw[i + 1].is_p(P::ColonColon) ||
+            !raw[i + 2].is_ident("mapping"))
+            return {};
+        for (const auto& [layout, mapping] : names)
+            if (raw[i].text == layout) return mapping;
+        return {};
+    };
+    size_t out = 0;
+    for (size_t i = 0; i < raw.size(); ++i) {
+        if (std::string_view m = mapping_of(i); !m.empty()) {
+            Token t = std::move(raw[i + 2]);
+            t.text = m;
+            t.raw = m;
+            t.span = raw[i].span;
+            raw[out++] = std::move(t);
+            i += 2;
+            continue;
+        }
+        if (out != i) raw[out] = std::move(raw[i]);
+        ++out;
+    }
+    raw.erase(raw.begin() + static_cast<std::ptrdiff_t>(out), raw.end());
+}
+
 }  // namespace
 
 Program parse(std::vector<Token> raw, std::vector<int> file_tu) {
@@ -3655,6 +3696,7 @@ Program parse(std::vector<Token> raw, std::vector<int> file_tu) {
     bad.raise_if_any();
     std::deque<std::string> names;  // spellings of merged tokens; outlive the parser
     merge_namespace_names(raw, names);
+    rename_layout_mappings(raw);
     if (raw.empty() || raw.back().kind != TokKind::Eof) raw.emplace_back();
     // All Expr and Stmt nodes go into this arena; the program keeps it alive.
     auto arena = std::make_shared<Arena>();

@@ -164,7 +164,7 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
   `<array>`, `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<future>`, `<latch>`, `<limits>`,
-  `<list>`, `<map>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<semaphore>`,
+  `<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<semaphore>`,
   `<stack>`, `<span>`, `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` come from cpp2c's
   own library (see below). Other standard headers
   (`<ranges>`, `<regex>`, …) are reported as not supported.
@@ -264,7 +264,8 @@ template <> void Crate<double>::describe() const { ... }                    // o
 - **class template argument deduction** (C++17): `std::pair p(1, 2.5);`, `std::vector v{1, 2, 3};`,
   `std::array a{1, 2, 3};`, `std::span s(v);`, `auto u = std::unexpected(err);`, `new Box(3)`,
   `Point pt{1.5, 2.5};` (an aggregate, C++20). As in C++ the copy (`std::vector w{v};` is a copy of
-  `v`), then the **deduction guides** (`template <typename T> Box(T*) -> Box<T*>;`), then for
+  `v`), then the **deduction guides** (`template <typename T> Box(T*) -> Box<T*>;`, also with
+  `requires`), then for
   `{...}` an `initializer_list` constructor, then the constructors of the primary template are
   tried; the arguments must all convert. Constructor templates are no implicit guides.
 
@@ -389,7 +390,8 @@ generating code; `Concept<T>` and `requires { ... }` are also `bool` constants, 
 `decltype(x)` gives the declared type of a variable (a reference stays one), `decltype((x))`
 and `decltype(expr)` the type of the expression (`T&` for an lvalue); in expressions also
 `decltype(s)::max()`, `decltype(x)(7)` and `decltype(v){1, 2}`. `typename T::name` names
-a nested class or a member type (`using value_type = T;`) of a template argument.
+a nested class or a member type (`using value_type = T;`) of a template argument;
+`typename K<T>::type` also one that `K` declares later (recursive templates).
 
 A constrained pack (`template <Concept... Ts>`, `Concept auto... xs`) requires the concept for
 each element. A trailing `requires` may use the function's parameters. Lambdas take
@@ -659,6 +661,16 @@ if (!seen.insert(name).second) std::cout << "again: " << name << "\n";
   extent also stores its length, so its `sizeof` is 16 bytes (8 with g++).
 - `<cstddef>`: `std::byte` (`to_integer<I>`, `| & ^ ~ << >>` and the compound assignments),
   `ptrdiff_t`, `nullptr_t` (no `max_align_t`)
+- `<mdspan>` (C++23): `mdspan<T, Extents, Layout, Accessor>`, a multidimensional view of
+  contiguous elements: `m[i, j]` (also with an `array` or `span` of indices), `extent`,
+  `size`, `empty`, `rank`, `rank_dynamic`, `static_extent`, `stride`, `data_handle`,
+  `mapping`, `is_unique`/`is_exhaustive`/`is_strided`, conversion to `mdspan<const T, …>`,
+  deduction (`std::mdspan m(p, 3, 4);` has `dextents<size_t, 2>`). `extents<I, E...>` with
+  `dynamic_extent` (`dextents<I, R>`, from all or only the dynamic extents), the layouts
+  `layout_right` (default, rows contiguous), `layout_left` and `layout_stride` (a
+  `layout_stride::mapping` from extents and strides, e.g. a transposed view), `default_accessor`.
+  As in libstdc++, without bounds checks. Not: `submdspan` (C++26), own accessors with another
+  data handle than `T*`; `extents` also stores the static extents, so its `sizeof` is larger.
 - `array<T, N>`: an aggregate around `T elems_[N]` as in libstdc++, without heap memory and
   copied element by element. Brace lists with or without inner braces (`array<int, 3> a{1, 2, 3}`,
   `array<Point, 2> p{{{1, 2}, {3, 4}}}`; missing elements are value-initialized), `[]`, `at`
@@ -1089,7 +1101,8 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
   exact, promotion, conversion, conversion through a constructor; ambiguities are detected),
   and of methods on `const`
 - operator overloading as a method or free function: `+ - * / % == != < <= > >= ! ~ & | ^ =
-  += -= *= /= %= &= |= ^= <<= >>= [] () << >> ++ -- ->`, also
+  += -= *= /= %= &= |= ^= <<= >>= [] () << >> ++ -- ->` (`operator[]` also with several
+  parameters, C++23: `g[i, j]`), also
   `ostream& operator<<(ostream&, const T&)`, operators of enums (`Flags operator|(Flags, Flags)`,
   `operator~`), and `operator bool` (without `explicit` it also
   converts implicitly: `bool b = bits[0];`, `bits[0] + 1`, `std::cout << bits[0]`); prefix `++x` calls `operator++()`, postfix `x++` calls `operator++(int)`,
@@ -1218,7 +1231,7 @@ Not supported: the standard library apart from `<string>`, `<vector>`, `<initial
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
 `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<future>`, `<latch>`, `<limits>`,
-`<list>`, `<map>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
+`<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
 `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` (no `<ranges>`,
 `<algorithm>`, …), the calendar and time zones of `<chrono>`,
 `thread_local` objects (classes) and `thread_local` with an initializer that is not constant,
@@ -1233,7 +1246,8 @@ string literals with a suffix (`"abc"s`),
 function pointer types,
 methods of partial specializations outside the class, forward declarations of
 specializations, several packs in one function template, the general comma operator
-(only in fold expressions), member class templates, specializations of member templates,
+(only in fold expressions), member class templates (`layout_right::mapping` of `<mdspan>` is
+replaced by the compiler), specializations of member templates,
 methods of nested classes of a class template outside the class,
 multiple and virtual inheritance,
 `decltype(auto)`, function pointer typedefs, enums inside functions or

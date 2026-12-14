@@ -474,7 +474,7 @@ private:
                          "<memory>, <utility>, <any>, <array>, <atomic>, <barrier>, <bitset>, <chrono>, "
                          "<condition_variable>, "
                          "<deque>, <expected>, <future>, <latch>, <limits>, "
-                         "<list>, <map>, <mutex>, "
+                         "<list>, <map>, <mdspan>, <mutex>, "
                          "<semaphore>, <set>, <shared_mutex>, "
                          "<unordered_map>, "
                          "<unordered_set>, <queue>, <ratio>, <stack>, <span>, <stop_token>, <string_view>, "

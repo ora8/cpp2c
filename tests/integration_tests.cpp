@@ -4945,6 +4945,141 @@ TEST(enum_brace_init_and_unary_operators) {
              )cpp");
 }
 
+TEST(mdspan) {
+    like_gpp("mdspan",
+             R"cpp(#include <array>
+#include <iostream>
+#include <mdspan>
+#include <vector>
+
+                   template <typename M>
+                   void print(const M& m) {
+                       for (typename M::index_type i = 0; i < m.extent(0); ++i) {
+                           for (typename M::index_type j = 0; j < m.extent(1); ++j) std::cout << m[i, j] << ' ';
+                           std::cout << "/ ";
+                       }
+                       std::cout << "\n";
+                   }
+
+                   int main() {
+                       std::vector<int> v(12);
+                       for (int i = 0; i < 12; ++i) v[i] = i;
+
+                       std::mdspan m(v.data(), 3, 4);  // dextents<size_t, 2>, layout_right
+                       print(m);
+                       std::cout << m.rank() << m.rank_dynamic() << " " << m.extent(0) << m.extent(1) << " "
+                                 << m.size() << " " << m.stride(0) << m.stride(1) << " "
+                                 << (decltype(m)::static_extent(0) == std::dynamic_extent) << "\n";
+                       m[1, 2] = 99;
+                       std::cout << v[6] << "\n";
+
+                       std::mdspan<int, std::extents<int, 2, 6>> f(v.data());
+                       std::cout << f[1, 0] << " " << f.extent(1) << decltype(f)::rank_dynamic()
+                                 << decltype(f)::static_extent(1) << "\n";
+
+                       std::mdspan<int, std::dextents<long, 2>, std::layout_left> l(v.data(), 3, 4);
+                       std::cout << l[1, 0] << l[0, 1] << " " << l.stride(0) << l.stride(1) << " " << l.is_exhaustive() << "\n";
+
+                       std::array<int, 2> strides{1, 3};
+                       std::layout_stride::mapping sm(std::dextents<int, 2>(4, 3), strides);  // transposed
+                                                                                              // view
+                       std::mdspan t(v.data(), sm);
+                       print(t);
+                       std::cout << sm.required_span_size() << " " << t.stride(1) << " " << t.is_exhaustive() << "\n";
+
+                       std::mdspan<int, std::extents<std::size_t, std::dynamic_extent, 2>> mixed(v.data(), 5);
+                       std::cout << mixed.extent(0) << mixed.extent(1) << " " << mixed[4, 1] << "\n";
+
+                       std::array<std::size_t, 2> idx{2, 3};
+                       std::cout << m[idx] << " ";
+                       std::mdspan<const int, std::dextents<std::size_t, 2>> cm = m;
+                       std::cout << cm[0, 3] << " " << (cm.extents() == m.extents()) << "\n";
+
+                       int cube[24];
+                       for (int i = 0; i < 24; ++i) cube[i] = i * 10;
+                       std::mdspan c3(cube, 2, 3, 4);
+                       std::cout << c3[1, 2, 3] << " " << c3.rank() << "\n";
+
+                       std::extents<int, 3, std::dynamic_extent> e(7);
+                       std::extents e2(2, 5);
+                       std::cout << e.extent(0) << e.extent(1) << decltype(e)::rank_dynamic() << " "
+                                 << e2.extent(1) << decltype(e2)::rank_dynamic() << "\n";
+                       std::layout_right::mapping<std::dextents<int, 2>> rm(std::dextents<int, 2>(2, 3));
+                       std::cout << rm(1, 2) << rm.required_span_size() << rm.is_unique() << "\n";
+                       std::mdspan<int, std::dextents<int, 1>> empty;
+                       std::cout << empty.empty() << (empty.data_handle() == nullptr) << "\n";
+                   }
+             )cpp");
+}
+
+TEST(multidimensional_subscript_packs_and_guide_constraints) {
+    like_gpp("multidimensional_subscript_packs_and_guide_constraints",
+             R"cpp(#include <iostream>
+#include <type_traits>
+
+                   // C++23: operator[] with several parameters
+                   struct Grid {
+                       int v[6];
+                       int& operator[](int i, int j) { return v[i * 3 + j]; }
+                       int operator[](int i) const { return v[i]; }
+                   };
+
+                   // a member type of the template itself, declared later (`typename ...::type`)
+                   constexpr unsigned long none = static_cast<unsigned long>(-1);
+                   template <unsigned long... E>
+                   struct List {
+                       static constexpr unsigned long size() { return sizeof...(E); }
+                       static constexpr unsigned long misses() { return (0 + ... + (E == none ? 1 : 0)); }
+                       // an unqualified static member in the constraint of a member template
+                       template <typename... I>
+                           requires(sizeof...(I) == size())
+                       static unsigned long sum(I... i) {
+                           return (0ul + ... + static_cast<unsigned long>(i));
+                       }
+                   };
+                   template <unsigned long R, unsigned long... E>
+                   struct Repeat {
+                       using type = typename Repeat<R - 1, none, E...>::type;
+                   };
+                   template <unsigned long... E>
+                   struct Repeat<0, E...> {
+                       using type = List<E...>;
+                   };
+
+                   // a non-type pack deduced from an instance
+                   template <unsigned long... E>
+                   unsigned long count(const List<E...>&) {
+                       return sizeof...(E);
+                   }
+
+                   // deduction guides with constraints
+                   template <typename T>
+                   struct Box {
+                       T v;
+                       int kind;
+                       Box(T x, int k) : v(x), kind(k) {}
+                   };
+                   template <typename T>
+                       requires std::is_integral_v<T>
+                   Box(T, int) -> Box<long>;
+                   template <typename T>
+                       requires(!std::is_integral_v<T>)
+                   Box(T, int) -> Box<double>;
+
+                   int main() {
+                       Grid g{{1, 2, 3, 4, 5, 6}};
+                       g[1, 2] = 60;
+                       std::cout << g[1, 2] << " " << g[0, 1] << " " << g[4] << "\n";
+                       using R = Repeat<3>::type;
+                       std::cout << R::size() << R::misses() << List<1, none, 2>::misses() << " "
+                                 << List<1, 2>::sum(3, 4) << " " << count(R()) << "\n";
+                       Box a(3, 1);
+                       Box b(2.5f, 2);
+                       std::cout << sizeof(a.v) << sizeof(b.v) << " " << a.v << " " << b.v << "\n";
+                   }
+             )cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

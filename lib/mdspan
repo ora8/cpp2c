@@ -1,0 +1,483 @@
+// <mdspan> of cpp2c: `std::mdspan` (C++23) with `std::extents`, `std::dextents`, the layouts
+// `layout_right`, `layout_left`, `layout_stride` and `std::default_accessor`, written in the
+// C++ subset that cpp2c itself translates.
+//
+// A view of a multidimensional array: a pointer, the extents and a layout mapping that turns
+// the indices `m[i, j, k]` into an offset. Unlike libstdc++, `extents` stores every extent
+// (also the static ones), so `sizeof` of an `mdspan` with static extents is larger. cpp2c
+// has no member class templates: `layout_right::mapping<E>` is `__layout_right_mapping<E>`
+// in the library (the compiler replaces the name).
+#pragma once
+
+#include <array>
+#include <span>
+#include <type_traits>
+
+/// the extent `r` of the pack (a function: the compile-time evaluation of cpp2c has no arrays)
+template <size_t First, size_t... Rest>
+constexpr size_t __nth_extent(size_t r) {
+    if (r == 0) return First;
+    if constexpr (sizeof...(Rest) > 0)
+        return __nth_extent<Rest...>(r - 1);
+    else
+        return 0;
+}
+
+template <typename IndexType, size_t... Extents>
+class extents {
+    static_assert(is_integral_v<IndexType> && !is_same_v<IndexType, bool>,
+                  "the index type of `extents` must be an integer type");
+
+public:
+    using index_type = IndexType;
+    using size_type = make_unsigned_t<IndexType>;
+    using rank_type = size_t;
+
+    static constexpr rank_type rank() { return sizeof...(Extents); }
+    static constexpr rank_type rank_dynamic() { return (0 + ... + (Extents == dynamic_extent ? 1 : 0)); }
+    static constexpr size_t static_extent(rank_type r) {
+        if constexpr (sizeof...(Extents) == 0)
+            return 0;
+        else
+            return __nth_extent<Extents...>(r);
+    }
+
+    /// the dynamic extents are 0
+    extents() {
+        for (rank_type r = 0; r < rank(); ++r)
+            ext_[r] = static_extent(r) == dynamic_extent ? 0 : static_cast<IndexType>(static_extent(r));
+    }
+    /// all extents, or only the dynamic ones
+    template <typename... I>
+        requires(sizeof...(I) > 0 && (sizeof...(I) == rank() || sizeof...(I) == rank_dynamic()) &&
+                 (is_convertible_v<I, IndexType> && ...))
+    explicit extents(I... exts) {
+        IndexType given[] = {static_cast<IndexType>(exts)...};
+        set(given, sizeof...(I));
+    }
+    template <typename I, size_t N>
+        requires(N == rank() || N == rank_dynamic())
+    explicit extents(const array<I, N>& exts) {
+        IndexType given[N > 0 ? N : 1] = {};
+        for (size_t i = 0; i < N; ++i) given[i] = static_cast<IndexType>(exts[i]);
+        set(given, N);
+    }
+    template <typename I, size_t N>
+        requires(N == rank() || N == rank_dynamic())
+    explicit extents(span<I, N> exts) {
+        IndexType given[N > 0 ? N : 1] = {};
+        for (size_t i = 0; i < N; ++i) given[i] = static_cast<IndexType>(exts[i]);
+        set(given, N);
+    }
+    /// from extents of another index type or with other static extents (of the same rank)
+    template <typename OI, size_t... OE>
+        requires(sizeof...(OE) == sizeof...(Extents))
+    extents(const extents<OI, OE...>& other) {
+        for (rank_type r = 0; r < rank(); ++r) ext_[r] = static_cast<IndexType>(other.extent(r));
+    }
+
+    IndexType extent(rank_type r) const { return ext_[r]; }
+
+    template <typename OI, size_t... OE>
+    bool operator==(const extents<OI, OE...>& other) const {
+        if constexpr (sizeof...(OE) != sizeof...(Extents)) {
+            return false;
+        } else {
+            for (rank_type r = 0; r < rank(); ++r)
+                if (static_cast<long>(ext_[r]) != static_cast<long>(other.extent(r))) return false;
+            return true;
+        }
+    }
+
+    /// the number of elements
+    size_t __size() const {
+        size_t n = 1;
+        for (rank_type r = 0; r < rank(); ++r) n *= static_cast<size_t>(ext_[r]);
+        return n;
+    }
+
+private:
+    void set(const IndexType* given, size_t n) {
+        size_t k = 0;
+        for (rank_type r = 0; r < rank(); ++r) {
+            if (n == rank())
+                ext_[r] = given[r];
+            else if (static_extent(r) == dynamic_extent)
+                ext_[r] = given[k++];
+            else
+                ext_[r] = static_cast<IndexType>(static_extent(r));
+        }
+    }
+
+    IndexType ext_[sizeof...(Extents) > 0 ? sizeof...(Extents) : 1];
+};
+
+/// `dextents<I, R>`: `R` dynamic extents
+template <typename I, size_t R, size_t... E>
+struct __dextents {
+    using type = typename __dextents<I, R - 1, dynamic_extent, E...>::type;
+};
+template <typename I, size_t... E>
+struct __dextents<I, 0, E...> {
+    using type = extents<I, E...>;
+};
+template <typename I, size_t R>
+using dextents = typename __dextents<I, R>::type;
+
+template <typename I>
+constexpr size_t __dynamic_extent_for = dynamic_extent;
+template <typename... I>
+extents(I...) -> extents<size_t, __dynamic_extent_for<I>...>;
+
+struct layout_left {};
+struct layout_right {};
+struct layout_stride {};
+
+/// the indices as `index_type`s, in an array of at least one element
+template <typename E, typename... I>
+array<typename E::index_type, (sizeof...(I) > 0 ? sizeof...(I) : 1)> __md_indices(I... idx) {
+    array<typename E::index_type, (sizeof...(I) > 0 ? sizeof...(I) : 1)> r{};
+    if constexpr (sizeof...(I) > 0) {
+        typename E::index_type v[] = {static_cast<typename E::index_type>(idx)...};
+        for (size_t k = 0; k < sizeof...(I); ++k) r[k] = v[k];
+    }
+    return r;
+}
+
+/// row major: the last index is contiguous (as C arrays)
+template <typename E>
+class __layout_right_mapping {
+public:
+    using extents_type = E;
+    using index_type = typename E::index_type;
+    using size_type = typename E::size_type;
+    using rank_type = typename E::rank_type;
+    using layout_type = layout_right;
+
+    __layout_right_mapping() {}
+    __layout_right_mapping(const E& e) : ext_(e) {}
+    template <typename OE>
+    __layout_right_mapping(const __layout_right_mapping<OE>& other) : ext_(other.extents()) {}
+
+    const E& extents() const { return ext_; }
+    index_type required_span_size() const { return static_cast<index_type>(ext_.__size()); }
+    template <typename... I>
+        requires(sizeof...(I) == E::rank())
+    index_type operator()(I... idx) const {
+        auto is = __md_indices<E>(idx...);
+        index_type off = 0;
+        for (rank_type r = 0; r < E::rank(); ++r) off = off * ext_.extent(r) + is[r];
+        return off;
+    }
+    index_type stride(rank_type r) const {
+        index_type s = 1;
+        for (rank_type k = r + 1; k < E::rank(); ++k) s *= ext_.extent(k);
+        return s;
+    }
+    static constexpr bool is_always_unique() { return true; }
+    static constexpr bool is_always_exhaustive() { return true; }
+    static constexpr bool is_always_strided() { return true; }
+    static constexpr bool is_unique() { return true; }
+    bool is_exhaustive() const { return true; }
+    static constexpr bool is_strided() { return true; }
+
+    template <typename OE>
+    bool operator==(const __layout_right_mapping<OE>& other) const {
+        return ext_ == other.extents();
+    }
+
+private:
+    E ext_;
+};
+
+/// column major: the first index is contiguous (as Fortran arrays)
+template <typename E>
+class __layout_left_mapping {
+public:
+    using extents_type = E;
+    using index_type = typename E::index_type;
+    using size_type = typename E::size_type;
+    using rank_type = typename E::rank_type;
+    using layout_type = layout_left;
+
+    __layout_left_mapping() {}
+    __layout_left_mapping(const E& e) : ext_(e) {}
+    template <typename OE>
+    __layout_left_mapping(const __layout_left_mapping<OE>& other) : ext_(other.extents()) {}
+
+    const E& extents() const { return ext_; }
+    index_type required_span_size() const { return static_cast<index_type>(ext_.__size()); }
+    template <typename... I>
+        requires(sizeof...(I) == E::rank())
+    index_type operator()(I... idx) const {
+        auto is = __md_indices<E>(idx...);
+        index_type off = 0;
+        for (rank_type r = E::rank(); r > 0; --r) off = off * ext_.extent(r - 1) + is[r - 1];
+        return off;
+    }
+    index_type stride(rank_type r) const {
+        index_type s = 1;
+        for (rank_type k = 0; k < r; ++k) s *= ext_.extent(k);
+        return s;
+    }
+    static constexpr bool is_always_unique() { return true; }
+    static constexpr bool is_always_exhaustive() { return true; }
+    static constexpr bool is_always_strided() { return true; }
+    static constexpr bool is_unique() { return true; }
+    bool is_exhaustive() const { return true; }
+    static constexpr bool is_strided() { return true; }
+
+    template <typename OE>
+    bool operator==(const __layout_left_mapping<OE>& other) const {
+        return ext_ == other.extents();
+    }
+
+private:
+    E ext_;
+};
+
+/// any strides (in elements), one per dimension
+template <typename E>
+class __layout_stride_mapping {
+public:
+    using extents_type = E;
+    using index_type = typename E::index_type;
+    using size_type = typename E::size_type;
+    using rank_type = typename E::rank_type;
+    using layout_type = layout_stride;
+
+    /// the strides of `layout_right`
+    __layout_stride_mapping() {
+        __layout_right_mapping<E> right(ext_);
+        for (rank_type r = 0; r < E::rank(); ++r) strides_[r] = right.stride(r);
+    }
+    template <typename I>
+    __layout_stride_mapping(const E& e, const array<I, E::rank()>& s) : ext_(e) {
+        for (rank_type r = 0; r < E::rank(); ++r) strides_[r] = static_cast<index_type>(s[r]);
+    }
+    template <typename I>
+    __layout_stride_mapping(const E& e, span<I, E::rank()> s) : ext_(e) {
+        for (rank_type r = 0; r < E::rank(); ++r) strides_[r] = static_cast<index_type>(s[r]);
+    }
+    /// from a mapping of another layout (its strides)
+    template <typename M>
+        requires requires(const M& m) {
+            m.extents();
+            m.stride(0);
+        }
+    __layout_stride_mapping(const M& m) : ext_(m.extents()) {
+        for (rank_type r = 0; r < E::rank(); ++r) strides_[r] = static_cast<index_type>(m.stride(r));
+    }
+
+    const E& extents() const { return ext_; }
+    array<index_type, E::rank()> strides() const {
+        array<index_type, E::rank()> s{};
+        for (rank_type r = 0; r < E::rank(); ++r) s[r] = strides_[r];
+        return s;
+    }
+    index_type required_span_size() const {
+        index_type n = 1;
+        for (rank_type r = 0; r < E::rank(); ++r) {
+            if (ext_.extent(r) == 0) return 0;
+            n += (ext_.extent(r) - 1) * strides_[r];
+        }
+        return n;
+    }
+    template <typename... I>
+        requires(sizeof...(I) == E::rank())
+    index_type operator()(I... idx) const {
+        auto is = __md_indices<E>(idx...);
+        index_type off = 0;
+        for (rank_type r = 0; r < E::rank(); ++r) off += is[r] * strides_[r];
+        return off;
+    }
+    index_type stride(rank_type r) const { return strides_[r]; }
+    static constexpr bool is_always_unique() { return true; }
+    static constexpr bool is_always_exhaustive() { return false; }
+    static constexpr bool is_always_strided() { return true; }
+    static constexpr bool is_unique() { return true; }
+    /// no gaps: the elements fill `required_span_size()`
+    bool is_exhaustive() const { return static_cast<size_t>(required_span_size()) == ext_.__size(); }
+    static constexpr bool is_strided() { return true; }
+
+    template <typename OE>
+    bool operator==(const __layout_stride_mapping<OE>& other) const {
+        if (!(ext_ == other.extents())) return false;
+        for (rank_type r = 0; r < E::rank(); ++r)
+            if (strides_[r] != other.stride(r)) return false;
+        return true;
+    }
+
+private:
+    E ext_;
+    index_type strides_[E::rank() > 0 ? E::rank() : 1];
+};
+
+template <typename E, typename I, size_t N>
+__layout_stride_mapping(E, array<I, N>) -> __layout_stride_mapping<E>;
+
+template <typename L, typename E>
+struct __mapping_of;
+template <typename E>
+struct __mapping_of<layout_right, E> {
+    using type = __layout_right_mapping<E>;
+};
+template <typename E>
+struct __mapping_of<layout_left, E> {
+    using type = __layout_left_mapping<E>;
+};
+template <typename E>
+struct __mapping_of<layout_stride, E> {
+    using type = __layout_stride_mapping<E>;
+};
+
+/// the elements are read and written through a plain pointer
+template <typename T>
+struct default_accessor {
+    using offset_policy = default_accessor;
+    using element_type = T;
+    using reference = T&;
+    using data_handle_type = T*;
+
+    default_accessor() {}
+    template <typename U>
+    default_accessor(default_accessor<U>) {}
+
+    T& access(T* p, size_t i) const { return p[i]; }
+    T* offset(T* p, size_t i) const { return p + i; }
+};
+
+template <typename T, typename E, typename L = layout_right, typename A = default_accessor<T>>
+class mdspan {
+public:
+    using extents_type = E;
+    using layout_type = L;
+    using accessor_type = A;
+    using mapping_type = typename __mapping_of<L, E>::type;
+    using element_type = T;
+    using value_type = remove_cv_t<T>;
+    using index_type = typename E::index_type;
+    using size_type = typename E::size_type;
+    using rank_type = typename E::rank_type;
+    using data_handle_type = T*;
+    using reference = T&;
+
+    static constexpr rank_type rank() { return E::rank(); }
+    static constexpr rank_type rank_dynamic() { return E::rank_dynamic(); }
+    static constexpr size_t static_extent(rank_type r) { return E::static_extent(r); }
+
+    mdspan() : ptr_(nullptr) {}
+    /// only static extents: `mdspan<int, extents<int, 2, 3>> m(p);`
+    explicit mdspan(T* p)
+        requires(E::rank_dynamic() == 0)
+        : ptr_(p) {}
+    /// the extents (all, or only the dynamic ones) as numbers
+    template <typename... I>
+        requires(sizeof...(I) > 0 && (sizeof...(I) == E::rank() || sizeof...(I) == E::rank_dynamic()) &&
+                 (is_convertible_v<I, index_type> && ...))
+    explicit mdspan(T* p, I... exts) : ptr_(p), map_(E(exts...)) {}
+    mdspan(T* p, const E& e) : ptr_(p), map_(e) {}
+    template <typename I, size_t N>
+        requires(N == E::rank() || N == E::rank_dynamic())
+    mdspan(T* p, const array<I, N>& exts) : ptr_(p), map_(E(exts)) {}
+    template <typename I, size_t N>
+        requires(N == E::rank() || N == E::rank_dynamic())
+    mdspan(T* p, span<I, N> exts) : ptr_(p), map_(E(exts)) {}
+    mdspan(T* p, const mapping_type& m) : ptr_(p), map_(m) {}
+    mdspan(T* p, const mapping_type& m, const A& a) : ptr_(p), map_(m), acc_(a) {}
+    /// from an mdspan of other (compatible) extents, or of `T` for `const T`
+    template <typename OT, typename OE, typename OL, typename OA>
+        requires(!__is_same(mdspan, mdspan<OT, OE, OL, OA>))
+    mdspan(const mdspan<OT, OE, OL, OA>& other)
+        : ptr_(other.data_handle()), map_(other.mapping()), acc_(other.accessor()) {}
+
+    /// `m[i, j]`: the element at the indices
+    template <typename... I>
+        requires(sizeof...(I) == E::rank() && (is_convertible_v<I, index_type> && ...))
+    T& operator[](I... idx) const {
+        return acc_.access(ptr_, static_cast<size_t>(map_(static_cast<index_type>(idx)...)));
+    }
+    template <typename I>
+    T& operator[](const array<I, E::rank()>& idx) const {
+        return acc_.access(ptr_, static_cast<size_t>(at_array(idx)));
+    }
+    template <typename I>
+    T& operator[](span<I, E::rank()> idx) const {
+        array<I, E::rank()> a{};
+        for (rank_type r = 0; r < E::rank(); ++r) a[r] = idx[r];
+        return acc_.access(ptr_, static_cast<size_t>(at_array(a)));
+    }
+
+    const E& extents() const { return map_.extents(); }
+    index_type extent(rank_type r) const { return map_.extents().extent(r); }
+    size_type size() const { return static_cast<size_type>(map_.extents().__size()); }
+    bool empty() const { return map_.extents().__size() == 0; }
+
+    T* data_handle() const { return ptr_; }
+    const mapping_type& mapping() const { return map_; }
+    const A& accessor() const { return acc_; }
+
+    static constexpr bool is_always_unique() { return mapping_type::is_always_unique(); }
+    static constexpr bool is_always_exhaustive() { return mapping_type::is_always_exhaustive(); }
+    static constexpr bool is_always_strided() { return mapping_type::is_always_strided(); }
+    bool is_unique() const { return map_.is_unique(); }
+    bool is_exhaustive() const { return map_.is_exhaustive(); }
+    bool is_strided() const { return map_.is_strided(); }
+    index_type stride(rank_type r) const { return map_.stride(r); }
+
+    void swap(mdspan& other) {
+        T* p = ptr_;
+        ptr_ = other.ptr_;
+        other.ptr_ = p;
+        mapping_type m = map_;
+        map_ = other.map_;
+        other.map_ = m;
+    }
+
+private:
+    template <typename I>
+    index_type at_array(const array<I, E::rank()>& idx) const {
+        if constexpr (E::rank() == 0) {
+            return map_();
+        } else if constexpr (E::rank() == 1) {
+            return map_(static_cast<index_type>(idx[0]));
+        } else if constexpr (E::rank() == 2) {
+            return map_(static_cast<index_type>(idx[0]), static_cast<index_type>(idx[1]));
+        } else if constexpr (E::rank() == 3) {
+            return map_(static_cast<index_type>(idx[0]), static_cast<index_type>(idx[1]),
+                        static_cast<index_type>(idx[2]));
+        } else {
+            static_assert(E::rank() <= 4, "cpp2c's `mdspan[array]` supports up to 4 dimensions");
+            return map_(static_cast<index_type>(idx[0]), static_cast<index_type>(idx[1]),
+                        static_cast<index_type>(idx[2]), static_cast<index_type>(idx[3]));
+        }
+    }
+
+    T* ptr_;
+    mapping_type map_;
+    A acc_;
+};
+
+template <typename T, typename E, typename L, typename A>
+void swap(mdspan<T, E, L, A>& a, mdspan<T, E, L, A>& b) {
+    a.swap(b);
+}
+
+// deduction guides: `std::mdspan m(p, 2, 3);` has two dynamic extents
+template <typename T, typename... I>
+    requires(sizeof...(I) > 0 && (is_convertible_v<I, size_t> && ...))
+mdspan(T*, I...) -> mdspan<T, dextents<size_t, sizeof...(I)>>;
+template <typename T, size_t N>
+mdspan(T (&)[N]) -> mdspan<T, extents<size_t, N>>;
+template <typename T, typename I, size_t... E>
+mdspan(T*, const extents<I, E...>&) -> mdspan<T, extents<I, E...>>;
+template <typename T, typename I, size_t N>
+mdspan(T*, const array<I, N>&) -> mdspan<T, dextents<size_t, N>>;
+template <typename T, typename I, size_t N>
+mdspan(T*, span<I, N>) -> mdspan<T, dextents<size_t, N>>;
+template <typename T, typename E>
+mdspan(T*, const __layout_right_mapping<E>&) -> mdspan<T, E, layout_right>;
+template <typename T, typename E>
+mdspan(T*, const __layout_left_mapping<E>&) -> mdspan<T, E, layout_left>;
+template <typename T, typename E>
+mdspan(T*, const __layout_stride_mapping<E>&) -> mdspan<T, E, layout_stride>;

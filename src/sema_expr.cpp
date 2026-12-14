@@ -430,7 +430,8 @@ bool Sema::constrained_template_converts(const TExprP& e, ClassId cls) {
         try {
             if (auto vals = deduce_args(c->params, tps, false, {}, {e}, c->span))
                 ok = constraint_ok(mt.ctor->constraint.get(), *mt.params, *vals,
-                                   template_display(classes_[cls].name, *vals), c->span, &mt.ctor->params);
+                                   template_display(classes_[cls].name, *vals), c->span, &mt.ctor->params,
+                                   cls);
         } catch (const CompileError&) {
             ok = false;
         }
@@ -1589,6 +1590,21 @@ TExprP Sema::expr_index(const ast::Expr& e) {
     Span span = e.span;
     TExprP av = expr(*e.a);
     TExprP iv = expr(*e.b);
+    if (!e.args.empty()) {  // `m[i, j]`
+        if (!av->ty.is_class())
+            fail("`[i, j]` needs an object with `operator[]` of several parameters", span);
+        std::vector<TExprP> args{iv};
+        for (const auto& a : e.args) args.push_back(expr(*a));
+        std::vector<Scored> scored;
+        if (auto ms = method_candidates(av->ty.cls, "operator[]", args, false, {}, span))
+            for (FnId f : *ms)
+                if (auto s = score(f, &av, args)) scored.push_back(Scored{f, *s});
+        if (scored.empty())
+            fail("no matching `operator[]` for `" + type_name(av->ty) + "` with " +
+                     std::to_string(args.size()) + " indices",
+                 span);
+        return make_call(pick(scored, "operator[]", args, span), av, args, false, span);
+    }
     if (av->ty.is_class()) return overloaded("[]", av, &iv, span);
     if (!iv->ty.is_integer()) fail("index must be an integer", e.b->span);
     Type elem;

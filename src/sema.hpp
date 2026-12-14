@@ -437,9 +437,17 @@ private:
     ConstNum const_convert(const ConstNum& v, const Type& t);  // as a value of type `t` (`(T)v`)
     /// `v` as a C literal of type `t` (fails for infinite and NaN values).
     std::string const_text(const ConstNum& v, const Type& t, Span span) const;
-    /// Type of a value template parameter if it is an enum (its values keep that type), else void.
+    /// Type of a value template parameter if it is an enum or unsigned (its values keep that
+    /// type: `size_t E = dynamic_extent` is not `-1`), else void.
     Type value_type(const ast::TemplateParam& p) {
-        return p.value_type.kind == ast::AType::Enum ? resolve_type(p.value_type, p.span) : Type{};
+        if (p.value_type.kind == ast::AType::Enum) return resolve_type(p.value_type, p.span);
+        if (p.value_type.kind == ast::AType::TParam || p.value_type.kind == ast::AType::Auto) return Type{};
+        try {
+            Type t = resolve_type(p.value_type, p.span);
+            if (t.is_integer() && is_unsigned(t.prim)) return t;
+        } catch (const CompileError&) {  // a type that depends on other parameters
+        }
+        return Type{};
     }
     void declare_template_item(const ast::Item& item);
     void declare_function_spec(const ast::Item& item);
@@ -699,7 +707,8 @@ private:
     /// Are the constraints `c` (of a template with `params`) satisfied for `vals`? `what`: for messages.
     bool constraint_ok(const ast::Expr* c, const std::vector<ast::TemplateParam>& params,
                        const std::vector<TemplateValue>& vals, const std::string& what, Span span,
-                       const std::vector<ast::ParamDecl>* fparams = nullptr);
+                       const std::vector<ast::ParamDecl>* fparams = nullptr,
+                       std::optional<ClassId> cls = std::nullopt);
     bool eval_constraint(const ast::Expr& e);
     bool concept_satisfied(const std::string& name, const std::vector<ast::TemplateArg>& targs, Span span);
     bool concept_satisfied(const std::string& name, const std::vector<TemplateValue>& vals, Span span);

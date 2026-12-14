@@ -661,7 +661,7 @@ TEST(containers) {
         "<expected>, "
         "<future>, <latch>, "
         "<limits>, "
-        "<list>, <map>, <mutex>, <semaphore>, <set>, <shared_mutex>, "
+        "<list>, <map>, <mdspan>, <mutex>, <semaphore>, <set>, <shared_mutex>, "
         "<unordered_map>, "
         "<unordered_set>, "
         "<queue>, <ratio>, <stack>, <span>, <stop_token>, <string_view>, <syncstream>, <thread>, <tuple>, "
@@ -789,6 +789,16 @@ TEST(span) {
            "the template arguments of `S` cannot be deduced from (int, double)");
     expect("template <typename T>\nstruct S { S(T a) {} };\nS(int) -> int;\nint main() {}",
            "a deduction guide must end in `-> S<...>`");
+    // <mdspan>, `m[i, j]`
+    expect("#include <mdspan>\nint main() { int a[6] = {}; std::mdspan m(a, 2, 3); m[0, 0, 0] = 1; }",
+           "no matching `operator[]` for `mdspan<int, extents<unsigned long, 18446744073709551615, "
+           "18446744073709551615>, layout_right, default_accessor<int>>` with 3 indices");
+    expect("#include <mdspan>\nint main() { std::extents<double, 2> e; }",
+           "static assertion failed: the index type of `extents` must be an integer type");
+    expect("int main() { int a[3] = {}; return a[1, 2]; }",
+           "`[i, j]` needs an object with `operator[]` of several parameters");
+    expect("struct G { int operator[]() { return 0; } };\nint main() {}",
+           "`operator[]` has the wrong number of parameters as a method");
     // <span>, <cstddef>
     expect(
         "#include <span>\nint main() { const int a[2] = {1, 2}; auto w = "
