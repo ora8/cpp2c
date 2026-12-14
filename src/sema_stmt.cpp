@@ -427,13 +427,16 @@ TExprP Sema::brace_range(const ast::Expr& list, const std::string& name, std::ve
     return expr(*ast_name(name, list.span));
 }
 
-void Sema::stmt_for_range(const ast::Stmt& s, std::vector<TStmt>& out) {
+void Sema::stmt_for_range(const ast::Stmt& s, std::vector<TStmt>& out, TExprP range_value) {
     Span span = s.span;
+    Span espan = s.e ? s.e->span : span;
     ScopeGuard g(cx_);
     TStmt t = stmt_of(TSK::For);
     const std::string n = std::to_string(++tmp_counter_);
     const std::string range = "__range" + n, begin = "__begin" + n, end = "__end" + n;
-    TExprP v = s.e->kind == ast::EK::BraceList ? brace_range(*s.e, "__list" + n, t.init_stmts) : expr(*s.e);
+    TExprP v = range_value                       ? range_value
+               : s.e->kind == ast::EK::BraceList ? brace_range(*s.e, "__list" + n, t.init_stmts)
+                                                 : expr(*s.e);
     auto auto_decl = [&](const std::string& name, ast::ExprP init) {
         ast::VarDecl d;
         d.name = name;
@@ -446,7 +449,7 @@ void Sema::stmt_for_range(const ast::Stmt& s, std::vector<TStmt>& out) {
     if (v->ty.is(TypeKind::Array)) {
         Type pty = Type::ptr(v->ty.elem(), v->konst);
         std::string b = declare_local(begin, pty, false, LocalMode::Direct, span);
-        t.init_stmts.push_back(decl_stmt(b, pty, vi_expr(convert(v, pty, s.e->span)), std::nullopt));
+        t.init_stmts.push_back(decl_stmt(b, pty, vi_expr(convert(v, pty, espan)), std::nullopt));
         auto e = ast_node(ast::EK::Binary, span);
         e->bop = ast::BinOp::Add;
         e->a = ast_name(begin, span);
@@ -455,7 +458,7 @@ void Sema::stmt_for_range(const ast::Stmt& s, std::vector<TStmt>& out) {
         auto_decl(end, std::move(e));
     } else if (v->ty.is_class()) {
         // `auto&& __range = e;`: a temporary is not `const` (`begin()` of a generator changes it)
-        bind_ref(range, v->ty, v->konst, v, span, s.e->span, t.init_stmts, true);
+        bind_ref(range, v->ty, v->konst, v, span, espan, t.init_stmts, true);
         for (const auto& [name, method] : {std::pair{begin, "begin"}, std::pair{end, "end"}}) {
             auto m = ast_node(ast::EK::Member, span);
             m->a = ast_name(range, span);
@@ -467,7 +470,7 @@ void Sema::stmt_for_range(const ast::Stmt& s, std::vector<TStmt>& out) {
     } else {
         fail("range-based `for` needs an array or a class with `begin()` and `end()`, not `" +
                  type_name(v->ty) + "`",
-             s.e->span);
+             espan);
     }
     auto ne = ast_node(ast::EK::Binary, span);
     ne->bop = ast::BinOp::Ne;
@@ -529,9 +532,42 @@ void Sema::stmt_empty(const ast::Stmt&, std::vector<TStmt>&) {}
 void Sema::stmt_co_yield(const ast::Stmt& s, std::vector<TStmt>& out) {
     if (!cx_.co_value) fail("`co_yield` outside of a coroutine", s.span);
     if (cx_.tries > 0) fail("`co_yield` in a `try` block or handler is not supported", s.span);
+    // `co_yield ranges::elements_of(g);`: `for (auto&& x : g) co_yield x;` (a temporary `g`
+    // lives through the loop)
+    const ast::Expr& y = *s.e;
+    auto names_elements_of = [](const std::string& n) {
+        return n == "elements_of" || n.ends_with("::elements_of");
+    };
+    if (y.kind == ast::EK::Call && y.a && y.a->kind == ast::EK::Name && names_elements_of(y.a->s1) &&
+        y.args.size() == 1) {
+        Span span = s.span;
+        TExprP g = expr(*y.args[0]);
+        const Type& gt = g->ty;
+        if (!gt.is_class() || !classes_[gt.cls].tmpl || *classes_[gt.cls].tmpl != "generator")
+            fail("`co_yield std::ranges::elements_of(r)` needs a `std::generator` as `r`, not `" +
+                     type_name(gt) + "` (a `std::generator<T>` yields rvalues; the elements of `" +
+                     type_name(gt) + "` are lvalues)",
+                 y.args[0]->span);
+        ast::Stmt loop;
+        loop.kind = ast::SK::ForRange;
+        loop.span = span;
+        ast::VarDecl d;
+        d.name = "__elem" + std::to_string(++tmp_counter_);
+        d.ty = ast::AType::simple(ast::AType::Ref);
+        d.ty.inner = make_ref_count_ptr<const ast::AType>(ast::AType::simple(ast::AType::Auto));
+        d.span = span;
+        auto yield = make_arena_unique<ast::Stmt>();
+        yield->kind = ast::SK::CoYield;
+        yield->span = span;
+        yield->e = ast_name(d.name, span);
+        loop.decls.push_back(std::move(d));
+        loop.s2 = std::move(yield);
+        stmt_for_range(loop, out, g);
+        return;
+    }
+    TExprP v = expr(*s.e);
     TStmt t = stmt_of(TSK::Yield);
     t.ty = *cx_.co_value;
-    TExprP v = expr(*s.e);  // as `T value = e;`
     t.init = t.ty.is_class() ? ctor_init(t.ty.cls, {v}, false, s.e->span, true)
                              : vi_expr(convert(v, t.ty, s.e->span));
     t.name = std::to_string(++cx_.co_yields);

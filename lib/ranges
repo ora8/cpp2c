@@ -1,0 +1,18 @@
+// <ranges> of cpp2c: so far only `std::ranges::elements_of` (C++23), written in the C++
+// subset that cpp2c itself translates. (As in libstdc++, <generator> includes it.)
+#pragma once
+
+#include <utility>
+
+namespace ranges {
+/// `co_yield std::ranges::elements_of(g);` in a coroutine yields all values of the generator
+/// `g`. cpp2c translates it as `for (auto&& x : g) co_yield x;`, so the type itself is only
+/// needed for other uses.
+template <typename R>
+struct elements_of {
+    R range;
+    elements_of(R r) : range(move(r)) {}
+};
+template <typename R>
+elements_of(R) -> elements_of<R>;
+}  // namespace ranges

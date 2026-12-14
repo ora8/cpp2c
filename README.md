@@ -164,10 +164,10 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
   `<array>`, `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
-  `<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<semaphore>`,
+  `<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `std::ranges::elements_of`), `<ratio>`, `<semaphore>`,
   `<stack>`, `<span>`, `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` come from cpp2c's
   own library (see below). Other standard headers
-  (`<ranges>`, `<regex>`, …) are reported as not supported.
+  (`<regex>`, `<numeric>`, …) are reported as not supported.
 - `#pragma once` and classic include guards
 - `#define` / `#undef` for object-like and function-like macros, with `#` (stringizing), `##`
   (pasting) and `__VA_ARGS__`. Recursion is prevented with "hide sets" as in the standard
@@ -1051,11 +1051,14 @@ static bool fib_resume(struct cpp_co *_co) {
 }
 ```
 
-`co_return;` ends the body early. Generators can call generators (also recursively).
+`co_return;` ends the body early. Generators can call generators (also recursively);
+`co_yield std::ranges::elements_of(g);` yields all values of the generator `g` (a temporary,
+a variable or `std::move(g)`; translated as `for (auto&& x : g) co_yield x;`). As in C++ other
+ranges are rejected there: their elements are lvalues, a `std::generator<T>` yields rvalues.
 Exceptions from the body reach the loop that iterates. The generator is move-only; when it is
 destroyed before the end (`break`), the objects of the suspended body are destroyed, newest
-first, as in C++. Not supported: `co_await`, `co_yield` inside `try` blocks and handlers,
-`std::generator<T&>` and `std::ranges::elements_of`; the iterator's `*it` is a `T&` (in C++
+first, as in C++. Not supported: `co_await`, `co_yield` inside `try` blocks and handlers and
+`std::generator<T&>`; the iterator's `*it` is a `T&` (in C++
 `T&&`). Coroutines of constructors, destructors and virtual methods of derived classes are
 reported as errors.
 
@@ -1321,8 +1324,8 @@ Not supported: the standard library apart from `<string>`, `<vector>`, `<initial
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
 `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
-`<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
-`<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` (no `<ranges>`,
+`<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `elements_of`), `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
+`<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` (no views,
 `<algorithm>`, …), the calendar and time zones of `<chrono>`,
 `thread_local` objects (classes) and `thread_local` with an initializer that is not constant,
 conversion of `std::reference_wrapper` to `T&` (use `get()`; thread arguments are unwrapped),

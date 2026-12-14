@@ -27,7 +27,7 @@ const char* const SYSTEM_HEADERS[] = {
 /// Including one is an error with a clear message instead of "not found".
 // clang-format off
 const char* const UNSUPPORTED_HEADERS[] = {
-    "fstream", "iosfwd", "ios", "streambuf", "ranges", "numeric",
+    "fstream", "iosfwd", "ios", "streambuf", "numeric",
     "iterator", "compare", "new", "charconv",
     "filesystem", "regex", "random",
     "cctype", "cerrno", "cfloat", "ctime", "cstdarg", "source_location",
@@ -478,7 +478,8 @@ private:
                          "<list>, <map>, <mdspan>, <mutex>, "
                          "<semaphore>, <set>, <shared_mutex>, "
                          "<unordered_map>, "
-                         "<unordered_set>, <queue>, <ratio>, <stack>, <span>, <stop_token>, <string_view>, "
+                         "<unordered_set>, <queue>, <ranges>, <ratio>, <stack>, <span>, <stop_token>, "
+                         "<string_view>, "
                          "<syncstream>, "
                          "<thread>, "
                          "<tuple>, <variant> and "

@@ -787,7 +787,8 @@ private:
     void stmt_while(const ast::Stmt& s, std::vector<TStmt>& out);
     void stmt_do_while(const ast::Stmt& s, std::vector<TStmt>& out);
     void stmt_for(const ast::Stmt& s, std::vector<TStmt>& out);
-    void stmt_for_range(const ast::Stmt& s, std::vector<TStmt>& out);
+    /// `range`: the range, already lowered (`co_yield ranges::elements_of(g)`; then `s.e` is empty)
+    void stmt_for_range(const ast::Stmt& s, std::vector<TStmt>& out, TExprP range = nullptr);
     void stmt_block(const ast::Stmt& s, std::vector<TStmt>& out);
     void stmt_break(const ast::Stmt& s, std::vector<TStmt>& out);
     void stmt_continue(const ast::Stmt& s, std::vector<TStmt>& out);

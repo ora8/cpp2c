@@ -654,7 +654,7 @@ TEST(containers) {
            "no matching `operator<` for `S` and `S` (in the instantiation of `less<S>`)");
     expect("#include <unordered_map>\nint main() { std::unordered_map<int, int> m; m.at(1, 2); }",
            "no matching overload of `at` for (int, int)");
-    expect("#include <ranges>\n", "standard header <ranges> is not supported");
+    expect("#include <regex>\n", "standard header <regex> is not supported");
     expect(
         "#include <regex>\n",
         "<utility>, <any>, <array>, <atomic>, <barrier>, <bitset>, <chrono>, <condition_variable>, <deque>, "
@@ -664,7 +664,8 @@ TEST(containers) {
         "<list>, <map>, <mdspan>, <mutex>, <semaphore>, <set>, <shared_mutex>, "
         "<unordered_map>, "
         "<unordered_set>, "
-        "<queue>, <ratio>, <stack>, <span>, <stop_token>, <string_view>, <syncstream>, <thread>, <tuple>, "
+        "<queue>, <ranges>, <ratio>, <stack>, <span>, <stop_token>, <string_view>, <syncstream>, <thread>, "
+        "<tuple>, "
         "<variant> and "
         "some C headers");
     expect(
@@ -810,6 +811,11 @@ TEST(span) {
         "#include <generator>\nstd::generator<int> f() { co_yield 1; }\nint main() { auto a = f(); auto b = "
         "a; }",
         "`generator<int>` cannot be copied (its copy constructor is deleted)");
+    expect(
+        "#include <generator>\n#include <vector>\nstd::generator<int> f() { std::vector<int> v{1}; "
+        "co_yield std::ranges::elements_of(v); }\nint main() {}",
+        "`co_yield std::ranges::elements_of(r)` needs a `std::generator` as `r`, not `vector<int>` (a "
+        "`std::generator<T>` yields rvalues; the elements of `vector<int>` are lvalues)");
     // <flat_set>: the elements cannot be changed
     expect("#include <flat_set>\nint main() { std::flat_set<int> s{1}; *s.begin() = 2; }",
            "assignment to a `const` value");

@@ -12,6 +12,8 @@
 // the end, it destroys the objects of the suspended body.
 #pragma once
 
+#include <ranges>
+
 template <typename T>
 class generator {
 public:

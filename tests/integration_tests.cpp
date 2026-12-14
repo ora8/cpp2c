@@ -5630,6 +5630,64 @@ TEST(generator_methods_and_lambdas) {
              "", true);  // g++'s std::generator needs copy elision
 }
 
+TEST(generator_elements_of) {
+    like_gpp("generator_elements_of",
+             R"cpp(#include <generator>
+#include <iostream>
+#include <list>
+#include <memory>
+#include <ranges>
+#include <string>
+#include <vector>
+
+                   std::generator<int> digits(int n) {
+                       for (int i = 0; i < n; ++i) co_yield i;
+                   }
+
+                   std::generator<int> concat() {
+                       co_yield -1;
+                       co_yield std::ranges::elements_of(digits(3));
+                       auto more = digits(2);
+                       co_yield std::ranges::elements_of(more);  // an lvalue generator
+                       auto last = digits(1);
+                       co_yield std::ranges::elements_of(std::move(last));
+                       co_yield 99;
+                   }
+
+                   struct Node {
+                       std::string name;
+                       std::vector<Node> children;
+                   };
+
+                   // all names, depth first
+                   std::generator<std::string> walk(const Node& n, std::string prefix) {
+                       co_yield prefix + n.name;
+                       for (const Node& c : n.children) co_yield std::ranges::elements_of(walk(c, prefix + " "
+                                                                                                           " "));
+                   }
+
+                   std::generator<long> widen() {
+                       co_yield std::ranges::elements_of(digits(2));
+                   }
+
+                   int main() {
+                       for (int x : concat()) std::cout << x << ' ';
+                       std::cout << '\n';
+                       Node tree{"root", {Node{"a", {Node{"a1", {}}, Node{"a2", {}}}}, Node{"b", {}}}};
+                       for (const std::string& s : walk(tree, "")) std::cout << s << '\n';
+                       for (long l : widen()) std::cout << l;
+                       std::cout << '\n';
+                       int count = 0;
+                       for (int x : concat()) {
+                           if (++count > 3) break;
+                           std::cout << x << ' ';
+                       }
+                       std::cout << '\n';
+                   }
+             )cpp",
+             "", true);  // g++'s std::generator needs copy elision
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>
