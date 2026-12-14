@@ -392,7 +392,8 @@ and `decltype(expr)` the type of the expression (`T&` for an lvalue); in express
 `decltype(s)::max()`, `decltype(x)(7)` and `decltype(v){1, 2}`. `typename T::name` names
 a nested class or a member type (`using value_type = T;`) of a template argument;
 `typename K<T>::type` also one that `K` declares later (recursive templates). As in C++, a
-partial specialization `K<T*>` also matches `K<const int*>` (with `T = const int`).
+partial specialization `K<T*>` also matches `K<const int*>` (with `T = const int`). Member types
+of base classes are found too (`Derived::value_type`, `typename T::mapped_type`).
 
 A constrained pack (`template <Concept... Ts>`, `Concept auto... xs`) requires the concept for
 each element. A trailing `requires` may use the function's parameters. Lambdas take
@@ -585,13 +586,22 @@ like user code: `vector<int>` becomes `struct vector_i` with functions such as
   `getline(stream, line)`, `str()`/`str(s)`, `good`/`fail`/`eof`/`clear`, `if (in >> x)` and
   `while (getline(in, line))`; a string stream can be passed where `std::ostream&` is expected.
   In C a stream is a POSIX `open_memstream`/`FILE *`. String streams cannot be copied (`= delete`).
-- `std::format(fmt, args...)`, `std::print`/`std::println` (also with `std::cout`/`std::cerr` as first
-  argument, and `println()`): `{}`, `{0}`, `{{`/`}}` and the format specification
-  `[[fill]align][sign][#][0][width][.precision][type]` with the types `d x X o b B c s e E f F g G`.
-  Without a type, `double` is written as by `std::format`: the shortest form that reads back
-  exactly. Other types are formatted with their `operator<<` (real C++ needs a
-  `std::formatter` specialization for that). The format string is checked at run time,
-  not at compile time: an error ends the program with a message.
+- `std::format(fmt, args...)`, `std::print`/`std::println` (also with `std::cout`/`std::cerr` or
+  `stdout`/`stderr` as first argument, and `println()`): `{}`, `{0}`, `{{`/`}}` and the format
+  specification `[[fill]align][sign][#][0][width][.precision][type]` with the types
+  `d x X o b B c s e E f F g G`, `?` (strings and characters quoted and escaped: `"a\tb"`,
+  `'\''`) and `p` (pointers, `0x…`). Width and precision can come from arguments (`{:{}}`,
+  `{:.{}f}`, `{1:{0}}`). Without a type, `double` is written as by `std::format`: the shortest
+  form that reads back exactly.
+- As in C++23 ranges, pairs and tuples are formatted too: `[1, 2, 3]` (also arrays and
+  lists), sets `{1, 2}`, maps `{"k": 1}`, `(1, "a")`, nested ones, strings and characters in
+  them quoted. The range spec is `[[fill]align][width][n|m][:element spec]` (`n` without
+  brackets, `m` pairs as `k: v`, `{::#x}` for each element).
+- Other types are formatted with their `operator<<` (real C++ needs a `std::formatter`
+  specialization for that). The format string is checked at run time, not at compile time:
+  an error ends the program with a message. Not supported: `nullptr` as an argument (cast it
+  to `const void*`), locales (`L`). `stdout`/`stderr` are the streams of `std::cout` and
+  `std::cerr`, so `print(stderr, …)` is tied to `cout` (with g++ only `std::cerr` is).
 
 Differences to the real library: the elements of a vector live in an array from `new T[n]`,
 so all `capacity()` slots hold constructed objects. `T` therefore needs a default constructor
@@ -1132,7 +1142,8 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
 - `if`, `while`, `do … while`, `for`, range-based `for`, `break`, `continue`, `?:` (also with
   objects), `auto`, `auto&`, `static_cast`, C casts
 - `std::cout`/`std::cerr`/`std::clog` with `<<`, `std::endl`, `std::flush` and manipulators
-  (`os << tab` with your own `std::ostream& tab(std::ostream&)`), `std::cin` (see above), `printf`, `snprintf`, some functions from
+  (`os << tab` with your own `std::ostream& tab(std::ostream&)`; as in C++ `std::cerr` is tied to
+  `std::cout`: what `cout` holds appears before the output to `cerr`), `std::cin` (see above), `printf`, `snprintf`, some functions from
   `<cmath>`/`<cstdlib>`
 - an enum with a fixed underlying type (`enum class E`, `enum E : unsigned char`) from an
   integer in braces (C++17: `E e{3};`, `std::byte b{0x3c};`)

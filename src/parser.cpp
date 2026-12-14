@@ -424,6 +424,7 @@ private:
         std::vector<TemplateParam> tparams;  // alias template: parameters, replaced on use
     };
     std::map<std::string, Alias, std::less<>> aliases_;                     // qualified names
+    std::map<std::string, std::string> class_base_;  // class (template) → its base, for member types
     std::vector<std::map<std::string, Alias, std::less<>>> local_aliases_;  // in blocks
     int binding_counter_ = 0;  // hidden variables of structured bindings
     std::map<std::string, std::string, std::less<>> class_alias_;           // alias of a class → the class
@@ -685,7 +686,17 @@ private:
     bool is_member_type(const Token& t, size_t k) const {
         if (!peek(k).is_p(P::ColonColon) || !peek(k + 1).is_ident()) return false;
         auto q = template_class(t.text);
-        return q && aliases_.count(*q + "::" + std::string(peek(k + 1).text)) > 0;
+        return q && has_member_alias(*q, std::string(peek(k + 1).text));
+    }
+    /// `using m = …;` in the class (template) `cls` or in one of its bases
+    bool has_member_alias(std::string cls, const std::string& m) const {
+        for (int depth = 0; depth < 64; ++depth) {
+            if (aliases_.count(cls + "::" + m)) return true;
+            auto b = class_base_.find(cls);
+            if (b == class_base_.end()) return false;
+            cls = b->second;
+        }
+        return false;
     }
     static bool is_type_op(const Token& t) {
         static const std::set<std::string_view> ops = {
@@ -1602,7 +1613,7 @@ private:
             // `remove_reference<T>::type`: a member type of an instance
             // (with `typename` also one declared later: `typename Dext<I, R - 1>::type` in `Dext`)
             if (rel.empty() && at(P::ColonColon) && peek(1).is_ident() &&
-                (typename_kw || aliases_.count(t.name + "::" + std::string(peek(1).text)))) {
+                (typename_kw || has_member_alias(t.name, std::string(peek(1).text)))) {
                 bump();
                 rel = bump().text;
             }
@@ -1660,6 +1671,16 @@ private:
         } else if (is_class(p)) {
             t = AType::simple(AType::Class);
             t.name = qualified_class();
+            // `D::type` with `using type = …;` in a base class of `D`
+            if (at(P::ColonColon) && peek(1).is_ident() &&
+                !aliases_.count(t.name + "::" + std::string(peek(1).text)) &&
+                has_member_alias(t.name, std::string(peek(1).text))) {
+                bump();
+                AType n = AType::simple(AType::Nested);
+                n.inner = make_ref_count_ptr<const AType>(t);
+                n.name = bump().text;
+                t = n;
+            }
         } else if (is_class_template(p)) {
             // `std::pair p(1, 2);`: the arguments are deduced from the initializer (CTAD)
             t = AType::simple(AType::TemplateId);
@@ -2042,6 +2063,7 @@ private:
                 b.type.name = b.name;
             }
             if (at(P::Comma)) error("multiple inheritance is not supported");
+            class_base_[c.name] = b.name;
             c.base = b;
         }
         expect(P::LBrace);

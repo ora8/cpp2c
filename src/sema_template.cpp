@@ -2042,8 +2042,16 @@ Type Sema::member_type(ClassId c, const std::string& name, Span span) {
     }
     std::string owner = k.tmpl ? *k.tmpl : k.key;
     auto it = member_types_ ? member_types_->find(owner + "::" + name) : decltype(member_types_->end()){};
-    if (!member_types_ || it == member_types_->end())
+    if (!member_types_ || it == member_types_->end()) {
+        // inherited: `flat_map<K, V>::mapped_type` of its base class
+        if (k.base) {
+            ClassId b = *k.base;
+            if (auto n = class_ids_.find(classes_[b].key + "::" + name); n != class_ids_.end())
+                return Type::class_(n->second);
+            return member_type(b, name, span);
+        }
         fail("`" + k.name + "` has no member type `" + name + "`", span);
+    }
     if (!k.tmpl) return resolve_type(it->second, span);
     const ClassTemplate& ct = class_templates_.at(*k.tmpl);
     // the primary template's own alias (a partial specialization's `using type = T;` has other names)

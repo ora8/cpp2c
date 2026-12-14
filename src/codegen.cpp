@@ -187,6 +187,10 @@ static CPP_UNUSED FILE *cpp_ss_stream(void *p) { return ((struct cpp_sstream *)p
 /* the identity of a stream and `flush` for the library (lib/syncstream) */
 static CPP_UNUSED void *cpp_os_addr(FILE *f) { return f; }
 static CPP_UNUSED void cpp_os_flush(FILE *f) { fflush(f); }
+/* `std::cerr` is tied to `std::cout`: before output to it, what `cout` holds appears */
+static CPP_UNUSED void cpp_os_tie(FILE *f) {
+    if (f == stderr) fflush(stdout);
+}
 
 static CPP_UNUSED char *cpp_ss_str(void *p) {
     struct cpp_sstream *s = p;
@@ -2347,6 +2351,11 @@ private:
 
     std::string print(const TExprP& e) {
         std::string s = expr(e->a);
+        // the start of `std::cerr << …` (or `os << …` with `os` perhaps `std::cerr`): `cout` first
+        if (e->a->kind == TKind::Var && s == "stderr")
+            line("fflush(stdout); /* `cerr` is tied to `cout` */");
+        else if (e->a->kind == TKind::Var && s != "stdout")
+            line("cpp_os_tie(" + s + ");");
         // evaluate the result of a user-defined `operator<<` only once
         if (!is_ident(s)) {
             std::string t = fresh("_s");

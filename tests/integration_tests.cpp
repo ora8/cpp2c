@@ -5275,6 +5275,104 @@ TEST(flat_set) {
              )cpp");
 }
 
+TEST(print_ranges_tuples_debug_nested_width_pointers) {
+    like_gpp("print_ranges_tuples_debug_nested_width_pointers",
+             R"cpp(#include <print>
+#include <vector>
+#include <map>
+#include <set>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <list>
+#include <string_view>
+                   int main() {
+                       std::vector<std::string> vs{"a", "b\"c"};
+                       std::println("{}|{::>4}|{::?}|{:n}|{:>14}|{:*<16}|", vs, vs, vs, vs, vs, vs);
+                       std::vector<char> vc{'x', '\''};
+                       std::println("{}|{::}|{:n}", vc, vc, vc);
+                       std::map<std::string, int> m{{"k", 1}, {"j", 2}};
+                       std::println("{}|{:n}|{:m}", m, m, m);
+                       std::set<int> s{2, 1};
+                       std::println("{}|{:n}|{::#x}|", s, s, s);
+                       std::vector<std::vector<int>> vv{{1, 2}, {}};
+                       std::println("{}|{::n}|", vv, vv);
+                       std::pair<std::string, char> p{"s", 'c'};
+                       std::println("{}|{:n}|{:m}|{:>12}|", p, p, p, p);
+                       std::tuple<int, std::string, double> t{1, "t", 2.5};
+                       std::tuple<> e;
+                       std::println("{}|{:n}|{}|", t, t, e);
+                       std::vector<std::pair<int, std::string>> vp{{1, "a"}};
+                       std::println("{}|{:m}|", vp, vp);
+                       std::list<double> l{1.5, 0.1};
+                       std::println("{}", l);
+                       std::println("{:?}|{:?}|{:?}|{:?}|{:?}|{:>8?}|", std::string("t\tn\nr\r\\q\"a'"), 'a',
+                                    '\'', '"', '\n', "x");
+                       std::println("{:?}|{:?}", std::string("\x01\x7f"), '\0');
+                       std::string_view sv = "sv";
+                       std::vector<std::string_view> vsv{sv};
+                       std::println("{:?}|{}|", sv, vsv);
+                       std::vector<bool> vb{true, false};
+                       std::println("{}", vb);
+                       int a[3] = {1, 2, 3};
+                       std::println("{}", a);
+                       std::print(stdout, "{}-{}\n", 1, 2);
+                       std::println(stdout, "{:>{}}", "w", 3);
+                       std::println("{}|{:p}|{:>10}|", static_cast<const void*>(nullptr), (void*)nullptr, (const void*)nullptr);
+                       std::println("[{:{}}] [{:>{}}] [{:.{}f}] [{:^{}.{}}]", 5, 6, "x", 4, 3.14159, 2, 2.0, 7, 3);
+                       std::println("[{1:{0}}] [{2:>{0}.{3}}]", 6, 42, 1.23456, 2);
+                   }
+             )cpp");
+}
+
+TEST(member_types_of_base_classes) {
+    like_gpp("member_types_of_base_classes",
+             R"cpp(#include <iostream>
+                   struct B {
+                       using mt = int;
+                   };
+                   struct D : B {};
+                   template <typename T>
+                   struct TB {
+                       using mt = T;
+                   };
+                   template <typename T>
+                   struct TD : TB<T> {};
+                   template <typename T>
+                   concept HasMt = requires { typename T::mt; };
+                   int main() {
+                       D::mt a = 1;
+                       TD<int>::mt b = 2;
+                       std::cout << HasMt<B> << HasMt<D> << HasMt<TD<int>> << HasMt<int> << a << b << "\n";
+                   }
+             )cpp");
+}
+
+// `std::cerr` is tied to `std::cout`: what `cout` holds appears first (stdout and stderr in
+// one pipe, where `cout` is fully buffered)
+TEST(cerr_is_tied_to_cout) {
+    std::string c_code = cpp2c::compile(R"cpp(#include <iostream>
+#include <print>
+                                              void note(std::ostream& os, const char* s) {
+                                                  os << s;
+                                              }
+                                              int main() {
+                                                  std::cout << "a\n";
+                                                  std::cerr << "b\n";
+                                                  std::cout << "c\n";
+                                                  note(std::cerr, "d\n");
+                                                  std::cout << "e\n";
+                                                  std::println(std::cerr, "{}", 'f');
+                                              }
+    )cpp");
+    fs::path d = work_dir("cerr_tied");
+    write_file(d / "prog.c", c_code);
+    RunResult build = run(quote(cc()) + " -std=c11 -w -o " + quote((d / "prog").string()) + " " +
+                          quote((d / "prog.c").string()) + " -lm 2>&1");
+    CHECK_EQ(build.code, 0);
+    CHECK_EQ(run(quote((d / "prog").string()) + " 2>&1").out, std::string("a\nb\nc\nd\ne\nf\n"));
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

@@ -1951,8 +1951,10 @@ TExprP Sema::name_expr(const std::string& name, Span span) {
         v->s = g->second.c_name;
         return v;
     }
-    if (name == "cout") return mk_text(TKind::Var, "stdout", Type::ostream());
-    if (name == "cerr" || name == "clog") return mk_text(TKind::Var, "stderr", Type::ostream());
+    // C's `stdout`/`stderr` (`std::print(stderr, …)`) are the streams of `cout`/`cerr`
+    if (name == "cout" || name == "stdout") return mk_text(TKind::Var, "stdout", Type::ostream());
+    if (name == "cerr" || name == "clog" || name == "stderr")
+        return mk_text(TKind::Var, "stderr", Type::ostream());
     if (name == "endl" || name == "boolalpha" || name == "noboolalpha")
         fail("`" + name + "` can only be output with `<<`", span);
     if (free_fns_.count(q)) return function_value(q, span);

@@ -3,7 +3,11 @@
 //   std::string s = std::format("{} + {} = {:>5.2f}, hex {:#x}", 1, 2, 3.0, 255);
 //
 // Replacement fields: `{}` (next argument), `{1}` (argument by index), `{{` and `}}` for
-// braces, and after `:` the standard spec [[fill]align][sign][#][0][width][.precision][type].
+// braces, and after `:` the standard spec [[fill]align][sign][#][0][width][.precision][type];
+// width and precision can come from arguments (`{:{}}`, `{:.{}f}`). `?` writes strings and
+// characters quoted and escaped. Ranges (`[1, 2]`, maps `{"k": 1}`, sets `{1, 2}`), pairs and
+// tuples (`(1, "a")`) are formatted as in C++23, with the range spec
+// [[fill]align][width][n|m][:element spec].
 // The format string is read at run time; mistakes end the program with a message
 // (in C++ they are found by the compiler). Values with their own `operator<<` are
 // formatted through an `ostringstream`; for them only fill, alignment and width apply.
@@ -14,28 +18,255 @@
 
 #include <sstream>
 #include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
 
 // ----- one value -------------------------------------------------------------------
 
-inline void format_value(ostream& os, const char* spec, size_t n, long v) { cpp_fmt_long(os, spec, n, v); }
-inline void format_value(ostream& os, const char* spec, size_t n, int v) { cpp_fmt_long(os, spec, n, v); }
-inline void format_value(ostream& os, const char* spec, size_t n, short v) { cpp_fmt_long(os, spec, n, v); }
-inline void format_value(ostream& os, const char* spec, size_t n, unsigned long v) { cpp_fmt_ulong(os, spec, n, v); }
-inline void format_value(ostream& os, const char* spec, size_t n, unsigned v) { cpp_fmt_ulong(os, spec, n, v); }
-inline void format_value(ostream& os, const char* spec, size_t n, char c) { cpp_fmt_char(os, spec, n, c); }
-inline void format_value(ostream& os, const char* spec, size_t n, bool b) { cpp_fmt_bool(os, spec, n, b); }
-inline void format_value(ostream& os, const char* spec, size_t n, double v) { cpp_fmt_double(os, spec, n, v); }
-inline void format_value(ostream& os, const char* spec, size_t n, float v) { cpp_fmt_double(os, spec, n, v); }
-inline void format_value(ostream& os, const char* spec, size_t n, const char* s) { cpp_fmt_str(os, spec, n, s); }
-inline void format_value(ostream& os, const char* spec, size_t n, const string& s) { cpp_fmt_str(os, spec, n, s.c_str()); }
+inline void format_value(ostream& os, const char* spec, size_t n, long v) {
+    cpp_fmt_long(os, spec, n, v);
+}
+inline void format_value(ostream& os, const char* spec, size_t n, int v) {
+    cpp_fmt_long(os, spec, n, v);
+}
+inline void format_value(ostream& os, const char* spec, size_t n, short v) {
+    cpp_fmt_long(os, spec, n, v);
+}
+inline void format_value(ostream& os, const char* spec, size_t n, unsigned long v) {
+    cpp_fmt_ulong(os, spec, n, v);
+}
+inline void format_value(ostream& os, const char* spec, size_t n, unsigned v) {
+    cpp_fmt_ulong(os, spec, n, v);
+}
+/// `s` quoted, with escapes as by `{:?}`: `"a\tb"`, `'\''`
+inline string __fmt_debug(const char* s, size_t len, char quote) {
+    string out;
+    out += quote;
+    for (size_t i = 0; i < len; ++i) {
+        char c = s[i];
+        if (c == '\t')
+            out += "\\t";
+        else if (c == '\n')
+            out += "\\n";
+        else if (c == '\r')
+            out += "\\r";
+        else if (c == '\\')
+            out += "\\\\";
+        else if (c == quote) {
+            out += '\\';
+            out += c;
+        } else if ((c >= 0 && c < 32) || c == 127) {
+            const char* hex = "0123456789abcdef";
+            out += "\\u{";
+            if (c >= 16) out += hex[c / 16];
+            out += hex[c % 16];
+            out += '}';
+        } else {
+            out += c;
+        }
+    }
+    out += quote;
+    return out;
+}
+/// the spec ends with `?` (debug format)
+inline bool __fmt_is_debug(const char* spec, size_t n) {
+    return n > 0 && spec[n - 1] == '?';
+}
+inline void __fmt_text(ostream& os, const char* spec, size_t n, const char* s, size_t len) {
+    if (__fmt_is_debug(spec, n)) {
+        string q = __fmt_debug(s, len, '"');
+        cpp_fmt_str(os, spec, n - 1, q.c_str());
+    } else {
+        cpp_fmt_str(os, spec, n, s);
+    }
+}
 
-/// any other type: through its `operator<<`
+inline void format_value(ostream& os, const char* spec, size_t n, char c) {
+    if (__fmt_is_debug(spec, n)) {
+        string q = __fmt_debug(&c, 1, '\'');
+        cpp_fmt_str(os, spec, n - 1, q.c_str());
+    } else {
+        cpp_fmt_char(os, spec, n, c);
+    }
+}
+inline void format_value(ostream& os, const char* spec, size_t n, bool b) {
+    cpp_fmt_bool(os, spec, n, b);
+}
+inline void format_value(ostream& os, const char* spec, size_t n, double v) {
+    cpp_fmt_double(os, spec, n, v);
+}
+inline void format_value(ostream& os, const char* spec, size_t n, float v) {
+    cpp_fmt_double(os, spec, n, v);
+}
+inline void format_value(ostream& os, const char* spec, size_t n, const char* s) {
+    __fmt_text(os, spec, n, s, strlen(s));
+}
+inline void format_value(ostream& os, const char* spec, size_t n, const string& s) {
+    __fmt_text(os, spec, n, s.c_str(), s.size());
+}
+inline void format_value(ostream& os, const char* spec, size_t n, string_view s) {
+    string copy(s);
+    __fmt_text(os, spec, n, copy.c_str(), copy.size());
+}
+/// a pointer: `0x` and its address in hexadecimal (`{}`, `{:p}`, `{:>10}`)
+inline void format_value(ostream& os, const char* spec, size_t n, const void* p) {
+    if (n > 0 && spec[n - 1] == 'p') --n;
+    string s;  // the spec of an integer `#x`: after fill and alignment the `#`
+    size_t head = n >= 2 && (spec[1] == '<' || spec[1] == '>' || spec[1] == '^')   ? 2
+                  : n >= 1 && (spec[0] == '<' || spec[0] == '>' || spec[0] == '^') ? 1
+                                                                                   : 0;
+    for (size_t i = 0; i < head; ++i) s += spec[i];
+    s += '#';
+    for (size_t i = head; i < n; ++i) s += spec[i];
+    s += 'x';
+    cpp_fmt_ulong(os, s.c_str(), s.size(), reinterpret_cast<unsigned long>(p));
+}
+inline void format_value(ostream& os, const char* spec, size_t n, void* p) {
+    format_value(os, spec, n, static_cast<const void*>(p));
+}
+
+// ----- ranges, pairs and tuples (C++23) --------------------------------------------
+
+template <typename T>
+concept __fmt_range = requires(const T& v) {
+    v.begin();
+    v.end();
+};
+template <typename T>
+concept __fmt_map = requires { typename T::mapped_type; };
+template <typename T>
+concept __fmt_set = requires { typename T::key_type; };
+/// `pair` and what is like it (the elements of a flat map)
+template <typename T>
+concept __fmt_pair = requires(const T& v) {
+    v.first;
+    v.second;
+};
+template <typename T>
+struct __fmt_tuple {
+    static constexpr bool value = false;
+};
+template <typename... Ts>
+struct __fmt_tuple<tuple<Ts...>> {
+    static constexpr bool value = true;
+};
+
+/// an element of a range, pair or tuple: strings and characters quoted unless the element spec
+/// says otherwise
+template <typename T>
+void __fmt_elem(ostream& os, const char* spec, size_t n, const T& v) {
+    if constexpr (__is_same(T, string) || __is_same(T, string_view) || __is_same(T, char) ||
+                  __is_same(T, const char*) || __is_same(T, char*)) {
+        if (n == 0) {
+            format_value(os, "?", 1, v);
+            return;
+        }
+    }
+    format_value(os, spec, n, v);
+}
+
+template <size_t I, typename Tup>
+void __fmt_tuple_elems(ostream& os, const Tup& t) {
+    if constexpr (I < tuple_size_v<Tup>) {
+        if (I > 0) os << ", ";
+        __fmt_elem(os, "", 0, get<I>(t));
+        __fmt_tuple_elems<I + 1>(os, t);
+    }
+}
+
+/// the spec of a range, pair or tuple: [[fill]align][width][n|m][:element spec]; `outer` keeps
+/// the fill, alignment and width (for the whole text), `elem` points to the element spec
+struct __fmt_range_spec {
+    string outer;
+    bool bare = false;      // `n`: without brackets
+    bool as_map = false;    // `m`: `{k: v}` (pairs `k: v`)
+    bool has_elem = false;  // `{::}`: an element spec, also an empty one (no quotes then)
+    const char* elem = "";
+    size_t elem_n = 0;
+};
+inline __fmt_range_spec __fmt_parse_range(const char* spec, size_t n) {
+    __fmt_range_spec r;
+    size_t end = n;
+    for (size_t i = 0; i < n; ++i)
+        if (spec[i] == ':') {  // as in C++, `:` is no fill character here
+            end = i;
+            r.has_elem = true;
+            r.elem = spec + i + 1;
+            r.elem_n = n - i - 1;
+            break;
+        }
+    if (end > 0 && spec[end - 1] == 'n') {
+        r.bare = true;
+        --end;
+    } else if (end > 0 && spec[end - 1] == 'm') {
+        r.as_map = true;
+        --end;
+    }
+    for (size_t i = 0; i < end; ++i) r.outer += spec[i];
+    return r;
+}
+
+/// a range, pair or tuple: written into a string, which is then aligned as a whole
+template <typename T>
+void __fmt_compound(ostream& os, const char* spec, size_t n, const T& v) {
+    __fmt_range_spec r = __fmt_parse_range(spec, n);
+    ostringstream text;
+    if constexpr (__fmt_pair<T>) {
+        if (!r.bare) text << (r.as_map ? "" : "(");
+        __fmt_elem(text, "", 0, v.first);
+        text << (r.as_map ? ": " : ", ");
+        __fmt_elem(text, "", 0, v.second);
+        if (!r.bare) text << (r.as_map ? "" : ")");
+    } else if constexpr (__fmt_tuple<T>::value) {
+        if (!r.bare) text << "(";
+        __fmt_tuple_elems<0>(text, v);
+        if (!r.bare) text << ")";
+    } else {
+        bool braces = __fmt_set<T> || r.as_map;
+        if (!r.bare) text << (braces ? "{" : "[");
+        bool first = true;
+        for (const auto& x : v) {
+            if (!first) text << ", ";
+            first = false;
+            if constexpr (__fmt_map<T>) {
+                __fmt_elem(text, "", 0, x.first);
+                text << ": ";
+                __fmt_elem(text, "", 0, x.second);
+            } else if constexpr (__fmt_pair<remove_cvref_t<decltype(x)>>) {
+                if (r.as_map) {
+                    __fmt_elem(text, "", 0, x.first);
+                    text << ": ";
+                    __fmt_elem(text, "", 0, x.second);
+                } else if (r.has_elem) {
+                    format_value(text, r.elem, r.elem_n, x);
+                } else {
+                    __fmt_elem(text, "", 0, x);
+                }
+            } else if (r.has_elem) {
+                format_value(text, r.elem, r.elem_n, x);
+            } else {
+                __fmt_elem(text, "", 0, x);
+            }
+        }
+        if (!r.bare) text << (braces ? "}" : "]");
+    }
+    string s = text.str();
+    cpp_fmt_str(os, r.outer.c_str(), r.outer.size(), s.c_str());
+}
+
+/// any other type: a range, pair or tuple, or through its `operator<<`
 template <typename T>
 void format_value(ostream& os, const char* spec, size_t n, const T& v) {
-    ostringstream text;
-    text << v;
-    string s = text.str();
-    cpp_fmt_str(os, spec, n, s.c_str());
+    if constexpr (__fmt_range<T> || __fmt_pair<T> || __fmt_tuple<T>::value ||
+                  (__is_array(T) && !__is_same(remove_cv_t<remove_extent_t<T>>, char))) {
+        __fmt_compound(os, spec, n, v);
+    } else {
+        ostringstream text;
+        text << v;
+        string s = text.str();
+        cpp_fmt_str(os, spec, n, s.c_str());
+    }
 }
 
 // ----- argument by index -----------------------------------------------------------
@@ -47,15 +278,35 @@ inline void format_arg(ostream&, const char*, size_t, size_t) {
 /// formats argument number `index` – the pack is walked at run time
 template <typename T, typename... Rest>
 void format_arg(ostream& os, const char* spec, size_t n, size_t index, const T& first, const Rest&... rest) {
-    if (index == 0) format_value(os, spec, n, first);
-    else format_arg(os, spec, n, index - 1, rest...);
+    if (index == 0)
+        format_value(os, spec, n, first);
+    else
+        format_arg(os, spec, n, index - 1, rest...);
 }
 
 // ----- the format string -----------------------------------------------------------
 
+inline long __fmt_int_arg(size_t) {
+    cpp_fmt_fail("argument index out of range");
+    return 0;
+}
+/// argument number `index` as a width or precision (`{:{}}`): it must be an integer
+template <typename T, typename... Rest>
+long __fmt_int_arg(size_t index, const T& first, const Rest&... rest) {
+    if (index > 0) return __fmt_int_arg(index - 1, rest...);
+    if constexpr (__is_integral(T) && !__is_same(T, bool) && !__is_same(T, char)) {
+        if (first < 0) cpp_fmt_fail("negative width or precision");
+        return static_cast<long>(first);
+    } else {
+        cpp_fmt_fail("width or precision is not an integer");
+        return 0;
+    }
+}
+
 template <typename... Args>
 void format_to(ostream& os, const char* fmt, const Args&... args) {
-    size_t next = 0;      // automatic numbering `{}`
+    cpp_os_tie(os);         // `std::print(std::cerr, …)`: what `cout` holds first
+    size_t next = 0;        // automatic numbering `{}`
     bool numbered = false;  // manual numbering `{0}` – both together are not allowed
     size_t i = 0;
     while (fmt[i] != '\0') {
@@ -92,9 +343,38 @@ void format_to(ostream& os, const char* fmt, const Args&... args) {
         }
         if (fmt[i] == ':') ++i;
         size_t start = i;
-        while (fmt[i] != '\0' && fmt[i] != '}') ++i;
+        // the spec; `{}` or `{n}` in it is a width or precision from an argument
+        string spec;
+        bool nested = false;
+        while (fmt[i] != '\0' && fmt[i] != '}') {
+            if (fmt[i] != '{') {
+                spec += fmt[i];
+                ++i;
+                continue;
+            }
+            nested = true;
+            ++i;
+            size_t k = 0;
+            if (fmt[i] >= '0' && fmt[i] <= '9') {
+                if (next > 0) cpp_fmt_fail("cannot mix `{}` and `{0}`");
+                while (fmt[i] >= '0' && fmt[i] <= '9') {
+                    k = k * 10 + (fmt[i] - '0');
+                    ++i;
+                }
+            } else {
+                if (numbered) cpp_fmt_fail("cannot mix `{0}` and `{}`");
+                k = next;
+                ++next;
+            }
+            if (fmt[i] != '}') cpp_fmt_fail("`}` expected after a nested argument index");
+            ++i;
+            spec += to_string(__fmt_int_arg(k, args...));
+        }
         if (fmt[i] != '}') cpp_fmt_fail("missing `}` in the format string");
-        format_arg(os, fmt + start, i - start, index, args...);
+        if (nested)
+            format_arg(os, spec.c_str(), spec.size(), index, args...);
+        else
+            format_arg(os, fmt + start, i - start, index, args...);
         ++i;
     }
 }
