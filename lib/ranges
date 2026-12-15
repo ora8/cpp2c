@@ -1,5 +1,6 @@
 // <ranges> of cpp2c: so far `std::views::iota` (`std::ranges::iota_view`),
-// `std::views::filter` (`std::ranges::filter_view`, also with `|`) and
+// `std::views::filter` (`std::ranges::filter_view`, also with `|`), `std::views::transform`
+// (`std::ranges::transform_view`) and
 // `std::ranges::elements_of` (C++23), written in the C++ subset that cpp2c itself translates.
 // (As in libstdc++, <generator> includes it.)
 //
@@ -148,8 +149,12 @@ iota_view<W, B> iota(W value, B bound) {
 
 template <typename V, typename P>
 class filter_view;
+template <typename V, typename F>
+class transform_view;
 /// the end of a `filter_view` (its iterators know where their range ends)
 struct __filter_sentinel {};
+/// the end of a `transform_view`
+struct __transform_sentinel {};
 
 /// the type of `r.end()`: that of `r.begin()`, or a sentinel
 template <typename R>
@@ -163,6 +168,10 @@ struct __range_sentinel<iota_view<W, unreachable_sentinel_t>> {
 template <typename V, typename P>
 struct __range_sentinel<filter_view<V, P>> {
     using type = __filter_sentinel;
+};
+template <typename V, typename F>
+struct __range_sentinel<transform_view<V, F>> {
+    using type = __transform_sentinel;
 };
 
 /// a range that is a variable: the view refers to it (`std::ranges::ref_view`)
@@ -275,6 +284,91 @@ __filter_closure<P> filter(P pred) {
     return __filter_closure<P>{pred};
 }
 }  // namespace views
+
+// ----- transform_view --------------------------------------------------------------
+
+/// a value of type `T` for `decltype` (`std::declval`; never called)
+template <typename T>
+T __declval() {
+    return *static_cast<T*>(nullptr);
+}
+
+/// `*it` is `f(x)` of the element `x`
+template <typename It, typename S, typename F>
+class __transform_iterator {
+public:
+    using reference = decltype((*__declval<const F*>())(*__declval<It>()));  // the result of `f`
+    using value_type = remove_cvref_t<reference>;
+    using difference_type = long;
+
+    __transform_iterator() : cur_(), end_(), f_(nullptr) {}
+    __transform_iterator(It cur, S end, const F* f) : cur_(cur), end_(end), f_(f) {}
+
+    reference operator*() const { return (*f_)(*cur_); }
+    __transform_iterator& operator++() {
+        ++cur_;
+        return *this;
+    }
+    void operator++(int) { ++cur_; }
+    __transform_iterator& operator--() {
+        --cur_;
+        return *this;
+    }
+    bool operator==(const __transform_iterator& other) const { return cur_ == other.cur_; }
+    bool operator!=(const __transform_iterator& other) const { return !(cur_ == other.cur_); }
+    bool operator==(__transform_sentinel) const { return cur_ == end_; }
+    bool operator!=(__transform_sentinel) const { return !(cur_ == end_); }
+    It base() const { return cur_; }
+
+private:
+    It cur_;
+    S end_;
+    const F* f_;
+};
+
+/// `std::ranges::transform_view`: `f(x)` for every element `x` of `V` (a `ref_view` or an
+/// `owning_view`), computed when `*it` is read
+template <typename V, typename F>
+class transform_view {
+public:
+    using iterator = __transform_iterator<typename V::iterator, typename V::sentinel, F>;
+    using sentinel = __transform_sentinel;
+
+    transform_view(V base, F f) : base_(move(base)), f_(f) {}
+    iterator begin() const { return iterator(base_.begin(), base_.end(), &f_); }
+    __transform_sentinel end() const { return __transform_sentinel(); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+
+private:
+    V base_;
+    F f_;
+};
+
+/// `views::transform(f)`: applied with `r | views::transform(f)`
+template <typename F>
+struct __transform_closure {
+    F f;
+};
+
+namespace views {
+template <typename R, typename F>
+transform_view<ref_view<R>, F> transform(R& r, F f) {
+    return transform_view<ref_view<R>, F>(ref_view<R>(r), f);
+}
+template <typename R, typename F>
+transform_view<owning_view<R>, F> transform(const R& r, F f) {
+    return transform_view<owning_view<R>, F>(owning_view<R>(r), f);
+}
+template <typename R, typename F>
+transform_view<owning_view<R>, F> transform(R&& r, F f) {
+    return transform_view<owning_view<R>, F>(owning_view<R>(move(r)), f);
+}
+template <typename F>
+__transform_closure<F> transform(F f) {
+    return __transform_closure<F>{f};
+}
+}  // namespace views
 }  // namespace ranges
 
 /// `r | std::views::filter(pred)`: a variable is referred to, a temporary is moved into the view
@@ -292,3 +386,18 @@ ranges::filter_view<ranges::owning_view<R>, P> operator|(R&& r, const ranges::__
 }
 
 namespace views = ranges::views;
+
+/// `r | std::views::transform(f)`
+template <typename R, typename F>
+ranges::transform_view<ranges::ref_view<R>, F> operator|(R& r, const ranges::__transform_closure<F>& c) {
+    return ranges::transform_view<ranges::ref_view<R>, F>(ranges::ref_view<R>(r), c.f);
+}
+template <typename R, typename F>
+ranges::transform_view<ranges::owning_view<R>, F> operator|(const R& r,
+                                                            const ranges::__transform_closure<F>& c) {
+    return ranges::transform_view<ranges::owning_view<R>, F>(ranges::owning_view<R>(r), c.f);
+}
+template <typename R, typename F>
+ranges::transform_view<ranges::owning_view<R>, F> operator|(R&& r, const ranges::__transform_closure<F>& c) {
+    return ranges::transform_view<ranges::owning_view<R>, F>(ranges::owning_view<R>(move(r)), c.f);
+}

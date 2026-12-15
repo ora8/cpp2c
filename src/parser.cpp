@@ -485,6 +485,11 @@ private:
     /// Declares an alias. An alias of a class is a class name (in all contexts that take one).
     void declare_alias(const std::string& name, Alias a, Span sp) {
         std::string q = class_scope_.empty() ? qualify(name) : class_scope_.back() + "::" + name;
+        // in a class body (also of a partial specialization, whose `K::type` is shared with
+        // the primary template's): the class's own alias
+        if (local_aliases_.empty() && !class_decls_.empty() && !class_scope_.empty() &&
+            class_decls_.back()->name == class_scope_.back() && a.tparams.empty())
+            class_decls_.back()->member_aliases[name] = a.ty;
         if (a.ty.kind == AType::Class && !a.konst && !a.ty.vol && a.tparams.empty()) {
             if (classes_.count(q) && !class_alias_.count(q)) fail("`" + name + "` is already a class", sp);
             classes_.insert(q);
@@ -496,9 +501,6 @@ private:
             local_aliases_.back()[name] = std::move(a);
             return;
         }
-        if (!class_decls_.empty() && !class_scope_.empty() &&
-            class_decls_.back()->name == class_scope_.back() && a.tparams.empty())
-            class_decls_.back()->member_aliases[name] = a.ty;
         aliases_[q] = std::move(a);
     }
 

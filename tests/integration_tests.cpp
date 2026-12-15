@@ -5740,16 +5740,16 @@ TEST(auto_forwarding_reference_binds_values) {
              R"cpp(#include <iostream>
 #include <ranges>
 
-                   int main() {
-                       for (auto&& x : std::views::iota(1, 4)) std::cout << x;  // `auto&&` binds the values
-                       int&& r = 5;
-                       auto&& q = 6;
-                       int v = 7;
-                       auto&& lv = v;  // an lvalue: a reference to `v`
-                       lv = 8;
-                       std::cout << ' ' << r << q << v << '\n';
-                   }
-             )cpp");
+int main() {
+    for (auto&& x : std::views::iota(1, 4)) std::cout << x;  // `auto&&` binds the values
+    int&& r = 5;
+    auto&& q = 6;
+    int v = 7;
+    auto&& lv = v;  // an lvalue: a reference to `v`
+    lv = 8;
+    std::cout << ' ' << r << q << v << '\n';
+}
+)cpp");
 }
 
 TEST(views_filter) {
@@ -5817,6 +5817,105 @@ TEST(views_filter) {
                    }
              )cpp",
              "", true);  // g++'s std::generator needs copy elision
+}
+
+TEST(views_transform) {
+    like_gpp("views_transform",
+             R"cpp(#include <generator>
+#include <iostream>
+#include <map>
+#include <print>
+#include <ranges>
+#include <string>
+#include <vector>
+
+std::generator<int> naturals() {
+    for (int i = 1;; ++i) co_yield i;
+}
+
+struct Person {
+    std::string name;
+    int age;
+};
+
+int main() {
+    std::vector<int> v{1, 2, 3, 4, 5};
+    for (int x : v | std::views::transform([](int x) { return x * x; })) std::cout << x << ' ';
+    std::cout << '\n';
+    for (const auto& s : std::views::transform(v, [](int x) { return std::to_string(x) + "!"; }))
+        std::cout << s << ' ';
+    std::cout << '\n';
+    int offset = 100;
+    auto shifted = std::views::iota(0, 4) | std::views::transform([offset](int x) { return x + offset; });
+    for (int x : shifted) std::cout << x << ' ';
+    std::cout << '\n';
+    auto even_squares = v | std::views::filter([](int x) { return x % 2 == 0; }) |
+                        std::views::transform([](int x) { return x * x; });
+    for (int x : even_squares) std::cout << x << ' ';
+    std::cout << '\n';
+    auto odd_after = v | std::views::transform([](int x) { return x * 3; }) |
+                     std::views::filter([](int x) { return x % 2 == 1; });
+    for (int x : odd_after) std::cout << x << ' ';
+    std::cout << '\n';
+    std::vector<Person> people{{"Ann", 31}, {"Bob", 17}};
+    for (const std::string& n : people | std::views::transform([](const Person& p) { return p.name; }))
+        std::cout << n << ' ';
+    std::cout << '\n';
+    std::map<std::string, int> m{{"a", 1}, {"b", 2}};
+    for (int x : m | std::views::transform([](const auto& kv) { return kv.second * 10; })) std::cout << x;
+    std::cout << '\n';
+    for (double d : naturals() | std::views::transform([](int x) { return x / 2.0; })) {
+        if (d > 3) break;
+        std::cout << d << ' ';
+    }
+    std::cout << '\n';
+    std::println("{}", std::views::iota(1, 5) | std::views::transform([](int x) { return x * 1.5; }));
+    std::println("{}", std::vector<int>{3, 4} | std::views::transform([](int x) { return std::string(x, '*'); }));
+    auto t = v | std::views::transform([](int x) { return -x; });
+    auto it = t.begin();
+    ++it;
+    std::cout << *it << t.empty() << '\n';
+}
+)cpp",
+             "", true);  // g++'s std::generator needs copy elision
+}
+
+TEST(partial_specializations_with_class_aliases) {
+    like_gpp("partial_specializations_with_class_aliases",
+             R"cpp(#include <iostream>
+#include <type_traits>
+
+namespace ns {
+template <typename V, typename P>
+class FV;
+template <typename V, typename F>
+class TV;
+struct FS {};
+struct TS {};
+template <typename R>
+struct K {
+    using type = int;
+};
+template <typename V, typename P>
+struct K<FV<V, P>> {
+    using type = FS;  // an alias of a class: the specialization's own
+};
+template <typename V, typename F>
+struct K<TV<V, F>> {
+    using type = TS;
+};
+template <typename V, typename P>
+class FV {};
+template <typename V, typename F>
+class TV {};
+}  // namespace ns
+
+int main() {
+    std::cout << std::is_same_v<ns::K<ns::FV<int, int>>::type, ns::FS>
+              << std::is_same_v<ns::K<ns::TV<int, int>>::type, ns::TS>
+              << std::is_same_v<ns::K<double>::type, int> << '\n';
+}
+)cpp");
 }
 
 TEST(any) {
