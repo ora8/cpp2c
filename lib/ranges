@@ -2,7 +2,7 @@
 // `std::views::filter` (`std::ranges::filter_view`, also with `|`), `std::views::transform`
 // (`std::ranges::transform_view`), `std::views::take` (`std::ranges::take_view`),
 // `std::views::drop` (`std::ranges::drop_view`), `std::views::reverse`
-// (`std::ranges::reverse_view`) and
+// (`std::ranges::reverse_view`), `std::views::enumerate` (`std::ranges::enumerate_view`) and
 // `std::ranges::elements_of` (C++23), written in the C++ subset that cpp2c itself translates.
 // (As in libstdc++, <generator> includes it.)
 //
@@ -11,6 +11,7 @@
 #pragma once
 
 #include <bits/reverse_iterator>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -165,6 +166,10 @@ template <typename V>
 class drop_view;
 template <typename V>
 class reverse_view;
+template <typename V>
+class enumerate_view;
+/// the end of an `enumerate_view`
+struct __enumerate_sentinel {};
 
 /// the type of `r.end()`: that of `r.begin()`, or a sentinel
 template <typename R>
@@ -190,6 +195,10 @@ struct __range_sentinel<take_view<V>> {
 template <typename V>
 struct __range_sentinel<drop_view<V>> {
     using type = typename V::sentinel;
+};
+template <typename V>
+struct __range_sentinel<enumerate_view<V>> {
+    using type = __enumerate_sentinel;
 };
 template <typename V>
 struct __range_sentinel<reverse_view<V>> {
@@ -600,6 +609,90 @@ struct __reverse_fn {
 namespace views {
 inline constexpr __reverse_fn<void> reverse{};
 }  // namespace views
+// ----- enumerate_view --------------------------------------------------------------
+
+/// `*it` is `tuple<long, reference>`: the index and the element itself (a reference for
+/// containers: `auto [i, x] = *it; x = 0;` changes the element)
+template <typename It, typename S>
+class __enumerate_iterator {
+public:
+    using base_reference = typename __iter_reference<It>::type;
+    using reference = tuple<long, base_reference>;
+    using value_type = tuple<long, remove_cvref_t<base_reference>>;
+    using difference_type = long;
+
+    __enumerate_iterator() : cur_(), end_(), pos_(0) {}
+    __enumerate_iterator(It cur, S end, long pos) : cur_(cur), end_(end), pos_(pos) {}
+
+    reference operator*() const { return reference(__tuple_exact(), pos_, *cur_); }
+    __enumerate_iterator& operator++() {
+        ++cur_;
+        ++pos_;
+        return *this;
+    }
+    void operator++(int) { ++*this; }
+    __enumerate_iterator& operator--() {
+        --cur_;
+        --pos_;
+        return *this;
+    }
+    bool operator==(const __enumerate_iterator& other) const { return pos_ == other.pos_; }
+    bool operator!=(const __enumerate_iterator& other) const { return pos_ != other.pos_; }
+    bool operator==(__enumerate_sentinel) const { return cur_ == end_; }
+    bool operator!=(__enumerate_sentinel) const { return !(cur_ == end_); }
+    It base() const { return cur_; }
+    long index() const { return pos_; }
+
+private:
+    It cur_;
+    S end_;
+    long pos_;
+};
+
+/// `std::ranges::enumerate_view` (C++23): the elements of `V` (a `ref_view` or an
+/// `owning_view`) with their index, `(0, x0), (1, x1), ...`
+template <typename V>
+class enumerate_view {
+public:
+    using iterator = __enumerate_iterator<typename V::iterator, typename V::sentinel>;
+    using sentinel = __enumerate_sentinel;
+
+    enumerate_view(V base) : base_(move(base)) {}
+    iterator begin() const { return iterator(base_.begin(), base_.end(), 0); }
+    __enumerate_sentinel end() const { return __enumerate_sentinel(); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    /// the number of elements (counted; use it for ranges with a size, as in C++)
+    unsigned long size() const {
+        unsigned long k = 0;
+        for (iterator it = begin(); it != end(); ++it) ++k;
+        return k;
+    }
+
+private:
+    V base_;
+};
+
+/// `views::enumerate`: an object, as `views::reverse`
+template <typename D>
+struct __enumerate_fn {
+    template <typename R>
+    enumerate_view<ref_view<R>> operator()(R& r) const {
+        return enumerate_view<ref_view<R>>(ref_view<R>(r));
+    }
+    template <typename R>
+    enumerate_view<owning_view<R>> operator()(const R& r) const {
+        return enumerate_view<owning_view<R>>(owning_view<R>(r));
+    }
+    template <typename R>
+    enumerate_view<owning_view<R>> operator()(R&& r) const {
+        return enumerate_view<owning_view<R>>(owning_view<R>(move(r)));
+    }
+};
+
+namespace views {
+inline constexpr __enumerate_fn<void> enumerate{};
+}  // namespace views
 }  // namespace ranges
 
 /// `r | std::views::filter(pred)`: a variable is referred to, a temporary is moved into the view
@@ -673,4 +766,18 @@ ranges::reverse_view<ranges::owning_view<R>> operator|(const R& r, const ranges:
 template <typename R, typename D>
 ranges::reverse_view<ranges::owning_view<R>> operator|(R&& r, const ranges::__reverse_fn<D>&) {
     return ranges::reverse_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)));
+}
+
+/// `r | std::views::enumerate`
+template <typename R, typename D>
+ranges::enumerate_view<ranges::ref_view<R>> operator|(R& r, const ranges::__enumerate_fn<D>&) {
+    return ranges::enumerate_view<ranges::ref_view<R>>(ranges::ref_view<R>(r));
+}
+template <typename R, typename D>
+ranges::enumerate_view<ranges::owning_view<R>> operator|(const R& r, const ranges::__enumerate_fn<D>&) {
+    return ranges::enumerate_view<ranges::owning_view<R>>(ranges::owning_view<R>(r));
+}
+template <typename R, typename D>
+ranges::enumerate_view<ranges::owning_view<R>> operator|(R&& r, const ranges::__enumerate_fn<D>&) {
+    return ranges::enumerate_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)));
 }

@@ -6156,6 +6156,62 @@ int main() {
 )cpp");
 }
 
+TEST(views_enumerate) {
+    like_gpp("views_enumerate",
+             R"cpp(#include <generator>
+#include <iostream>
+#include <list>
+#include <map>
+#include <print>
+#include <ranges>
+#include <string>
+#include <vector>
+
+std::generator<char> letters() {
+    for (char c = 'a';; ++c) co_yield c;
+}
+
+int main() {
+    std::vector<int> v{5, 2, 8};
+    for (auto [i, x] : v | std::views::enumerate) std::cout << i << ':' << x << ' ';
+    std::cout << '\n';
+    for (auto [i, x] : v | std::views::enumerate) x *= static_cast<int>(i + 1);  // changes v
+    for (int x : v) std::cout << x << ' ';
+    std::cout << '\n';
+    std::list<std::string> words{"alpha", "beta", "gamma"};
+    for (const auto& [i, w] : std::views::enumerate(words)) std::cout << i << w << ' ';
+    std::cout << '\n';
+    std::map<std::string, int> m{{"x", 1}, {"y", 2}};
+    for (const auto& [i, kv] : m | std::views::enumerate) std::cout << i << kv.first << kv.second << ' ';
+    std::cout << '\n';
+    for (auto [i, n] : std::views::iota(10, 13) | std::views::enumerate) std::cout << i << '=' << n << ' ';
+    std::cout << '\n';
+    for (auto [i, c] : letters() | std::views::enumerate | std::views::take(3)) std::cout << i << c;
+    std::cout << '\n';
+    auto even = [](int x) { return x % 2 == 0; };
+    for (auto [i, x] : std::views::iota(1, 10) | std::views::filter(even) | std::views::enumerate)
+        std::cout << i << '/' << x << ' ';
+    std::cout << '\n';
+    for (auto [i, x] : v | std::views::enumerate | std::views::reverse) std::cout << i << x << ' ';
+    std::cout << '\n';
+    for (auto t : std::vector<std::string>{"p", "q"} | std::views::enumerate)
+        std::cout << std::get<0>(t) << std::get<1>(t);
+    std::cout << '\n';
+    std::string word = "hey";
+    for (auto [i, c] : word | std::views::enumerate) std::cout << c << i;
+    std::cout << '\n';
+    auto e = v | std::views::enumerate;
+    auto it = e.begin();
+    ++it;
+    auto [k, val] = *it;
+    std::cout << e.size() << e.empty() << k << val << '\n';
+    std::println("{}", v | std::views::enumerate);
+    std::println("{}", std::vector<std::string>{"a", "b"} | std::views::enumerate);
+}
+)cpp",
+             "", true);  // g++'s std::generator needs copy elision
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>
