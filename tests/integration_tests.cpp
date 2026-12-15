@@ -5918,6 +5918,81 @@ int main() {
 )cpp");
 }
 
+TEST(views_take) {
+    like_gpp("views_take",
+             R"cpp(#include <generator>
+#include <iostream>
+#include <list>
+#include <print>
+#include <ranges>
+#include <string>
+#include <vector>
+
+std::generator<int> naturals() {
+    for (int i = 1;; ++i) co_yield i;
+}
+
+int main() {
+    std::vector<int> v{5, 2, 8, 1, 9, 4};
+    for (int x : v | std::views::take(3)) std::cout << x << ' ';
+    std::cout << '\n';
+    for (int& x : v | std::views::take(2)) x = 0;  // changes v
+    for (int x : v) std::cout << x << ' ';
+    std::cout << '\n';
+    for (int x : std::views::take(v, 100)) std::cout << x;  // fewer than 100
+    std::cout << '\n';
+    for (int x : std::views::iota(1) | std::views::take(5)) std::cout << x << ' ';
+    std::cout << '\n';
+    for (int x : naturals() | std::views::take(4)) std::cout << x << ' ';
+    std::cout << '\n';
+    auto even = [](int x) { return x % 2 == 0; };
+    auto sq = [](int x) { return x * x; };
+    for (int x : std::views::iota(1) | std::views::filter(even) | std::views::transform(sq) | std::views::take(4))
+        std::cout << x << ' ';
+    std::cout << '\n';
+    for (int x : std::views::iota(1, 100) | std::views::take(10) | std::views::filter(even)) std::cout << x << ' ';
+    std::cout << '\n';
+    std::list<std::string> words{"alpha", "beta", "gamma"};
+    for (const std::string& w : words | std::views::take(2)) std::cout << w << ' ';
+    std::cout << '\n';
+    auto t = v | std::views::take(4);
+    std::cout << t.size() << (v | std::views::take(0)).empty() << std::views::take(v, 10).size()
+              << (std::vector<int>{} | std::views::take(3)).empty() << '\n';
+    std::println("{}", std::views::iota(10) | std::views::take(3));
+    std::println("{}", naturals() | std::views::transform(sq) | std::views::take(5));
+}
+)cpp",
+             "", true);  // g++'s std::generator needs copy elision
+}
+
+TEST(function_template_with_too_few_arguments_does_not_fit) {
+    like_gpp("function_template_with_too_few_arguments_does_not_fit",
+             R"cpp(#include <iostream>
+#include <vector>
+
+template <typename R>
+struct Wrap {
+    typename R::value_type first;  // only for ranges: `Wrap<int>` cannot be instantiated
+};
+
+template <typename R>
+Wrap<R> pick(const R& r, long n) {
+    return Wrap<R>{r[n]};
+}
+int pick(long n) { return static_cast<int>(n) * 2; }  // `pick(3)`: the template does not fit
+
+template <typename T>
+int scale(T x, int factor = 10) {
+    return static_cast<int>(x) * factor;
+}
+
+int main() {
+    std::vector<int> v{4, 5, 6};
+    std::cout << pick(3) << ' ' << pick(v, 1).first << ' ' << scale(2) << ' ' << scale(2.5, 2) << '\n';
+}
+)cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

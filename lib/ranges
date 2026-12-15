@@ -1,6 +1,6 @@
 // <ranges> of cpp2c: so far `std::views::iota` (`std::ranges::iota_view`),
 // `std::views::filter` (`std::ranges::filter_view`, also with `|`), `std::views::transform`
-// (`std::ranges::transform_view`) and
+// (`std::ranges::transform_view`), `std::views::take` (`std::ranges::take_view`) and
 // `std::ranges::elements_of` (C++23), written in the C++ subset that cpp2c itself translates.
 // (As in libstdc++, <generator> includes it.)
 //
@@ -155,6 +155,10 @@ class transform_view;
 struct __filter_sentinel {};
 /// the end of a `transform_view`
 struct __transform_sentinel {};
+template <typename V>
+class take_view;
+/// the end of a `take_view`
+struct __take_sentinel {};
 
 /// the type of `r.end()`: that of `r.begin()`, or a sentinel
 template <typename R>
@@ -172,6 +176,10 @@ struct __range_sentinel<filter_view<V, P>> {
 template <typename V, typename F>
 struct __range_sentinel<transform_view<V, F>> {
     using type = __transform_sentinel;
+};
+template <typename V>
+struct __range_sentinel<take_view<V>> {
+    using type = __take_sentinel;
 };
 
 /// a range that is a variable: the view refers to it (`std::ranges::ref_view`)
@@ -369,6 +377,89 @@ __transform_closure<F> transform(F f) {
     return __transform_closure<F>{f};
 }
 }  // namespace views
+// ----- take_view -------------------------------------------------------------------
+
+/// the first `n` elements: `*it` is the element itself; the end is reached after `n` elements
+/// or at the end of the range (so also for ranges without end)
+template <typename It, typename S>
+class __take_iterator {
+public:
+    using reference = typename __iter_reference<It>::type;
+    using value_type = remove_cvref_t<reference>;
+    using difference_type = long;
+
+    __take_iterator() : cur_(), end_(), left_(0) {}
+    __take_iterator(It cur, S end, long left) : cur_(cur), end_(end), left_(left) {}
+
+    reference operator*() const { return *cur_; }
+    __take_iterator& operator++() {
+        ++cur_;
+        --left_;
+        return *this;
+    }
+    void operator++(int) { ++*this; }
+    bool operator==(const __take_iterator& other) const { return left_ == other.left_ && cur_ == other.cur_; }
+    bool operator!=(const __take_iterator& other) const { return !(*this == other); }
+    bool operator==(__take_sentinel) const { return left_ <= 0 || cur_ == end_; }
+    bool operator!=(__take_sentinel) const { return !(left_ <= 0 || cur_ == end_); }
+    It base() const { return cur_; }
+    long count() const { return left_; }
+
+private:
+    It cur_;
+    S end_;
+    long left_;
+};
+
+/// `std::ranges::take_view`: the first `n` elements of `V` (a `ref_view` or an `owning_view`),
+/// fewer if it has fewer
+template <typename V>
+class take_view {
+public:
+    using iterator = __take_iterator<typename V::iterator, typename V::sentinel>;
+    using sentinel = __take_sentinel;
+
+    take_view(V base, long n) : base_(move(base)), n_(n < 0 ? 0 : n) {}
+    iterator begin() const { return iterator(base_.begin(), base_.end(), n_); }
+    __take_sentinel end() const { return __take_sentinel(); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    /// the number of elements: at most `n` (counted; use it for ranges with a size, as in C++)
+    unsigned long size() const {
+        unsigned long k = 0;
+        for (iterator it = begin(); it != end(); ++it) ++k;
+        return k;
+    }
+
+private:
+    V base_;
+    long n_;
+};
+
+/// `views::take(n)`: applied with `r | views::take(n)` (a template, so that `operator|`
+/// deduces it: no other `|` converts to it)
+template <typename N>
+struct __take_closure {
+    N n;
+};
+
+namespace views {
+template <typename R>
+take_view<ref_view<R>> take(R& r, long n) {
+    return take_view<ref_view<R>>(ref_view<R>(r), n);
+}
+template <typename R>
+take_view<owning_view<R>> take(const R& r, long n) {
+    return take_view<owning_view<R>>(owning_view<R>(r), n);
+}
+template <typename R>
+take_view<owning_view<R>> take(R&& r, long n) {
+    return take_view<owning_view<R>>(owning_view<R>(move(r)), n);
+}
+inline __take_closure<long> take(long n) {
+    return __take_closure<long>{n};
+}
+}  // namespace views
 }  // namespace ranges
 
 /// `r | std::views::filter(pred)`: a variable is referred to, a temporary is moved into the view
@@ -400,4 +491,18 @@ ranges::transform_view<ranges::owning_view<R>, F> operator|(const R& r,
 template <typename R, typename F>
 ranges::transform_view<ranges::owning_view<R>, F> operator|(R&& r, const ranges::__transform_closure<F>& c) {
     return ranges::transform_view<ranges::owning_view<R>, F>(ranges::owning_view<R>(move(r)), c.f);
+}
+
+/// `r | std::views::take(n)`
+template <typename R, typename N>
+ranges::take_view<ranges::ref_view<R>> operator|(R& r, ranges::__take_closure<N> c) {
+    return ranges::take_view<ranges::ref_view<R>>(ranges::ref_view<R>(r), c.n);
+}
+template <typename R, typename N>
+ranges::take_view<ranges::owning_view<R>> operator|(const R& r, ranges::__take_closure<N> c) {
+    return ranges::take_view<ranges::owning_view<R>>(ranges::owning_view<R>(r), c.n);
+}
+template <typename R, typename N>
+ranges::take_view<ranges::owning_view<R>> operator|(R&& r, ranges::__take_closure<N> c) {
+    return ranges::take_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)), c.n);
 }

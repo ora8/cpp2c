@@ -1885,6 +1885,10 @@ std::optional<std::vector<TemplateValue>> Sema::deduce_args(const std::vector<Pa
     bool fn_pack = !fparams.empty() && fparams.back().is_pack;
     size_t fixed_n = fn_pack ? fparams.size() - 1 : fparams.size();
     if (args.size() > fparams.size() && !fn_pack) return std::nullopt;
+    // too few arguments: the candidate does not fit (before its return type is instantiated:
+    // `take(3)` against `take(const R& r, long n)`)
+    for (size_t i = args.size(); i < fixed_n; ++i)
+        if (!fparams[i].def) return std::nullopt;
     // `T&` from a `const` lvalue: `T` is `const X` (C++), so the parameter is `const X&`
     auto const_lvalue = [&](const AType& pat, const TExprP& arg, std::map<std::string, TemplateValue>& m) {
         if (pat.kind != AType::Ref || pat.rvalue || pat.konst || !pat.inner ||
