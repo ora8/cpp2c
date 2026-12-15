@@ -6049,6 +6049,113 @@ int main() {
              "", true);  // g++'s std::generator needs copy elision
 }
 
+TEST(views_reverse) {
+    like_gpp("views_reverse",
+             R"cpp(#include <iostream>
+#include <list>
+#include <map>
+#include <print>
+#include <ranges>
+#include <string>
+#include <vector>
+
+int main() {
+    std::vector<int> v{5, 2, 8, 1, 9, 4};
+    for (int x : v | std::views::reverse) std::cout << x << ' ';
+    std::cout << '\n';
+    for (int x : std::views::reverse(v)) std::cout << x;
+    std::cout << '\n';
+    int k = 0;
+    for (int& x : v | std::views::reverse) x += 10 * k++;  // changes v
+    for (int x : v) std::cout << x << ' ';
+    std::cout << '\n';
+    std::list<std::string> words{"alpha", "beta", "gamma"};
+    for (const std::string& w : words | std::views::reverse) std::cout << w << ' ';
+    std::map<std::string, int> m{{"a", 1}, {"b", 2}, {"c", 3}};
+    for (const auto& [key, n] : m | std::views::reverse) std::cout << key << n;
+    std::cout << '\n';
+    for (int x : std::views::iota(1, 6) | std::views::reverse) std::cout << x;
+    std::cout << '\n';
+    auto even = [](int x) { return x % 2 == 0; };
+    auto sq = [](int x) { return x * x; };
+    for (int x : std::views::iota(1, 11) | std::views::filter(even) | std::views::reverse) std::cout << x << ' ';
+    std::cout << '\n';
+    for (int x : std::views::iota(1, 11) | std::views::reverse | std::views::filter(even) | std::views::transform(sq))
+        std::cout << x << ' ';
+    std::cout << '\n';
+    for (int x : std::views::iota(1) | std::views::take(4) | std::views::reverse) std::cout << x;  // endless, taken
+    std::cout << '\n';
+    for (int x : v | std::views::drop(2) | std::views::reverse | std::views::take(2)) std::cout << x << ' ';
+    std::cout << '\n';
+    for (int x : v | std::views::transform(sq) | std::views::reverse) std::cout << x << ' ';
+    std::cout << '\n';
+    for (int x : std::vector<int>{1, 2, 3} | std::views::reverse) std::cout << x;
+    const std::vector<int> cv{7, 8};
+    for (int x : cv | std::views::reverse) std::cout << x;
+    std::cout << '\n';
+    auto r = v | std::views::reverse;
+    std::cout << r.size() << r.empty() << (std::vector<int>{} | std::views::reverse).empty() << *r.begin() << '\n';
+    std::println("{}", std::views::iota(1, 5) | std::views::reverse);
+    std::println("{}", std::string("hello") | std::views::reverse);
+    std::string word = "stressed";
+    for (char c : word | std::views::reverse) std::cout << c;
+    for (char c : word | std::views::filter([](char c) { return c != 's'; })) std::cout << c;
+    std::cout << '\n';
+}
+)cpp");
+}
+
+TEST(objects_of_namespaces_called_and_void_deduced) {
+    like_gpp("objects_of_namespaces_called_and_void_deduced",
+             R"cpp(#include <iostream>
+#include <string>
+#include <vector>
+
+namespace text {
+template <typename D>
+struct Shout {
+    std::string operator()(const std::string& s) const { return s + "!"; }
+    template <typename R>
+    unsigned long operator()(const R& r, int times) const {
+        return r.size() * times;
+    }
+};
+inline constexpr Shout<void> shout{};  // an object with `operator()`, called like a function
+
+struct Twice {
+    int operator()(int x) const { return 2 * x; }
+};
+Twice twice;
+}  // namespace text
+
+template <typename R, typename D>
+std::string operator|(const R& r, const text::Shout<D>& s) {  // `D` is deduced as `void`
+    return s(r);
+}
+
+template <typename T>
+struct Box {};
+template <typename T>
+int kind(Box<T>) {
+    return 1;
+}
+template <typename T>
+int kind(T*) {
+    return 2;
+}
+
+int main() {
+    std::vector<int> v{1, 2, 3};
+    std::cout << text::shout("hi") << ' ' << text::shout(v, 2) << ' ' << text::twice(21) << '\n';
+    using namespace text;
+    std::cout << shout("there") << ' ' << (std::string("pipe") | text::shout) << '\n';
+    int x = 0;
+    void* p = &x;
+    std::cout << kind(Box<void>{}) << kind(Box<int>{}) << kind(p) << '\n';
+}
+)cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

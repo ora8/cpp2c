@@ -1770,7 +1770,8 @@ bool Sema::deduce(const AType& pattern, const Type& arg, const std::set<std::str
         case AType::TParam: {
             Type a = arg;
             if (top && a.is(TypeKind::Array)) a = Type::ptr(a.elem(), false);
-            if (a.is(TypeKind::NullPtr) || a.is_void() || a.is(TypeKind::Ostream)) return false;
+            // `void` only inside (`Box<void>`, `void*`: `T = void`)
+            if (a.is(TypeKind::NullPtr) || (top && a.is_void()) || a.is(TypeKind::Ostream)) return false;
             if (fixed.count(pattern.name)) return true;  // given explicitly: no deduction
             auto it = b.find(pattern.name);
             if (it != b.end()) return it->second.is_type && it->second.type == a;
@@ -2037,6 +2038,9 @@ Type Sema::member_type(ClassId c, const std::string& name, Span span) {
     SavedCtx saved(cx_);
     cx_.cls = c;
     cx_.has_this = false;
+    // names in the alias are those of the class's namespace (`decltype(__declval<F>()...)` in
+    // `std::ranges`, used from the global namespace)
+    enter_ns(k.ns, span);
     if (k.spec_decl) {  // a specialization: its own `using name = ...;` with its own parameters
         if (auto a = k.spec_decl->member_aliases.find(name); a != k.spec_decl->member_aliases.end()) {
             Subst s;

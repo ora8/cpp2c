@@ -18,16 +18,26 @@ struct __iter_reference<T*> {
 template <typename It>
 class __reverse_iterator {
 public:
+    using reference = typename __iter_reference<It>::type;
+    using value_type = remove_cvref_t<reference>;
+    using difference_type = long;
+
     __reverse_iterator() : it_() {}
     explicit __reverse_iterator(It it) : it_(it) {}
 
     It base() const { return it_; }
-    typename __iter_reference<It>::type operator*() const { return *(it_ - 1); }
+    /// the element before `base()` (`--`: also for iterators without `it - 1`)
+    typename __iter_reference<It>::type operator*() const {
+        It prev = it_;
+        --prev;
+        return *prev;
+    }
     auto operator->() const {
+        It prev = it_;
+        --prev;
         if constexpr (is_pointer_v<It>) {
-            return it_ - 1;
+            return prev;
         } else {
-            It prev = it_ - 1;
             return prev.__arrow();  // `operator->` of the iterator (a flat map's)
         }
     }

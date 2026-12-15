@@ -28,6 +28,9 @@ concept __string_view_like = V::__is_string_view;
 
 class string {
 public:
+    using value_type = char;
+    using iterator = char*;  // also for the views of <ranges>
+    using const_iterator = const char*;
     static const size_t npos = 18446744073709551615ul;  // (size_t)-1, "no position"
     static const size_t small_capacity = 23;
     static const size_t large_flag = 9223372036854775808ul;  // top bit of `cap_`: on the heap

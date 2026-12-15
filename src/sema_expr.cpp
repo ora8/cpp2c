@@ -2095,6 +2095,11 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
             }
             auto it = free_fns_.find(q);
             if (it == free_fns_.end() && !fn_templates_.count(q)) {
+                // `std::views::reverse(v)`: an object (of a namespace) with `operator()`
+                if (std::string g =
+                        find_in_ns(n, [&](const std::string& x) { return globals_.count(x) > 0; });
+                    globals_.count(g))
+                    return call_object(name_expr(n, span), args, span);
                 // `std::pair(1, 2)`, `std::unexpected(e)`: a class template, its arguments deduced
                 std::string ct =
                     find_in_ns(n, [&](const std::string& x) { return class_templates_.count(x) > 0; });

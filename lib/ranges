@@ -1,7 +1,8 @@
 // <ranges> of cpp2c: so far `std::views::iota` (`std::ranges::iota_view`),
 // `std::views::filter` (`std::ranges::filter_view`, also with `|`), `std::views::transform`
 // (`std::ranges::transform_view`), `std::views::take` (`std::ranges::take_view`),
-// `std::views::drop` (`std::ranges::drop_view`) and
+// `std::views::drop` (`std::ranges::drop_view`), `std::views::reverse`
+// (`std::ranges::reverse_view`) and
 // `std::ranges::elements_of` (C++23), written in the C++ subset that cpp2c itself translates.
 // (As in libstdc++, <generator> includes it.)
 //
@@ -162,6 +163,8 @@ class take_view;
 struct __take_sentinel {};
 template <typename V>
 class drop_view;
+template <typename V>
+class reverse_view;
 
 /// the type of `r.end()`: that of `r.begin()`, or a sentinel
 template <typename R>
@@ -187,6 +190,10 @@ struct __range_sentinel<take_view<V>> {
 template <typename V>
 struct __range_sentinel<drop_view<V>> {
     using type = typename V::sentinel;
+};
+template <typename V>
+struct __range_sentinel<reverse_view<V>> {
+    using type = typename reverse_view<V>::iterator;
 };
 
 /// a range that is a variable: the view refers to it (`std::ranges::ref_view`)
@@ -239,6 +246,13 @@ public:
         return *this;
     }
     void operator++(int) { ++*this; }
+    /// back to the previous element with `pred(x)` (there must be one)
+    __filter_iterator& operator--() {
+        do {
+            --cur_;
+        } while (!(*pred_)(*cur_));
+        return *this;
+    }
     bool operator==(const __filter_iterator& other) const { return cur_ == other.cur_; }
     bool operator!=(const __filter_iterator& other) const { return !(cur_ == other.cur_); }
     bool operator==(__filter_sentinel) const { return cur_ == end_; }
@@ -405,6 +419,11 @@ public:
         return *this;
     }
     void operator++(int) { ++*this; }
+    __take_iterator& operator--() {
+        --cur_;
+        ++left_;
+        return *this;
+    }
     bool operator==(const __take_iterator& other) const { return left_ == other.left_ && cur_ == other.cur_; }
     bool operator!=(const __take_iterator& other) const { return !(*this == other); }
     bool operator==(__take_sentinel) const { return left_ <= 0 || cur_ == end_; }
@@ -523,6 +542,64 @@ inline __drop_closure<long> drop(long n) {
     return __drop_closure<long>{n};
 }
 }  // namespace views
+// ----- reverse_view ----------------------------------------------------------------
+
+/// `std::ranges::reverse_view`: the elements of `V` (a `ref_view` or an `owning_view`) from
+/// the last to the first; `V` needs iterators with `--`
+template <typename V>
+class reverse_view {
+public:
+    using iterator = __reverse_iterator<typename V::iterator>;
+    using sentinel = iterator;
+
+    reverse_view(V base) : base_(move(base)) {}
+    /// the last element (a range whose end is no iterator is walked through to its end)
+    iterator begin() const {
+        if constexpr (is_same_v<typename V::iterator, typename V::sentinel>) {
+            return iterator(base_.end());
+        } else {
+            typename V::iterator it = base_.begin();
+            typename V::sentinel e = base_.end();
+            while (it != e) ++it;
+            return iterator(it);
+        }
+    }
+    iterator end() const { return iterator(base_.begin()); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    /// the number of elements (counted)
+    unsigned long size() const {
+        unsigned long k = 0;
+        iterator e = end();
+        for (iterator it = begin(); it != e; ++it) ++k;
+        return k;
+    }
+
+private:
+    V base_;
+};
+
+/// `views::reverse`: an object, called as `views::reverse(r)` or applied with
+/// `r | views::reverse` (a template, as `__take_closure`)
+template <typename D>
+struct __reverse_fn {
+    template <typename R>
+    reverse_view<ref_view<R>> operator()(R& r) const {
+        return reverse_view<ref_view<R>>(ref_view<R>(r));
+    }
+    template <typename R>
+    reverse_view<owning_view<R>> operator()(const R& r) const {
+        return reverse_view<owning_view<R>>(owning_view<R>(r));
+    }
+    template <typename R>
+    reverse_view<owning_view<R>> operator()(R&& r) const {
+        return reverse_view<owning_view<R>>(owning_view<R>(move(r)));
+    }
+};
+
+namespace views {
+inline constexpr __reverse_fn<void> reverse{};
+}  // namespace views
 }  // namespace ranges
 
 /// `r | std::views::filter(pred)`: a variable is referred to, a temporary is moved into the view
@@ -582,4 +659,18 @@ ranges::drop_view<ranges::owning_view<R>> operator|(const R& r, ranges::__drop_c
 template <typename R, typename N>
 ranges::drop_view<ranges::owning_view<R>> operator|(R&& r, ranges::__drop_closure<N> c) {
     return ranges::drop_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)), c.n);
+}
+
+/// `r | std::views::reverse`
+template <typename R, typename D>
+ranges::reverse_view<ranges::ref_view<R>> operator|(R& r, const ranges::__reverse_fn<D>&) {
+    return ranges::reverse_view<ranges::ref_view<R>>(ranges::ref_view<R>(r));
+}
+template <typename R, typename D>
+ranges::reverse_view<ranges::owning_view<R>> operator|(const R& r, const ranges::__reverse_fn<D>&) {
+    return ranges::reverse_view<ranges::owning_view<R>>(ranges::owning_view<R>(r));
+}
+template <typename R, typename D>
+ranges::reverse_view<ranges::owning_view<R>> operator|(R&& r, const ranges::__reverse_fn<D>&) {
+    return ranges::reverse_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)));
 }
