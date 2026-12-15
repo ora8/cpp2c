@@ -1,6 +1,7 @@
 // <ranges> of cpp2c: so far `std::views::iota` (`std::ranges::iota_view`),
 // `std::views::filter` (`std::ranges::filter_view`, also with `|`), `std::views::transform`
-// (`std::ranges::transform_view`), `std::views::take` (`std::ranges::take_view`) and
+// (`std::ranges::transform_view`), `std::views::take` (`std::ranges::take_view`),
+// `std::views::drop` (`std::ranges::drop_view`) and
 // `std::ranges::elements_of` (C++23), written in the C++ subset that cpp2c itself translates.
 // (As in libstdc++, <generator> includes it.)
 //
@@ -159,6 +160,8 @@ template <typename V>
 class take_view;
 /// the end of a `take_view`
 struct __take_sentinel {};
+template <typename V>
+class drop_view;
 
 /// the type of `r.end()`: that of `r.begin()`, or a sentinel
 template <typename R>
@@ -180,6 +183,10 @@ struct __range_sentinel<transform_view<V, F>> {
 template <typename V>
 struct __range_sentinel<take_view<V>> {
     using type = __take_sentinel;
+};
+template <typename V>
+struct __range_sentinel<drop_view<V>> {
+    using type = typename V::sentinel;
 };
 
 /// a range that is a variable: the view refers to it (`std::ranges::ref_view`)
@@ -460,6 +467,62 @@ inline __take_closure<long> take(long n) {
     return __take_closure<long>{n};
 }
 }  // namespace views
+// ----- drop_view -------------------------------------------------------------------
+
+/// `std::ranges::drop_view`: the elements of `V` (a `ref_view` or an `owning_view`) after the
+/// first `n` (none if it has fewer); its iterators are those of `V`
+template <typename V>
+class drop_view {
+public:
+    using iterator = typename V::iterator;
+    using sentinel = typename V::sentinel;
+
+    drop_view(V base, long n) : base_(move(base)), n_(n < 0 ? 0 : n) {}
+    iterator begin() const {
+        iterator it = base_.begin();
+        sentinel e = base_.end();
+        for (long k = 0; k < n_ && it != e; ++k) ++it;
+        return it;
+    }
+    sentinel end() const { return base_.end(); }
+    bool empty() const { return !(begin() != end()); }
+    explicit operator bool() const { return !empty(); }
+    /// the number of elements (counted; use it for ranges with a size, as in C++)
+    unsigned long size() const {
+        unsigned long k = 0;
+        sentinel e = end();
+        for (iterator it = begin(); it != e; ++it) ++k;
+        return k;
+    }
+
+private:
+    V base_;
+    long n_;
+};
+
+/// `views::drop(n)`: applied with `r | views::drop(n)` (a template, as `__take_closure`)
+template <typename N>
+struct __drop_closure {
+    N n;
+};
+
+namespace views {
+template <typename R>
+drop_view<ref_view<R>> drop(R& r, long n) {
+    return drop_view<ref_view<R>>(ref_view<R>(r), n);
+}
+template <typename R>
+drop_view<owning_view<R>> drop(const R& r, long n) {
+    return drop_view<owning_view<R>>(owning_view<R>(r), n);
+}
+template <typename R>
+drop_view<owning_view<R>> drop(R&& r, long n) {
+    return drop_view<owning_view<R>>(owning_view<R>(move(r)), n);
+}
+inline __drop_closure<long> drop(long n) {
+    return __drop_closure<long>{n};
+}
+}  // namespace views
 }  // namespace ranges
 
 /// `r | std::views::filter(pred)`: a variable is referred to, a temporary is moved into the view
@@ -505,4 +568,18 @@ ranges::take_view<ranges::owning_view<R>> operator|(const R& r, ranges::__take_c
 template <typename R, typename N>
 ranges::take_view<ranges::owning_view<R>> operator|(R&& r, ranges::__take_closure<N> c) {
     return ranges::take_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)), c.n);
+}
+
+/// `r | std::views::drop(n)`
+template <typename R, typename N>
+ranges::drop_view<ranges::ref_view<R>> operator|(R& r, ranges::__drop_closure<N> c) {
+    return ranges::drop_view<ranges::ref_view<R>>(ranges::ref_view<R>(r), c.n);
+}
+template <typename R, typename N>
+ranges::drop_view<ranges::owning_view<R>> operator|(const R& r, ranges::__drop_closure<N> c) {
+    return ranges::drop_view<ranges::owning_view<R>>(ranges::owning_view<R>(r), c.n);
+}
+template <typename R, typename N>
+ranges::drop_view<ranges::owning_view<R>> operator|(R&& r, ranges::__drop_closure<N> c) {
+    return ranges::drop_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)), c.n);
 }

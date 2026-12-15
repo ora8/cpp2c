@@ -5993,6 +5993,62 @@ int main() {
 )cpp");
 }
 
+TEST(views_drop) {
+    like_gpp("views_drop",
+             R"cpp(#include <generator>
+#include <iostream>
+#include <list>
+#include <map>
+#include <print>
+#include <ranges>
+#include <string>
+#include <vector>
+
+std::generator<int> naturals() {
+    for (int i = 1;; ++i) co_yield i;
+}
+
+int main() {
+    std::vector<int> v{5, 2, 8, 1, 9, 4};
+    for (int x : v | std::views::drop(2)) std::cout << x << ' ';
+    std::cout << '\n';
+    for (int& x : v | std::views::drop(4)) x = 0;  // changes v
+    for (int x : v) std::cout << x << ' ';
+    std::cout << '\n';
+    for (int x : std::views::drop(v, 100)) std::cout << x;  // nothing
+    std::cout << "|\n";
+    for (int x : std::views::iota(1, 10) | std::views::drop(6)) std::cout << x << ' ';
+    std::cout << '\n';
+    for (int x : std::views::iota(1) | std::views::drop(3) | std::views::take(4)) std::cout << x << ' ';
+    std::cout << '\n';
+    for (int x : naturals() | std::views::drop(5) | std::views::take(3)) std::cout << x << ' ';
+    std::cout << '\n';
+    auto even = [](int x) { return x % 2 == 0; };
+    auto sq = [](int x) { return x * x; };
+    for (int x : std::views::iota(1, 20) | std::views::filter(even) | std::views::drop(2) | std::views::transform(sq))
+        std::cout << x << ' ';
+    std::cout << '\n';
+    // pages of 3: drop then take
+    for (int page = 0; page < 3; ++page) {
+        std::print("page {}:", page);
+        for (int x : std::views::iota(1, 9) | std::views::drop(page * 3) | std::views::take(3)) std::print(" {}", x);
+        std::println("");
+    }
+    std::list<std::string> words{"alpha", "beta", "gamma"};
+    for (const std::string& w : words | std::views::drop(1)) std::cout << w << ' ';
+    std::map<std::string, int> m{{"a", 1}, {"b", 2}, {"c", 3}};
+    for (const auto& [k, n] : m | std::views::drop(1)) std::cout << k << n;
+    std::cout << '\n';
+    auto d = v | std::views::drop(4);
+    std::cout << d.size() << d.empty() << (v | std::views::drop(6)).empty() << std::views::drop(v, 0).size()
+              << (std::vector<int>{1, 2} | std::views::drop(1)).size() << '\n';
+    std::println("{}", std::views::iota(1, 6) | std::views::drop(2));
+    std::println("{}", std::vector<std::string>{"x", "y", "z"} | std::views::drop(1));
+}
+)cpp",
+             "", true);  // g++'s std::generator needs copy elision
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>
