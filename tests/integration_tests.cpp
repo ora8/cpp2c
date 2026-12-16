@@ -6268,6 +6268,82 @@ int main() {
              "", true);  // g++'s std::generator needs copy elision
 }
 
+TEST(views_chunk) {
+    like_gpp("views_chunk",
+             R"cpp(#include <iostream>
+#include <list>
+#include <print>
+#include <ranges>
+#include <string>
+#include <vector>
+
+int main() {
+    std::vector<int> v{1, 2, 3, 4, 5, 6, 7};
+    for (auto ch : v | std::views::chunk(3)) {
+        for (int x : ch) std::cout << x << ' ';
+        std::cout << "| ";
+    }
+    std::cout << '\n';
+    for (auto ch : std::views::chunk(v, 2)) {
+        int sum = 0;
+        for (int& x : ch) {
+            sum += x;
+            x *= 10;  // changes v
+        }
+        std::cout << sum << ' ' << ch.size() << ch.front() << ch[0] << ' ';
+    }
+    std::cout << '\n';
+    for (int x : v) std::cout << x << ' ';
+    std::cout << '\n';
+    std::list<std::string> words{"a", "b", "c", "d", "e"};
+    for (auto ch : words | std::views::chunk(2)) {
+        std::string joined;
+        for (const std::string& w : ch) joined += w;
+        std::cout << joined << ' ';
+    }
+    std::cout << '\n';
+    for (auto row : std::views::iota(1, 13) | std::views::chunk(4)) {
+        for (int x : row) std::print("{:3}", x);
+        std::println("");
+    }
+    auto even = [](int x) { return x % 2 == 0; };
+    for (auto ch : std::views::iota(1) | std::views::filter(even) | std::views::chunk(2) | std::views::take(3))
+        {
+        for (int x : ch) std::cout << x;
+        std::cout << ' ';
+    }
+    std::cout << '\n';
+    std::string text = "abcdefgh";
+    for (auto ch : text | std::views::chunk(3)) {
+        for (char& c : ch) c = static_cast<char>(c - 32);  // changes text
+        std::cout << ch[0];
+    }
+    std::cout << ' ' << text;
+    std::cout << '\n';
+    auto c = v | std::views::chunk(3);
+    std::cout << c.size() << c.empty() << (std::vector<int>{} | std::views::chunk(2)).empty()
+              << (std::vector<int>{1} | std::views::chunk(5)).size() << '\n';
+    std::println("{}", std::views::iota(1, 8) | std::views::chunk(3));
+    std::println("{}", std::vector<std::string>{"x", "y", "z"} | std::views::chunk(2));
+    for (auto [i, ch] : v | std::views::chunk(4) | std::views::enumerate) std::cout << i << ':' << ch.size() << ' ';
+    std::cout << '\n';
+}
+)cpp");
+}
+
+TEST(generator_without_coroutine) {
+    like_gpp("generator_without_coroutine",
+             R"cpp(#include <generator>
+#include <iostream>
+#include <memory>
+
+int main() {
+    std::unique_ptr<std::generator<int>> g;  // no coroutine in the program, but its destructor
+    std::cout << (g == nullptr) << '\n';
+}
+)cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

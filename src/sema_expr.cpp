@@ -1026,6 +1026,12 @@ TExprP Sema::make_call(FnId f, TExprP obj, const std::vector<TExprP>& args, bool
     funcs_[f].used = true;
     if (funcs_[f].builtin && funcs_[f].c_name.starts_with("cpp_eptr_"))
         exceptions_ = true;  // `std::exception_ptr`: the run time of exceptions is needed
+    if (funcs_[f].builtin && funcs_[f].c_name.starts_with("cpp_co_")) {
+        // `std::generator<int>` without a coroutine (its destructor): the run time of
+        // coroutines (which keeps objects in cpp_cl)
+        exceptions_ = true;
+        coroutines_ = true;
+    }
     ensure_return_type(f, span);
     const Func func = funcs_[f];
     if (func.is_deleted) fail("`" + func.name + "` is deleted (`= delete`)", span);

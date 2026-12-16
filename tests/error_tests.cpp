@@ -816,6 +816,11 @@ TEST(span) {
         "co_yield std::ranges::elements_of(v); }\nint main() {}",
         "`co_yield std::ranges::elements_of(r)` needs a `std::generator` as `r`, not `vector<int>` (a "
         "`std::generator<T>` yields rvalues; the elements of `vector<int>` are lvalues)");
+    // <ranges>: chunks of an input range are not supported
+    expect(
+        "#include <generator>\n#include <ranges>\nstd::generator<int> f() { co_yield 1; }\n"
+        "int main() { for (auto c : f() | std::views::chunk(2)) (void)c; }",
+        "cpp2c: `std::views::chunk` of a generator (an input range) is not supported");
     // <flat_set>: the elements cannot be changed
     expect("#include <flat_set>\nint main() { std::flat_set<int> s{1}; *s.begin() = 2; }",
            "assignment to a `const` value");
