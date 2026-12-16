@@ -4,7 +4,7 @@
 // `std::views::drop` (`std::ranges::drop_view`), `std::views::reverse`
 // (`std::ranges::reverse_view`), `std::views::enumerate` (`std::ranges::enumerate_view`),
 // `std::views::zip` (`std::ranges::zip_view`), `std::views::chunk` (`std::ranges::chunk_view`),
-// `std::views::slide` (`std::ranges::slide_view`) and
+// `std::views::slide` (`std::ranges::slide_view`), `std::views::join` (`std::ranges::join_view`) and
 // `std::ranges::elements_of` (C++23), written in the C++ subset that cpp2c itself translates.
 // (As in libstdc++, <generator> includes it.)
 //
@@ -179,6 +179,10 @@ template <typename V>
 class chunk_view;
 template <typename V>
 class slide_view;
+template <typename V>
+class join_view;
+/// the end of a `join_view`
+struct __join_sentinel {};
 /// the end of a `slide_view`
 struct __slide_sentinel {};
 /// the end of a `chunk_view`
@@ -212,6 +216,10 @@ struct __range_sentinel<take_view<V>> {
 template <typename V>
 struct __range_sentinel<drop_view<V>> {
     using type = typename V::sentinel;
+};
+template <typename V>
+struct __range_sentinel<join_view<V>> {
+    using type = __join_sentinel;
 };
 template <typename V>
 struct __range_sentinel<slide_view<V>> {
@@ -1113,6 +1121,106 @@ inline __slide_closure<long> slide(long n) {
     return __slide_closure<long>{n};
 }
 }  // namespace views
+// ----- join_view -------------------------------------------------------------------
+
+/// the elements of the inner ranges one after the other; an inner range that is a value (of
+/// `transform` or `chunk`) is kept in the view while its elements are read (`cache`)
+template <typename OIt, typename OS>
+class __join_iterator {
+public:
+    using outer_reference = typename __iter_reference<OIt>::type;
+    using cache_type = remove_cvref_t<outer_reference>;
+    // from the expression, so that a `const` inner range gives `const` iterators
+    using inner_iterator = decltype((*__declval<OIt>()).begin());
+    using inner_sentinel = decltype((*__declval<OIt>()).end());
+    using reference = typename __iter_reference<inner_iterator>::type;
+    using value_type = remove_cvref_t<reference>;
+    using difference_type = long;
+
+    __join_iterator() : outer_(), oend_(), inner_(), iend_(), cache_(nullptr) {}
+    __join_iterator(OIt outer, OS oend, cache_type* cache)
+        : outer_(outer), oend_(oend), inner_(), iend_(), cache_(cache) {
+        satisfy();
+    }
+
+    reference operator*() const { return *inner_; }
+    __join_iterator& operator++() {
+        ++inner_;
+        if (inner_ == iend_) {
+            ++outer_;
+            satisfy();
+        }
+        return *this;
+    }
+    void operator++(int) { ++*this; }
+    bool operator==(const __join_iterator& other) const {
+        return outer_ == other.outer_ && (outer_ == oend_ || inner_ == other.inner_);
+    }
+    bool operator!=(const __join_iterator& other) const { return !(*this == other); }
+    bool operator==(__join_sentinel) const { return outer_ == oend_; }
+    bool operator!=(__join_sentinel) const { return !(outer_ == oend_); }
+
+private:
+    /// to the first element of the next inner range that is not empty (or to the end)
+    void satisfy() {
+        while (!(outer_ == oend_)) {
+            if constexpr (is_reference_v<outer_reference>) {
+                auto& in = *outer_;
+                inner_ = in.begin();
+                iend_ = in.end();
+            } else {
+                *cache_ = *outer_;
+                inner_ = cache_->begin();
+                iend_ = cache_->end();
+            }
+            if (!(inner_ == iend_)) return;
+            ++outer_;
+        }
+    }
+
+    OIt outer_;
+    OS oend_;
+    inner_iterator inner_;
+    inner_sentinel iend_;
+    cache_type* cache_;
+};
+
+/// `std::ranges::join_view`: the elements of the ranges in `V` (a `ref_view` or an
+/// `owning_view`) one after the other
+template <typename V>
+class join_view {
+public:
+    using iterator = __join_iterator<typename V::iterator, typename V::sentinel>;
+    using sentinel = __join_sentinel;
+
+    join_view(V base) : base_(move(base)), cache_() {}
+    iterator begin() const { return iterator(base_.begin(), base_.end(), &cache_); }
+    __join_sentinel end() const { return __join_sentinel(); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+
+private:
+    V base_;
+    // the current inner range if it is a value
+    mutable remove_cvref_t<typename __iter_reference<typename V::iterator>::type> cache_;
+};
+
+/// `views::join`: an object, as `views::reverse`
+template <typename D>
+struct __join_fn {
+    template <typename R>
+    join_view<ref_view<R>> operator()(R& r) const {
+        return join_view<ref_view<R>>(ref_view<R>(r));
+    }
+    template <typename R>
+    join_view<owning_view<R>> operator()(R&& r) const {
+        return join_view<owning_view<R>>(owning_view<R>(move(r)));
+    }
+};
+
+namespace views {
+inline constexpr __join_fn<void> join{};
+}  // namespace views
 }  // namespace ranges
 
 /// `r | std::views::filter(pred)`: a variable is referred to, a temporary is moved into the view
@@ -1220,4 +1328,14 @@ ranges::slide_view<ranges::ref_view<R>> operator|(R& r, ranges::__slide_closure<
 template <typename R, typename N>
 ranges::slide_view<ranges::owning_view<R>> operator|(R&& r, ranges::__slide_closure<N> c) {
     return ranges::slide_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)), c.n);
+}
+
+/// `r | std::views::join`
+template <typename R, typename D>
+ranges::join_view<ranges::ref_view<R>> operator|(R& r, const ranges::__join_fn<D>&) {
+    return ranges::join_view<ranges::ref_view<R>>(ranges::ref_view<R>(r));
+}
+template <typename R, typename D>
+ranges::join_view<ranges::owning_view<R>> operator|(R&& r, const ranges::__join_fn<D>&) {
+    return ranges::join_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)));
 }

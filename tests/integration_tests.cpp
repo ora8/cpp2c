@@ -6403,6 +6403,65 @@ int main() {
 )cpp");
 }
 
+TEST(views_join) {
+    like_gpp("views_join",
+             R"cpp(#include <generator>
+#include <iostream>
+#include <list>
+#include <map>
+#include <print>
+#include <ranges>
+#include <string>
+#include <vector>
+
+std::generator<std::vector<int>> rows() {
+    for (int r = 0; r < 3; ++r) co_yield std::vector<int>{r, r * 10};
+}
+
+int main() {
+    std::vector<std::vector<int>> grid{{1, 2}, {}, {3}, {4, 5, 6}};
+    for (int x : grid | std::views::join) std::cout << x << ' ';
+    std::cout << '\n';
+    for (int& x : std::views::join(grid)) x *= 10;  // changes grid
+    for (const auto& row : grid) std::cout << row.size() << (row.empty() ? 0 : row.back()) << ' ';
+    std::cout << '\n';
+    const std::vector<std::string> words{"ab", "", "cde"};
+    for (char c : words | std::views::join) std::cout << c;
+    std::cout << '\n';
+    std::list<std::vector<char>> parts{{'x'}, {'y', 'z'}};
+    for (char c : parts | std::views::join) std::cout << c;
+    std::cout << '\n';
+    auto upper = [](const std::string& s) {
+        std::string u = s;
+        for (char& c : u) c = static_cast<char>(c - 32);
+        return u;  // a value: kept by the view while its characters are read
+    };
+    for (char c : words | std::views::transform(upper) | std::views::join) std::cout << c;
+    std::cout << '\n';
+    auto range = [](int n) { return std::views::iota(0, n); };
+    for (int x : std::views::iota(1, 5) | std::views::transform(range) | std::views::join) std::cout << x;
+    std::cout << '\n';
+    std::vector<int> flat{1, 2, 3, 4, 5, 6, 7};
+    for (int x : flat | std::views::chunk(3) | std::views::join) std::cout << x;  // chunks back together
+    std::cout << '\n';
+    for (int x : rows() | std::views::join) std::cout << x << ' ';
+    std::cout << '\n';
+    std::map<int, std::vector<std::string>> groups{{1, {"a", "b"}}, {2, {"c"}}};
+    for (const std::string& s : groups | std::views::transform([](const auto& kv) { return kv.second; }) | std::views::join)
+        std::cout << s;
+    std::cout << '\n';
+    for (int x : grid | std::views::join | std::views::filter([](int x) { return x > 20; }) | std::views::take(2))
+        std::cout << x << ' ';
+    std::cout << '\n';
+    std::vector<std::vector<int>> empties{{}, {}};
+    std::cout << (empties | std::views::join).empty() << (grid | std::views::join).empty() << '\n';
+    std::println("{}", grid | std::views::join);
+    std::println("{}", std::vector<std::string>{"hi", "!"} | std::views::join);
+}
+)cpp",
+             "", true);  // g++'s std::generator needs copy elision
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>
