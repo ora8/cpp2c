@@ -6462,6 +6462,66 @@ int main() {
              "", true);  // g++'s std::generator needs copy elision
 }
 
+TEST(views_split) {
+    like_gpp("views_split",
+             R"cpp(#include <iostream>
+#include <list>
+#include <print>
+#include <ranges>
+#include <string>
+#include <string_view>
+#include <vector>
+
+int main() {
+    std::string line = "the quick  brown fox";
+    for (auto word : line | std::views::split(' ')) std::cout << '[' << std::string(word.begin(), word.end()) << ']';
+    std::cout << '\n';
+    std::string csv = ",a,bb,,c,";
+    for (auto f : csv | std::views::split(',')) std::cout << f.size() << ' ';  // empty fields count
+    std::cout << '\n';
+    std::string text = "one--two--three";
+    for (auto part : std::views::split(text, std::string_view("--"))) std::cout << std::string_view(part.begin(), part.end()) << ' ';
+    std::cout << '\n';
+    for (auto part : std::string("a1b2c3") | std::views::split(std::string("2"))) std::cout << std::string(part.begin(), part.end()) << ' ';
+    std::cout << '\n';
+    std::vector<int> nums{1, 2, 0, 3, 0, 0, 4, 5, 0};
+    for (auto group : nums | std::views::split(0)) {
+        int sum = 0;
+        for (int& x : group) {
+            sum += x;
+            x *= 10;  // changes nums
+        }
+        std::cout << sum << ' ';
+    }
+    std::cout << '\n';
+    for (int x : nums) std::cout << x << ' ';
+    std::cout << '\n';
+    std::vector<int> pat{3, 4};
+    for (auto g : std::views::iota(1, 9) | std::views::split(pat)) std::cout << g.size() << g.front() << ' ';
+    std::cout << '\n';
+    for (auto g : std::string("abc") | std::views::split(std::string_view(""))) std::cout << g.front();  // empty pattern: each element
+    std::cout << '\n';
+    std::list<char> chars{'x', '-', 'y'};
+    for (auto g : chars | std::views::split('-')) std::cout << g.front() << g.empty();
+    std::cout << '\n';
+    std::cout << (std::string() | std::views::split(',')).empty() << (std::string(",") | std::views::split(',')).empty() << '\n';
+    int count = 0;
+    for (auto p : std::string(",") | std::views::split(',')) count += 1 + static_cast<int>(p.size());
+    std::cout << count << '\n';
+    for (auto w : line | std::views::split(' ') | std::views::filter([](auto w) { return !w.empty(); }) | std::views::take(3))
+        std::cout << w.size();
+    std::cout << '\n';
+    for (char c : std::string("a b c") | std::views::split(' ') | std::views::join) std::cout << c;
+    std::cout << '\n';
+    std::println("{}", std::string("ab,c") | std::views::split(','));
+    std::println("{}", std::vector<int>{1, 0, 2, 3} | std::views::split(0));
+    // `std::string` from two iterators, and the other constructors
+    std::cout << std::string(chars.begin(), chars.end()) << std::string(3, 'x') << std::string("abc", 2)
+              << std::string(line.begin() + 4, line.end() - 4) << '\n';
+}
+)cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

@@ -4,7 +4,8 @@
 // `std::views::drop` (`std::ranges::drop_view`), `std::views::reverse`
 // (`std::ranges::reverse_view`), `std::views::enumerate` (`std::ranges::enumerate_view`),
 // `std::views::zip` (`std::ranges::zip_view`), `std::views::chunk` (`std::ranges::chunk_view`),
-// `std::views::slide` (`std::ranges::slide_view`), `std::views::join` (`std::ranges::join_view`) and
+// `std::views::slide` (`std::ranges::slide_view`), `std::views::join` (`std::ranges::join_view`),
+// `std::views::split` (`std::ranges::split_view`) and
 // `std::ranges::elements_of` (C++23), written in the C++ subset that cpp2c itself translates.
 // (As in libstdc++, <generator> includes it.)
 //
@@ -181,6 +182,10 @@ template <typename V>
 class slide_view;
 template <typename V>
 class join_view;
+template <typename V, typename P>
+class split_view;
+/// the end of a `split_view`
+struct __split_sentinel {};
 /// the end of a `join_view`
 struct __join_sentinel {};
 /// the end of a `slide_view`
@@ -216,6 +221,10 @@ struct __range_sentinel<take_view<V>> {
 template <typename V>
 struct __range_sentinel<drop_view<V>> {
     using type = typename V::sentinel;
+};
+template <typename V, typename P>
+struct __range_sentinel<split_view<V, P>> {
+    using type = __split_sentinel;
 };
 template <typename V>
 struct __range_sentinel<join_view<V>> {
@@ -1221,6 +1230,176 @@ struct __join_fn {
 namespace views {
 inline constexpr __join_fn<void> join{};
 }  // namespace views
+// ----- split_view ------------------------------------------------------------------
+
+/// a part of a `split_view`: the elements of `[first, last)` themselves
+template <typename It>
+class __split_range {
+public:
+    using iterator = It;
+    using sentinel = It;
+
+    __split_range() : first_(), last_() {}
+    __split_range(It first, It last) : first_(first), last_(last) {}
+    It begin() const { return first_; }
+    It end() const { return last_; }
+    bool empty() const { return first_ == last_; }
+    explicit operator bool() const { return !empty(); }
+    unsigned long size() const {
+        unsigned long k = 0;
+        for (It it = first_; it != last_; ++it) ++k;
+        return k;
+    }
+    typename __iter_reference<It>::type front() const { return *first_; }
+    typename __iter_reference<It>::type operator[](long i) const {
+        It it = first_;
+        for (long k = 0; k < i; ++k) ++it;
+        return *it;
+    }
+
+private:
+    It first_;
+    It last_;
+};
+
+/// Is the pattern of `split` a range (`", "sv`, a string, a vector) or a single element?
+template <typename P>
+concept __split_range_pattern = requires(const P& p) {
+    p.begin();
+    p.end();
+};
+
+/// the parts between the matches of the pattern (as libstdc++: a pattern at the end gives
+/// one more empty part; an empty pattern splits after each element)
+template <typename It, typename S, typename P>
+class __split_iterator {
+public:
+    using reference = __split_range<It>;
+    using value_type = __split_range<It>;
+    using difference_type = long;
+
+    __split_iterator() : cur_(), mb_(), me_(), end_(), pat_(nullptr), trailing_(false) {}
+    __split_iterator(It cur, S end, const P* pat)
+        : cur_(cur), mb_(), me_(), end_(end), pat_(pat), trailing_(false) {
+        find_next(cur_);
+    }
+
+    reference operator*() const { return reference(cur_, mb_); }
+    __split_iterator& operator++() {
+        cur_ = mb_;
+        if (!(cur_ == end_)) {
+            cur_ = me_;
+            if (cur_ == end_) {  // a match at the end: one more, empty part
+                trailing_ = true;
+                mb_ = cur_;
+                me_ = cur_;
+            } else {
+                find_next(cur_);
+            }
+        } else {
+            trailing_ = false;
+        }
+        return *this;
+    }
+    void operator++(int) { ++*this; }
+    bool operator==(const __split_iterator& other) const {
+        return cur_ == other.cur_ && trailing_ == other.trailing_;
+    }
+    bool operator!=(const __split_iterator& other) const { return !(*this == other); }
+    bool operator==(__split_sentinel) const { return cur_ == end_ && !trailing_; }
+    bool operator!=(__split_sentinel) const { return !(cur_ == end_ && !trailing_); }
+
+private:
+    /// the next match from `it`: `[mb_, me_)`, `mb_ == me_` at the end if there is none
+    void find_next(It it) {
+        if constexpr (__split_range_pattern<P>) {
+            bool empty_pat = !(pat_->begin() != pat_->end());
+            for (;; ++it) {
+                if (it == end_) {
+                    mb_ = it;
+                    me_ = it;
+                    return;
+                }
+                It a = it;
+                auto p = pat_->begin();
+                while (p != pat_->end() && !(a == end_) && *a == *p) {
+                    ++a;
+                    ++p;
+                }
+                if (!(p != pat_->end())) {  // found
+                    mb_ = it;
+                    me_ = a;
+                    if (empty_pat) {  // an empty match after one element
+                        ++mb_;
+                        ++me_;
+                    }
+                    return;
+                }
+            }
+        } else {
+            for (; !(it == end_); ++it) {
+                if (*it == *pat_) {
+                    mb_ = it;
+                    me_ = it;
+                    ++me_;
+                    return;
+                }
+            }
+            mb_ = it;
+            me_ = it;
+        }
+    }
+
+    It cur_;
+    It mb_;
+    It me_;
+    S end_;
+    const P* pat_;
+    bool trailing_;
+};
+
+/// `std::ranges::split_view`: the parts of `V` (a `ref_view` or an `owning_view`) between
+/// the matches of the pattern `P` (an element, or a range of them)
+template <typename V, typename P>
+class split_view {
+public:
+    using iterator = __split_iterator<typename V::iterator, typename V::sentinel, P>;
+    using sentinel = __split_sentinel;
+
+    static_assert(__multipass<typename V::iterator>::value,
+                  "cpp2c: `std::views::split` of a generator (an input range) is not supported");
+
+    split_view(V base, P pattern) : base_(move(base)), pattern_(pattern) {}
+    iterator begin() const { return iterator(base_.begin(), base_.end(), &pattern_); }
+    __split_sentinel end() const { return __split_sentinel(); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+
+private:
+    V base_;
+    P pattern_;
+};
+
+/// `views::split(pattern)`: applied with `r | views::split(pattern)`
+template <typename P>
+struct __split_closure {
+    P pattern;
+};
+
+namespace views {
+template <typename R, typename P>
+split_view<ref_view<R>, P> split(R& r, P pattern) {
+    return split_view<ref_view<R>, P>(ref_view<R>(r), pattern);
+}
+template <typename R, typename P>
+split_view<owning_view<R>, P> split(R&& r, P pattern) {
+    return split_view<owning_view<R>, P>(owning_view<R>(move(r)), pattern);
+}
+template <typename P>
+__split_closure<P> split(P pattern) {
+    return __split_closure<P>{pattern};
+}
+}  // namespace views
 }  // namespace ranges
 
 /// `r | std::views::filter(pred)`: a variable is referred to, a temporary is moved into the view
@@ -1338,4 +1517,14 @@ ranges::join_view<ranges::ref_view<R>> operator|(R& r, const ranges::__join_fn<D
 template <typename R, typename D>
 ranges::join_view<ranges::owning_view<R>> operator|(R&& r, const ranges::__join_fn<D>&) {
     return ranges::join_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)));
+}
+
+/// `r | std::views::split(pattern)`
+template <typename R, typename P>
+ranges::split_view<ranges::ref_view<R>, P> operator|(R& r, const ranges::__split_closure<P>& c) {
+    return ranges::split_view<ranges::ref_view<R>, P>(ranges::ref_view<R>(r), c.pattern);
+}
+template <typename R, typename P>
+ranges::split_view<ranges::owning_view<R>, P> operator|(R&& r, const ranges::__split_closure<P>& c) {
+    return ranges::split_view<ranges::owning_view<R>, P>(ranges::owning_view<R>(move(r)), c.pattern);
 }

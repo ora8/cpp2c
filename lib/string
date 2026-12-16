@@ -46,6 +46,16 @@ public:
         set_size(n);
     }
     string(const string& other) { assign_chars(other.buf(), other.size()); }
+    /// the characters of `[first, last)` (iterators: a part of `views::split`, a list)
+    template <typename It>
+        requires requires(It i) {
+            *i;
+            ++i;
+        }
+    string(It first, It last) {
+        init(0);
+        for (; first != last; ++first) push_back(*first);
+    }
     /// `std::string(sv)` from a `string_view` (<string_view>): explicit, as in C++
     template <__string_view_like View>
     explicit string(const View& v) {
