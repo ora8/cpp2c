@@ -2,7 +2,8 @@
 // `std::views::filter` (`std::ranges::filter_view`, also with `|`), `std::views::transform`
 // (`std::ranges::transform_view`), `std::views::take` (`std::ranges::take_view`),
 // `std::views::drop` (`std::ranges::drop_view`), `std::views::reverse`
-// (`std::ranges::reverse_view`), `std::views::enumerate` (`std::ranges::enumerate_view`) and
+// (`std::ranges::reverse_view`), `std::views::enumerate` (`std::ranges::enumerate_view`),
+// `std::views::zip` (`std::ranges::zip_view`) and
 // `std::ranges::elements_of` (C++23), written in the C++ subset that cpp2c itself translates.
 // (As in libstdc++, <generator> includes it.)
 //
@@ -168,6 +169,10 @@ template <typename V>
 class reverse_view;
 template <typename V>
 class enumerate_view;
+template <typename... Vs>
+class zip_view;
+/// the end of a `zip_view`
+struct __zip_sentinel {};
 /// the end of an `enumerate_view`
 struct __enumerate_sentinel {};
 
@@ -196,6 +201,10 @@ template <typename V>
 struct __range_sentinel<drop_view<V>> {
     using type = typename V::sentinel;
 };
+template <typename... Vs>
+struct __range_sentinel<zip_view<Vs...>> {
+    using type = __zip_sentinel;
+};
 template <typename V>
 struct __range_sentinel<enumerate_view<V>> {
     using type = __enumerate_sentinel;
@@ -205,12 +214,19 @@ struct __range_sentinel<reverse_view<V>> {
     using type = typename reverse_view<V>::iterator;
 };
 
-/// a range that is a variable: the view refers to it (`std::ranges::ref_view`)
+/// a value of type `T` for `decltype` (`std::declval`; never called)
+template <typename T>
+T __declval() {
+    return *static_cast<T*>(nullptr);
+}
+
+/// a range that is a variable: the view refers to it (`std::ranges::ref_view`); `R` may be
+/// `const` (`const vector<int>`: its iterators are `const int*`)
 template <typename R>
 class ref_view {
 public:
-    using iterator = typename R::iterator;
-    using sentinel = typename __range_sentinel<R>::type;
+    using iterator = decltype(__declval<R*>()->begin());
+    using sentinel = decltype(__declval<R*>()->end());
 
     ref_view(R& r) : r_(&r) {}
     iterator begin() const { return r_->begin(); }
@@ -324,12 +340,6 @@ __filter_closure<P> filter(P pred) {
 }  // namespace views
 
 // ----- transform_view --------------------------------------------------------------
-
-/// a value of type `T` for `decltype` (`std::declval`; never called)
-template <typename T>
-T __declval() {
-    return *static_cast<T*>(nullptr);
-}
 
 /// `*it` is `f(x)` of the element `x`
 template <typename It, typename S, typename F>
@@ -692,6 +702,174 @@ struct __enumerate_fn {
 
 namespace views {
 inline constexpr __enumerate_fn<void> enumerate{};
+}  // namespace views
+// ----- zip_view --------------------------------------------------------------------
+
+/// the views of a `zip_view`, one after the other (as `__tstore` of <tuple>)
+template <typename... Vs>
+struct __zip_views {
+    __zip_views() {}
+};
+template <typename V, typename... Rest>
+struct __zip_views<V, Rest...> {
+    V head;
+    __zip_views<Rest...> tail;
+
+    __zip_views(V&& v, Rest&&... rest) : head(move(v)), tail(move(rest)...) {}
+};
+
+/// the positions in the views of a `zip_view`: an iterator and the end of each
+template <typename... Vs>
+struct __zip_state {
+    __zip_state() {}
+    explicit __zip_state(const __zip_views<>&) {}
+    bool done() const { return false; }
+    void next() {}
+    void prev() {}
+    bool equal(const __zip_state&) const { return true; }
+    __tstore<> deref() const { return __tstore<>(); }
+};
+template <typename V, typename... Rest>
+struct __zip_state<V, Rest...> {
+    using It = typename V::iterator;
+    using S = typename V::sentinel;
+    using store = __tstore<typename __iter_reference<It>::type,
+                           typename __iter_reference<typename Rest::iterator>::type...>;
+    It cur;
+    S end;
+    __zip_state<Rest...> tail;
+
+    __zip_state() : cur(), end(), tail() {}
+    explicit __zip_state(const __zip_views<V, Rest...>& vs)
+        : cur(vs.head.begin()), end(vs.head.end()), tail(vs.tail) {}
+    /// at the end of one of the views (the shortest ends the zip)
+    bool done() const { return cur == end || tail.done(); }
+    void next() {
+        ++cur;
+        tail.next();
+    }
+    void prev() {
+        --cur;
+        tail.prev();
+    }
+    bool equal(const __zip_state& o) const { return cur == o.cur && tail.equal(o.tail); }
+    /// the elements, as references where the views give references
+    store deref() const { return store(__tuple_exact(), *cur, tail.deref()); }
+};
+
+/// `*it` is `tuple<reference...>`: an element of each view
+template <typename... Vs>
+class __zip_iterator {
+public:
+    using reference = tuple<typename __iter_reference<typename Vs::iterator>::type...>;
+    using value_type = tuple<remove_cvref_t<typename __iter_reference<typename Vs::iterator>::type>...>;
+    using difference_type = long;
+
+    __zip_iterator() : s_() {}
+    explicit __zip_iterator(const __zip_views<Vs...>& vs) : s_(vs) {}
+
+    reference operator*() const { return reference(__tuple_exact(), s_.deref()); }
+    __zip_iterator& operator++() {
+        s_.next();
+        return *this;
+    }
+    void operator++(int) { s_.next(); }
+    __zip_iterator& operator--() {
+        s_.prev();
+        return *this;
+    }
+    bool operator==(const __zip_iterator& other) const { return s_.equal(other.s_); }
+    bool operator!=(const __zip_iterator& other) const { return !s_.equal(other.s_); }
+    bool operator==(__zip_sentinel) const { return s_.done(); }
+    bool operator!=(__zip_sentinel) const { return !s_.done(); }
+
+private:
+    __zip_state<Vs...> s_;
+};
+
+/// `std::ranges::zip_view` (C++23): the elements of the views `Vs` (each a `ref_view` or an
+/// `owning_view`) side by side, as long as the shortest
+template <typename... Vs>
+class zip_view {
+public:
+    using iterator = __zip_iterator<Vs...>;
+    using sentinel = __zip_sentinel;
+
+    zip_view(Vs&&... vs) : views_(move(vs)...) {}
+    iterator begin() const { return iterator(views_); }
+    __zip_sentinel end() const { return __zip_sentinel(); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    /// the number of elements: that of the shortest view (counted)
+    unsigned long size() const {
+        unsigned long k = 0;
+        for (iterator it = begin(); it != end(); ++it) ++k;
+        return k;
+    }
+
+private:
+    __zip_views<Vs...> views_;
+};
+
+/// `views::zip(a, b)`, `views::zip(a, b, c)`: a variable (also a `const` one) is referred
+/// to, a temporary moved into the view (an overload for each kind of each argument)
+namespace views {
+template <typename R1, typename R2>
+zip_view<ref_view<R1>, ref_view<R2>> zip(R1& r1, R2& r2) {
+    return zip_view<ref_view<R1>, ref_view<R2>>(ref_view<R1>(r1), ref_view<R2>(r2));
+}
+template <typename R1, typename R2>
+zip_view<ref_view<R1>, owning_view<R2>> zip(R1& r1, R2&& r2) {
+    return zip_view<ref_view<R1>, owning_view<R2>>(ref_view<R1>(r1), owning_view<R2>(move(r2)));
+}
+template <typename R1, typename R2>
+zip_view<owning_view<R1>, ref_view<R2>> zip(R1&& r1, R2& r2) {
+    return zip_view<owning_view<R1>, ref_view<R2>>(owning_view<R1>(move(r1)), ref_view<R2>(r2));
+}
+template <typename R1, typename R2>
+zip_view<owning_view<R1>, owning_view<R2>> zip(R1&& r1, R2&& r2) {
+    return zip_view<owning_view<R1>, owning_view<R2>>(owning_view<R1>(move(r1)), owning_view<R2>(move(r2)));
+}
+template <typename R1, typename R2, typename R3>
+zip_view<ref_view<R1>, ref_view<R2>, ref_view<R3>> zip(R1& r1, R2& r2, R3& r3) {
+    return zip_view<ref_view<R1>, ref_view<R2>, ref_view<R3>>(ref_view<R1>(r1), ref_view<R2>(r2),
+                                                              ref_view<R3>(r3));
+}
+template <typename R1, typename R2, typename R3>
+zip_view<ref_view<R1>, ref_view<R2>, owning_view<R3>> zip(R1& r1, R2& r2, R3&& r3) {
+    return zip_view<ref_view<R1>, ref_view<R2>, owning_view<R3>>(ref_view<R1>(r1), ref_view<R2>(r2),
+                                                                 owning_view<R3>(move(r3)));
+}
+template <typename R1, typename R2, typename R3>
+zip_view<ref_view<R1>, owning_view<R2>, ref_view<R3>> zip(R1& r1, R2&& r2, R3& r3) {
+    return zip_view<ref_view<R1>, owning_view<R2>, ref_view<R3>>(ref_view<R1>(r1), owning_view<R2>(move(r2)),
+                                                                 ref_view<R3>(r3));
+}
+template <typename R1, typename R2, typename R3>
+zip_view<ref_view<R1>, owning_view<R2>, owning_view<R3>> zip(R1& r1, R2&& r2, R3&& r3) {
+    return zip_view<ref_view<R1>, owning_view<R2>, owning_view<R3>>(
+        ref_view<R1>(r1), owning_view<R2>(move(r2)), owning_view<R3>(move(r3)));
+}
+template <typename R1, typename R2, typename R3>
+zip_view<owning_view<R1>, ref_view<R2>, ref_view<R3>> zip(R1&& r1, R2& r2, R3& r3) {
+    return zip_view<owning_view<R1>, ref_view<R2>, ref_view<R3>>(owning_view<R1>(move(r1)), ref_view<R2>(r2),
+                                                                 ref_view<R3>(r3));
+}
+template <typename R1, typename R2, typename R3>
+zip_view<owning_view<R1>, ref_view<R2>, owning_view<R3>> zip(R1&& r1, R2& r2, R3&& r3) {
+    return zip_view<owning_view<R1>, ref_view<R2>, owning_view<R3>>(
+        owning_view<R1>(move(r1)), ref_view<R2>(r2), owning_view<R3>(move(r3)));
+}
+template <typename R1, typename R2, typename R3>
+zip_view<owning_view<R1>, owning_view<R2>, ref_view<R3>> zip(R1&& r1, R2&& r2, R3& r3) {
+    return zip_view<owning_view<R1>, owning_view<R2>, ref_view<R3>>(
+        owning_view<R1>(move(r1)), owning_view<R2>(move(r2)), ref_view<R3>(r3));
+}
+template <typename R1, typename R2, typename R3>
+zip_view<owning_view<R1>, owning_view<R2>, owning_view<R3>> zip(R1&& r1, R2&& r2, R3&& r3) {
+    return zip_view<owning_view<R1>, owning_view<R2>, owning_view<R3>>(
+        owning_view<R1>(move(r1)), owning_view<R2>(move(r2)), owning_view<R3>(move(r3)));
+}
 }  // namespace views
 }  // namespace ranges
 

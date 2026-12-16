@@ -6212,6 +6212,62 @@ int main() {
              "", true);  // g++'s std::generator needs copy elision
 }
 
+TEST(views_zip) {
+    like_gpp("views_zip",
+             R"cpp(#include <generator>
+#include <iostream>
+#include <list>
+#include <map>
+#include <print>
+#include <ranges>
+#include <string>
+#include <vector>
+
+std::generator<int> squares() {
+    for (int i = 1;; ++i) co_yield i * i;
+}
+
+int main() {
+    std::vector<int> a{1, 2, 3, 4};
+    std::vector<std::string> b{"one", "two", "three"};
+    for (auto [x, s] : std::views::zip(a, b)) std::cout << x << '=' << s << ' ';  // as long as `b`
+    std::cout << '\n';
+    for (auto [x, s] : std::views::zip(a, b)) {
+        x *= 10;  // changes `a`
+        s += "!";
+    }
+    for (int x : a) std::cout << x << ' ';
+    for (const auto& s : b) std::cout << s << ' ';
+    std::cout << '\n';
+    const std::list<char> letters{'p', 'q', 'r', 's'};
+    for (const auto& [i, c, x] : std::views::zip(std::views::iota(0), letters, a)) std::cout << i << c << x << ' ';
+    std::cout << '\n';
+    for (auto [n, sq] : std::views::zip(std::views::iota(1, 4), std::vector<int>{1, 4, 9, 16})) std::cout << n << '^' << sq << ' ';
+    std::cout << '\n';
+    for (auto [s, x] : std::views::zip(squares(), a)) std::cout << s << ',' << x << ' ';
+    std::cout << '\n';
+    std::map<std::string, int> m{{"a", 1}, {"b", 2}};
+    for (const auto& [kv, x] : std::views::zip(m, a)) std::cout << kv.first << kv.second << x << ' ';
+    std::cout << '\n';
+    auto even = [](int x) { return x % 20 == 0; };
+    for (auto [x, y] : std::views::zip(a | std::views::filter(even), std::views::iota(100))) std::cout << x << y << ' ';
+    std::cout << '\n';
+    for (auto [x, s] : std::views::zip(a, b) | std::views::reverse) std::cout << x << s << ' ';
+    std::cout << '\n';
+    for (auto [i, t] : std::views::zip(a, b) | std::views::enumerate) std::cout << i << std::get<1>(t) << ' ';
+    std::cout << '\n';
+    std::vector<int> c{7, 8};
+    int dot = 0;
+    for (auto [x, y] : std::views::zip(a, c)) dot += x * y;
+    auto z = std::views::zip(a, b);
+    std::cout << dot << ' ' << z.size() << z.empty() << std::views::zip(a, std::vector<int>{}).empty() << '\n';
+    std::println("{}", std::views::zip(c, std::vector<std::string>{"x", "y"}));
+    std::println("{}", std::views::zip(std::views::iota(1, 3), c, std::string("hi")));
+}
+)cpp",
+             "", true);  // g++'s std::generator needs copy elision
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>
