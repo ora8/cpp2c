@@ -6344,6 +6344,65 @@ int main() {
 )cpp");
 }
 
+TEST(views_slide) {
+    like_gpp("views_slide",
+             R"cpp(#include <iostream>
+#include <list>
+#include <print>
+#include <ranges>
+#include <string>
+#include <vector>
+
+int main() {
+    std::vector<int> v{1, 2, 3, 4, 5};
+    for (auto w : v | std::views::slide(3)) {
+        for (int x : w) std::cout << x;
+        std::cout << ' ';
+    }
+    std::cout << '\n';
+    // moving average and differences of neighbours
+    std::vector<double> prices{10, 12, 11, 15, 14, 16};
+    for (auto w : prices | std::views::slide(3)) {
+        double sum = 0;
+        for (double p : w) sum += p;
+        std::print("{:.2f} ", sum / 3);
+    }
+    std::println("");
+    for (auto w : std::views::slide(v, 2)) std::cout << w[1] - w[0] << w.size() << ' ';
+    std::cout << '\n';
+    for (auto w : v | std::views::slide(2)) w[1] += w[0];  // changes v (a running sum)
+    for (int x : v) std::cout << x << ' ';
+    std::cout << '\n';
+    std::list<std::string> words{"a", "b", "c", "d"};
+    for (auto w : words | std::views::slide(2)) {
+        auto it = w.begin();
+        ++it;
+        std::cout << w.front() << *it << ' ';
+    }
+    std::cout << '\n';
+    std::string text = "banana";
+    int ana = 0;
+    for (auto w : text | std::views::slide(3)) ana += w[0] == 'a' && w[1] == 'n' && w[2] == 'a';
+    std::cout << ana << '\n';
+    for (auto w : std::views::iota(1) | std::views::slide(3) | std::views::take(3)) std::cout << w.front() << w.size() << ' ';
+    std::cout << '\n';
+    auto even = [](int x) { return x % 2 == 0; };
+    for (auto w : std::views::iota(1, 11) | std::views::filter(even) | std::views::slide(2)) {
+        for (int x : w) std::cout << x << ',';
+        std::cout << ' ';
+    }
+    std::cout << '\n';
+    for (auto w : v | std::views::slide(4) | std::views::reverse) std::cout << w.front() << ' ';
+    std::cout << '\n';
+    auto s = v | std::views::slide(2);
+    std::cout << s.size() << s.empty() << (v | std::views::slide(6)).empty() << (v | std::views::slide(5)).size()
+              << (std::vector<int>{} | std::views::slide(1)).empty() << '\n';
+    std::println("{}", std::views::iota(1, 6) | std::views::slide(2));
+    std::println("{}", std::vector<std::string>{"x", "y", "z"} | std::views::slide(2));
+}
+)cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

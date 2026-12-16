@@ -3,7 +3,8 @@
 // (`std::ranges::transform_view`), `std::views::take` (`std::ranges::take_view`),
 // `std::views::drop` (`std::ranges::drop_view`), `std::views::reverse`
 // (`std::ranges::reverse_view`), `std::views::enumerate` (`std::ranges::enumerate_view`),
-// `std::views::zip` (`std::ranges::zip_view`), `std::views::chunk` (`std::ranges::chunk_view`) and
+// `std::views::zip` (`std::ranges::zip_view`), `std::views::chunk` (`std::ranges::chunk_view`),
+// `std::views::slide` (`std::ranges::slide_view`) and
 // `std::ranges::elements_of` (C++23), written in the C++ subset that cpp2c itself translates.
 // (As in libstdc++, <generator> includes it.)
 //
@@ -176,6 +177,10 @@ template <typename... Vs>
 class zip_view;
 template <typename V>
 class chunk_view;
+template <typename V>
+class slide_view;
+/// the end of a `slide_view`
+struct __slide_sentinel {};
 /// the end of a `chunk_view`
 struct __chunk_sentinel {};
 /// the end of a `zip_view`
@@ -207,6 +212,10 @@ struct __range_sentinel<take_view<V>> {
 template <typename V>
 struct __range_sentinel<drop_view<V>> {
     using type = typename V::sentinel;
+};
+template <typename V>
+struct __range_sentinel<slide_view<V>> {
+    using type = __slide_sentinel;
 };
 template <typename V>
 struct __range_sentinel<chunk_view<V>> {
@@ -1017,6 +1026,93 @@ inline __chunk_closure<long> chunk(long n) {
     return __chunk_closure<long>{n};
 }
 }  // namespace views
+// ----- slide_view ------------------------------------------------------------------
+
+/// `*it` is the window of `n` elements from the current one; `ahead_` is at its last element,
+/// so the windows end when it reaches the end of the range
+template <typename It, typename S>
+class __slide_iterator {
+public:
+    using reference = __chunk_range<It, S>;
+    using value_type = __chunk_range<It, S>;
+    using difference_type = long;
+
+    __slide_iterator() : cur_(), ahead_(), end_(), n_(1) {}
+    __slide_iterator(It cur, S end, long n) : cur_(cur), ahead_(cur), end_(end), n_(n) {
+        for (long k = 1; k < n_ && !(ahead_ == end_); ++k) ++ahead_;
+    }
+
+    reference operator*() const { return reference(cur_, end_, n_); }
+    __slide_iterator& operator++() {
+        ++cur_;
+        ++ahead_;
+        return *this;
+    }
+    void operator++(int) { ++*this; }
+    __slide_iterator& operator--() {
+        --cur_;
+        --ahead_;
+        return *this;
+    }
+    bool operator==(const __slide_iterator& other) const { return cur_ == other.cur_; }
+    bool operator!=(const __slide_iterator& other) const { return !(cur_ == other.cur_); }
+    bool operator==(__slide_sentinel) const { return ahead_ == end_; }
+    bool operator!=(__slide_sentinel) const { return !(ahead_ == end_); }
+
+private:
+    It cur_;
+    It ahead_;
+    S end_;
+    long n_;
+};
+
+/// `std::ranges::slide_view` (C++23): the windows of `n` consecutive elements of `V` (a
+/// `ref_view` or an `owning_view`): `[x0 .. x(n-1)], [x1 .. xn], ...`, none if it has fewer
+template <typename V>
+class slide_view {
+public:
+    using iterator = __slide_iterator<typename V::iterator, typename V::sentinel>;
+    using sentinel = __slide_sentinel;
+
+    static_assert(__multipass<typename V::iterator>::value,
+                  "cpp2c: `std::views::slide` of a generator (an input range) is not supported");
+
+    slide_view(V base, long n) : base_(move(base)), n_(n < 1 ? 1 : n) {}
+    iterator begin() const { return iterator(base_.begin(), base_.end(), n_); }
+    __slide_sentinel end() const { return __slide_sentinel(); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    /// the number of windows (counted)
+    unsigned long size() const {
+        unsigned long k = 0;
+        for (iterator it = begin(); it != end(); ++it) ++k;
+        return k;
+    }
+
+private:
+    V base_;
+    long n_;
+};
+
+/// `views::slide(n)`: applied with `r | views::slide(n)` (a template, as `__take_closure`)
+template <typename N>
+struct __slide_closure {
+    N n;
+};
+
+namespace views {
+template <typename R>
+slide_view<ref_view<R>> slide(R& r, long n) {
+    return slide_view<ref_view<R>>(ref_view<R>(r), n);
+}
+template <typename R>
+slide_view<owning_view<R>> slide(R&& r, long n) {
+    return slide_view<owning_view<R>>(owning_view<R>(move(r)), n);
+}
+inline __slide_closure<long> slide(long n) {
+    return __slide_closure<long>{n};
+}
+}  // namespace views
 }  // namespace ranges
 
 /// `r | std::views::filter(pred)`: a variable is referred to, a temporary is moved into the view
@@ -1114,4 +1210,14 @@ ranges::chunk_view<ranges::ref_view<R>> operator|(R& r, ranges::__chunk_closure<
 template <typename R, typename N>
 ranges::chunk_view<ranges::owning_view<R>> operator|(R&& r, ranges::__chunk_closure<N> c) {
     return ranges::chunk_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)), c.n);
+}
+
+/// `r | std::views::slide(n)`
+template <typename R, typename N>
+ranges::slide_view<ranges::ref_view<R>> operator|(R& r, ranges::__slide_closure<N> c) {
+    return ranges::slide_view<ranges::ref_view<R>>(ranges::ref_view<R>(r), c.n);
+}
+template <typename R, typename N>
+ranges::slide_view<ranges::owning_view<R>> operator|(R&& r, ranges::__slide_closure<N> c) {
+    return ranges::slide_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)), c.n);
 }

@@ -821,6 +821,10 @@ TEST(span) {
         "#include <generator>\n#include <ranges>\nstd::generator<int> f() { co_yield 1; }\n"
         "int main() { for (auto c : f() | std::views::chunk(2)) (void)c; }",
         "cpp2c: `std::views::chunk` of a generator (an input range) is not supported");
+    expect(
+        "#include <generator>\n#include <ranges>\nstd::generator<int> f() { co_yield 1; }\n"
+        "int main() { for (auto w : f() | std::views::slide(2)) (void)w; }",
+        "cpp2c: `std::views::slide` of a generator (an input range) is not supported");
     // <flat_set>: the elements cannot be changed
     expect("#include <flat_set>\nint main() { std::flat_set<int> s{1}; *s.begin() = 2; }",
            "assignment to a `const` value");
