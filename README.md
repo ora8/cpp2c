@@ -164,7 +164,7 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
   `<array>`, `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
-  `<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `std::views::iota`, `std::views::filter`, `std::views::transform`, `std::views::take`, `std::views::drop`, `std::views::reverse`, `std::views::enumerate`, `std::views::zip`, `std::views::chunk`, `std::views::slide`, `std::views::join`, `std::views::split` and `std::ranges::elements_of`), `<ratio>`, `<semaphore>`,
+  `<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `std::views::iota`, `std::views::filter`, `std::views::transform`, `std::views::take`, `std::views::drop`, `std::views::reverse`, `std::views::enumerate`, `std::views::zip`, `std::views::chunk`, `std::views::slide`, `std::views::join`, `std::views::split`, `std::views::stride` and `std::ranges::elements_of`), `<ratio>`, `<semaphore>`,
   `<stack>`, `<span>`, `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` come from cpp2c's
   own library (see below). Other standard headers
   (`<regex>`, `<numeric>`, …) are reported as not supported.
@@ -779,7 +779,11 @@ if (!seen.insert(name).second) std::cout << "again: " << name << "\n";
   range of the elements themselves (`std::string(part.begin(), part.end())`,
   `std::string_view(part.begin(), part.end())`); as in C++ empty parts count (`",a,"` gives
   3 parts), an empty pattern splits after each element. Not of a generator.
-  Other views are not supported yet.
+- `std::views::stride(n)` (`<ranges>`, C++23): `v | std::views::stride(n)` or
+  `std::views::stride(v, n)` iterates every `n`-th element from the first (`x0, xn, x2n, ...`,
+  the elements themselves); also endless, of generators, and with `reverse` (from the last
+  element it reaches, as in C++); `size()`, `empty()`, `stride()`. Other views are not
+  supported yet.
 - `unordered_map<K, V, Hash, Eq>`: the same functions as `map` without `lower_bound`,
   `upper_bound` and `--`, plus `bucket_count`, `bucket`, `load_factor`, `reserve` and `rehash`.
   `Hash` defaults to `std::hash<K>`, which exists for integers, characters, `bool`, enums,
@@ -1382,7 +1386,7 @@ Not supported: the standard library apart from `<string>`, `<vector>`, `<initial
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
 `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
-`<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `views::iota`, `views::filter`, `views::transform`, `views::take`, `views::drop`, `views::reverse`, `views::enumerate`, `views::zip`, `views::chunk`, `views::slide`, `views::join`, `views::split` and `elements_of`), `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
+`<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `views::iota`, `views::filter`, `views::transform`, `views::take`, `views::drop`, `views::reverse`, `views::enumerate`, `views::zip`, `views::chunk`, `views::slide`, `views::join`, `views::split`, `views::stride` and `elements_of`), `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
 `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` (no views,
 `<algorithm>`, …), the calendar and time zones of `<chrono>`,
 `thread_local` objects (classes) and `thread_local` with an initializer that is not constant,

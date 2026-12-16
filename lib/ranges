@@ -5,7 +5,8 @@
 // (`std::ranges::reverse_view`), `std::views::enumerate` (`std::ranges::enumerate_view`),
 // `std::views::zip` (`std::ranges::zip_view`), `std::views::chunk` (`std::ranges::chunk_view`),
 // `std::views::slide` (`std::ranges::slide_view`), `std::views::join` (`std::ranges::join_view`),
-// `std::views::split` (`std::ranges::split_view`) and
+// `std::views::split` (`std::ranges::split_view`), `std::views::stride` (`std::ranges::stride_view`)
+// and
 // `std::ranges::elements_of` (C++23), written in the C++ subset that cpp2c itself translates.
 // (As in libstdc++, <generator> includes it.)
 //
@@ -184,6 +185,10 @@ template <typename V>
 class join_view;
 template <typename V, typename P>
 class split_view;
+template <typename V>
+class stride_view;
+/// the end of a `stride_view`
+struct __stride_sentinel {};
 /// the end of a `split_view`
 struct __split_sentinel {};
 /// the end of a `join_view`
@@ -221,6 +226,10 @@ struct __range_sentinel<take_view<V>> {
 template <typename V>
 struct __range_sentinel<drop_view<V>> {
     using type = typename V::sentinel;
+};
+template <typename V>
+struct __range_sentinel<stride_view<V>> {
+    using type = __stride_sentinel;
 };
 template <typename V, typename P>
 struct __range_sentinel<split_view<V, P>> {
@@ -1400,6 +1409,93 @@ __split_closure<P> split(P pattern) {
     return __split_closure<P>{pattern};
 }
 }  // namespace views
+// ----- stride_view -----------------------------------------------------------------
+
+/// every `n`-th element: `++` steps `n` elements (or to the end; `missing_` counts the steps
+/// that were left, so that `--` comes back to the last element, as in libstdc++)
+template <typename It, typename S>
+class __stride_iterator {
+public:
+    using reference = typename __iter_reference<It>::type;
+    using value_type = remove_cvref_t<reference>;
+    using difference_type = long;
+
+    __stride_iterator() : cur_(), end_(), n_(1), missing_(0) {}
+    __stride_iterator(It cur, S end, long n) : cur_(cur), end_(end), n_(n), missing_(0) {}
+
+    reference operator*() const { return *cur_; }
+    __stride_iterator& operator++() {
+        missing_ = n_;
+        while (missing_ > 0 && !(cur_ == end_)) {
+            ++cur_;
+            --missing_;
+        }
+        return *this;
+    }
+    void operator++(int) { ++*this; }
+    __stride_iterator& operator--() {
+        for (long k = 0; k < n_ - missing_; ++k) --cur_;
+        missing_ = 0;
+        return *this;
+    }
+    bool operator==(const __stride_iterator& other) const { return cur_ == other.cur_; }
+    bool operator!=(const __stride_iterator& other) const { return !(cur_ == other.cur_); }
+    bool operator==(__stride_sentinel) const { return cur_ == end_; }
+    bool operator!=(__stride_sentinel) const { return !(cur_ == end_); }
+    It base() const { return cur_; }
+
+private:
+    It cur_;
+    S end_;
+    long n_;
+    long missing_;
+};
+
+/// `std::ranges::stride_view` (C++23): every `n`-th element of `V` (a `ref_view` or an
+/// `owning_view`), from the first: `x0, xn, x2n, ...`
+template <typename V>
+class stride_view {
+public:
+    using iterator = __stride_iterator<typename V::iterator, typename V::sentinel>;
+    using sentinel = __stride_sentinel;
+
+    stride_view(V base, long n) : base_(move(base)), n_(n < 1 ? 1 : n) {}
+    iterator begin() const { return iterator(base_.begin(), base_.end(), n_); }
+    __stride_sentinel end() const { return __stride_sentinel(); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    long stride() const { return n_; }
+    /// the number of elements (counted; use it for ranges with a size, as in C++)
+    unsigned long size() const {
+        unsigned long k = 0;
+        for (iterator it = begin(); it != end(); ++it) ++k;
+        return k;
+    }
+
+private:
+    V base_;
+    long n_;
+};
+
+/// `views::stride(n)`: applied with `r | views::stride(n)` (a template, as `__take_closure`)
+template <typename N>
+struct __stride_closure {
+    N n;
+};
+
+namespace views {
+template <typename R>
+stride_view<ref_view<R>> stride(R& r, long n) {
+    return stride_view<ref_view<R>>(ref_view<R>(r), n);
+}
+template <typename R>
+stride_view<owning_view<R>> stride(R&& r, long n) {
+    return stride_view<owning_view<R>>(owning_view<R>(move(r)), n);
+}
+inline __stride_closure<long> stride(long n) {
+    return __stride_closure<long>{n};
+}
+}  // namespace views
 }  // namespace ranges
 
 /// `r | std::views::filter(pred)`: a variable is referred to, a temporary is moved into the view
@@ -1527,4 +1623,14 @@ ranges::split_view<ranges::ref_view<R>, P> operator|(R& r, const ranges::__split
 template <typename R, typename P>
 ranges::split_view<ranges::owning_view<R>, P> operator|(R&& r, const ranges::__split_closure<P>& c) {
     return ranges::split_view<ranges::owning_view<R>, P>(ranges::owning_view<R>(move(r)), c.pattern);
+}
+
+/// `r | std::views::stride(n)`
+template <typename R, typename N>
+ranges::stride_view<ranges::ref_view<R>> operator|(R& r, ranges::__stride_closure<N> c) {
+    return ranges::stride_view<ranges::ref_view<R>>(ranges::ref_view<R>(r), c.n);
+}
+template <typename R, typename N>
+ranges::stride_view<ranges::owning_view<R>> operator|(R&& r, ranges::__stride_closure<N> c) {
+    return ranges::stride_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)), c.n);
 }

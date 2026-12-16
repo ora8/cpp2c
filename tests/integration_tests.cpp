@@ -6522,6 +6522,61 @@ int main() {
 )cpp");
 }
 
+TEST(views_stride) {
+    like_gpp("views_stride",
+             R"cpp(#include <generator>
+#include <iostream>
+#include <list>
+#include <print>
+#include <ranges>
+#include <string>
+#include <vector>
+
+std::generator<int> naturals() {
+    for (int i = 0;; ++i) co_yield i;
+}
+
+int main() {
+    std::vector<int> v{0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+    for (int x : v | std::views::stride(3)) std::cout << x << ' ';
+    std::cout << '\n';
+    for (int& x : std::views::stride(v, 4)) x = -x;  // changes v
+    for (int x : v) std::cout << x << ' ';
+    std::cout << '\n';
+    for (int x : v | std::views::stride(3) | std::views::reverse) std::cout << x << ' ';  // 9 6 3 0
+    std::cout << '\n';
+    for (int x : v | std::views::stride(4) | std::views::reverse) std::cout << x << ' ';  // the last is 8
+    std::cout << '\n';
+    std::string s = "abcdefgh";
+    for (char c : s | std::views::stride(2)) std::cout << c;
+    std::cout << '\n';
+    std::list<std::string> words{"a", "b", "c", "d", "e"};
+    for (const std::string& w : words | std::views::stride(2)) std::cout << w;
+    std::cout << '\n';
+    for (int x : std::views::iota(0) | std::views::stride(5) | std::views::take(4)) std::cout << x << ' ';
+    std::cout << '\n';
+    for (int x : naturals() | std::views::stride(7) | std::views::take(3)) std::cout << x << ' ';
+    std::cout << '\n';
+    auto sq = [](int x) { return x * x; };
+    for (int x : std::views::iota(1, 11) | std::views::transform(sq) | std::views::stride(3)) std::cout << x << ' ';
+    std::cout << '\n';
+    // the columns of a 3x3 matrix stored row by row
+    std::vector<int> m{1, 2, 3, 4, 5, 6, 7, 8, 9};
+    for (int col = 0; col < 3; ++col) {
+        for (int x : m | std::views::drop(col) | std::views::stride(3)) std::cout << x;
+        std::cout << ' ';
+    }
+    std::cout << '\n';
+    auto st = v | std::views::stride(3);
+    std::cout << st.size() << st.empty() << st.stride() << (v | std::views::stride(100)).size()
+              << (std::vector<int>{} | std::views::stride(2)).empty() << '\n';
+    std::println("{}", std::views::iota(0, 20) | std::views::stride(6));
+    std::println("{}", std::string("hello world") | std::views::stride(3));
+}
+)cpp",
+             "", true);  // g++'s std::generator needs copy elision
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>
