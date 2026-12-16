@@ -1495,6 +1495,7 @@ TExprP Sema::expr_requires(const ast::Expr& e) {
     return mk_text(TKind::Lit, requires_satisfied(*e.req) ? "true" : "false", Type::of(Prim::Bool));
 }
 TExprP Sema::expr_var_template_id(const ast::Expr& e) {
+    if (TExprP obj = var_template_object(e.s1, e.targs, e.span)) return obj;  // `views::adjacent<3>`
     auto [ty, v] = var_template_value(e.s1, e.targs, e.span);
     return mk_text(TKind::Lit, const_text(v, ty, e.span), ty);
 }
@@ -2090,6 +2091,12 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
                 return atomic_builtin(n, args, span);  // GCC's builtins for <atomic>
             const std::string q = find_ns(n);  // `f`, `ns::f`, also through `using`
             if (callee.has_targs) {
+                // `std::views::adjacent<3>(v)`: an object of a variable template with `operator()`
+                if (std::string vq =
+                        find_in_ns(n, [&](const std::string& x) { return var_templates_.count(x) > 0; });
+                    var_templates_.count(vq) && !fn_templates_.count(q))
+                    if (TExprP obj = var_template_object(vq, callee.targs, span))
+                        return call_object(obj, args, span);
                 // `floor<hours>(t)` after `using namespace std::chrono;`: a function template, not C's
                 // `floor`
                 std::string tq = fn_templates_.count(q) ? q : find_in_ns(n, [&](const std::string& x) {

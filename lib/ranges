@@ -5,8 +5,8 @@
 // (`std::ranges::reverse_view`), `std::views::enumerate` (`std::ranges::enumerate_view`),
 // `std::views::zip` (`std::ranges::zip_view`), `std::views::chunk` (`std::ranges::chunk_view`),
 // `std::views::slide` (`std::ranges::slide_view`), `std::views::join` (`std::ranges::join_view`),
-// `std::views::split` (`std::ranges::split_view`), `std::views::stride` (`std::ranges::stride_view`)
-// and
+// `std::views::split` (`std::ranges::split_view`), `std::views::stride` (`std::ranges::stride_view`),
+// `std::views::adjacent<N>` and `std::views::pairwise` (`std::ranges::adjacent_view`) and
 // `std::ranges::elements_of` (C++23), written in the C++ subset that cpp2c itself translates.
 // (As in libstdc++, <generator> includes it.)
 //
@@ -187,6 +187,10 @@ template <typename V, typename P>
 class split_view;
 template <typename V>
 class stride_view;
+template <typename V, size_t N>
+class adjacent_view;
+/// the end of an `adjacent_view`
+struct __adjacent_sentinel {};
 /// the end of a `stride_view`
 struct __stride_sentinel {};
 /// the end of a `split_view`
@@ -226,6 +230,10 @@ struct __range_sentinel<take_view<V>> {
 template <typename V>
 struct __range_sentinel<drop_view<V>> {
     using type = typename V::sentinel;
+};
+template <typename V, size_t N>
+struct __range_sentinel<adjacent_view<V, N>> {
+    using type = __adjacent_sentinel;
 };
 template <typename V>
 struct __range_sentinel<stride_view<V>> {
@@ -1496,6 +1504,135 @@ inline __stride_closure<long> stride(long n) {
     return __stride_closure<long>{n};
 }
 }  // namespace views
+// ----- adjacent_view ---------------------------------------------------------------
+
+/// `__tstore<R, Ts...>` of an element (a reference stays one) and the following ones
+template <typename R, typename... Ts>
+__tstore<R, Ts...> __tstore_cons(R x, const __tstore<Ts...>& rest) {
+    return __tstore<R, Ts...>(__tuple_exact(), x, rest);
+}
+/// the tuple of the elements of a `__tstore`
+template <typename... Ts>
+tuple<Ts...> __tuple_of(const __tstore<Ts...>& s) {
+    return tuple<Ts...>(__tuple_exact(), s);
+}
+
+/// `N` iterators to consecutive elements (the window of an `adjacent_view`)
+template <typename It, typename S, size_t N>
+struct __adjacent_state {
+    using reference = typename __iter_reference<It>::type;
+    It it;
+    __adjacent_state<It, S, N - 1> rest;
+
+    __adjacent_state() : it(), rest() {}
+    /// from `first`; the later iterators stop at `end` if there are fewer than `N` elements
+    __adjacent_state(It first, S end) : it(first), rest(__step(first, end), end) {}
+    static It __step(It i, S end) {
+        if (!(i == end)) ++i;
+        return i;
+    }
+    It last() const { return rest.last(); }
+    void next() {
+        ++it;
+        rest.next();
+    }
+    void prev() {
+        --it;
+        rest.prev();
+    }
+    auto deref() const { return __tstore_cons<reference>(*it, rest.deref()); }
+};
+template <typename It, typename S>
+struct __adjacent_state<It, S, 1> {
+    using reference = typename __iter_reference<It>::type;
+    It it;
+
+    __adjacent_state() : it() {}
+    __adjacent_state(It first, S) : it(first) {}
+    It last() const { return it; }
+    void next() { ++it; }
+    void prev() { --it; }
+    __tstore<reference> deref() const { return __tstore<reference>(__tuple_exact(), *it, __tstore<>()); }
+};
+
+/// `*it` is `tuple<T&, T&, ...>` of `N` consecutive elements
+template <typename It, typename S, size_t N>
+class __adjacent_iterator {
+public:
+    using reference = decltype(__tuple_of(__declval<__adjacent_state<It, S, N>>().deref()));
+    using value_type = reference;
+    using difference_type = long;
+
+    __adjacent_iterator() : s_(), end_() {}
+    __adjacent_iterator(It first, S end) : s_(first, end), end_(end) {}
+
+    reference operator*() const { return __tuple_of(s_.deref()); }
+    __adjacent_iterator& operator++() {
+        s_.next();
+        return *this;
+    }
+    void operator++(int) { s_.next(); }
+    __adjacent_iterator& operator--() {
+        s_.prev();
+        return *this;
+    }
+    bool operator==(const __adjacent_iterator& other) const { return s_.it == other.s_.it; }
+    bool operator!=(const __adjacent_iterator& other) const { return !(s_.it == other.s_.it); }
+    /// the window ends when its last element is at the end of the range
+    bool operator==(__adjacent_sentinel) const { return s_.last() == end_; }
+    bool operator!=(__adjacent_sentinel) const { return !(s_.last() == end_); }
+
+private:
+    __adjacent_state<It, S, N> s_;
+    S end_;
+};
+
+/// `std::ranges::adjacent_view` (C++23): the windows of `N` consecutive elements of `V` (a
+/// `ref_view` or an `owning_view`) as tuples, none if it has fewer
+template <typename V, size_t N>
+class adjacent_view {
+public:
+    using iterator = __adjacent_iterator<typename V::iterator, typename V::sentinel, N>;
+    using sentinel = __adjacent_sentinel;
+
+    static_assert(N > 0, "cpp2c: `std::views::adjacent<0>` is not supported");
+    static_assert(__multipass<typename V::iterator>::value,
+                  "cpp2c: `std::views::adjacent` of a generator (an input range) is not supported");
+
+    adjacent_view(V base) : base_(move(base)) {}
+    iterator begin() const { return iterator(base_.begin(), base_.end()); }
+    __adjacent_sentinel end() const { return __adjacent_sentinel(); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    /// the number of windows (counted)
+    unsigned long size() const {
+        unsigned long k = 0;
+        for (iterator it = begin(); it != end(); ++it) ++k;
+        return k;
+    }
+
+private:
+    V base_;
+};
+
+/// `views::adjacent<N>`: an object, as `views::reverse`
+template <size_t N>
+struct __adjacent_fn {
+    template <typename R>
+    adjacent_view<ref_view<R>, N> operator()(R& r) const {
+        return adjacent_view<ref_view<R>, N>(ref_view<R>(r));
+    }
+    template <typename R>
+    adjacent_view<owning_view<R>, N> operator()(R&& r) const {
+        return adjacent_view<owning_view<R>, N>(owning_view<R>(move(r)));
+    }
+};
+
+namespace views {
+template <size_t N>
+inline constexpr __adjacent_fn<N> adjacent{};
+inline constexpr __adjacent_fn<2> pairwise{};
+}  // namespace views
 }  // namespace ranges
 
 /// `r | std::views::filter(pred)`: a variable is referred to, a temporary is moved into the view
@@ -1633,4 +1770,14 @@ ranges::stride_view<ranges::ref_view<R>> operator|(R& r, ranges::__stride_closur
 template <typename R, typename N>
 ranges::stride_view<ranges::owning_view<R>> operator|(R&& r, ranges::__stride_closure<N> c) {
     return ranges::stride_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)), c.n);
+}
+
+/// `r | std::views::adjacent<N>`, `r | std::views::pairwise`
+template <typename R, size_t N>
+ranges::adjacent_view<ranges::ref_view<R>, N> operator|(R& r, const ranges::__adjacent_fn<N>&) {
+    return ranges::adjacent_view<ranges::ref_view<R>, N>(ranges::ref_view<R>(r));
+}
+template <typename R, size_t N>
+ranges::adjacent_view<ranges::owning_view<R>, N> operator|(R&& r, const ranges::__adjacent_fn<N>&) {
+    return ranges::adjacent_view<ranges::owning_view<R>, N>(ranges::owning_view<R>(move(r)));
 }

@@ -164,7 +164,7 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
   `<array>`, `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
-  `<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `std::views::iota`, `std::views::filter`, `std::views::transform`, `std::views::take`, `std::views::drop`, `std::views::reverse`, `std::views::enumerate`, `std::views::zip`, `std::views::chunk`, `std::views::slide`, `std::views::join`, `std::views::split`, `std::views::stride` and `std::ranges::elements_of`), `<ratio>`, `<semaphore>`,
+  `<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `std::views::iota`, `std::views::filter`, `std::views::transform`, `std::views::take`, `std::views::drop`, `std::views::reverse`, `std::views::enumerate`, `std::views::zip`, `std::views::chunk`, `std::views::slide`, `std::views::join`, `std::views::split`, `std::views::stride`, `std::views::adjacent<N>`, `std::views::pairwise` and `std::ranges::elements_of`), `<ratio>`, `<semaphore>`,
   `<stack>`, `<span>`, `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` come from cpp2c's
   own library (see below). Other standard headers
   (`<regex>`, `<numeric>`, …) are reported as not supported.
@@ -433,7 +433,9 @@ int main() {
 arguments (`enable_if` with a false condition) is dropped from the overloads (SFINAE).
 
 Variable templates must be constants with an initializer
-(`template <typename T> constexpr bool is_small = sizeof(T) <= 4;`). Alias templates may take
+(`template <typename T> constexpr bool is_small = sizeof(T) <= 4;`). One of a class type is a
+global object per instantiation (`template <int N> const Scale times{N};`, then
+`times<3>(14)` calls its `operator()`; as `std::views::adjacent<3>`). Alias templates may take
 value parameters and default arguments. `std::boolalpha` and `std::noboolalpha` switch how
 `bool` values are written to a stream (`std::cout`, `std::cerr`, string streams).
 
@@ -782,8 +784,12 @@ if (!seen.insert(name).second) std::cout << "again: " << name << "\n";
 - `std::views::stride(n)` (`<ranges>`, C++23): `v | std::views::stride(n)` or
   `std::views::stride(v, n)` iterates every `n`-th element from the first (`x0, xn, x2n, ...`,
   the elements themselves); also endless, of generators, and with `reverse` (from the last
-  element it reaches, as in C++); `size()`, `empty()`, `stride()`. Other views are not
-  supported yet.
+  element it reaches, as in C++); `size()`, `empty()`, `stride()`.
+- `std::views::adjacent<N>` and `std::views::pairwise` (= `adjacent<2>`) (`<ranges>`, C++23):
+  `v | std::views::pairwise` or `std::views::adjacent<3>(v)` iterates the windows of `N`
+  consecutive elements as `std::tuple<T&, T&, ...>` (`for (auto [a, b] : v | pairwise)`,
+  `b - a`; `a = b` changes `v`); none if there are fewer; also with the other views. Not of a
+  generator, nor `adjacent<0>`. Other views are not supported yet.
 - `unordered_map<K, V, Hash, Eq>`: the same functions as `map` without `lower_bound`,
   `upper_bound` and `--`, plus `bucket_count`, `bucket`, `load_factor`, `reserve` and `rehash`.
   `Hash` defaults to `std::hash<K>`, which exists for integers, characters, `bool`, enums,
@@ -1386,7 +1392,7 @@ Not supported: the standard library apart from `<string>`, `<vector>`, `<initial
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
 `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
-`<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `views::iota`, `views::filter`, `views::transform`, `views::take`, `views::drop`, `views::reverse`, `views::enumerate`, `views::zip`, `views::chunk`, `views::slide`, `views::join`, `views::split`, `views::stride` and `elements_of`), `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
+`<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `views::iota`, `views::filter`, `views::transform`, `views::take`, `views::drop`, `views::reverse`, `views::enumerate`, `views::zip`, `views::chunk`, `views::slide`, `views::join`, `views::split`, `views::stride`, `views::adjacent<N>`, `views::pairwise` and `elements_of`), `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
 `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` (no views,
 `<algorithm>`, …), the calendar and time zones of `<chrono>`,
 `thread_local` objects (classes) and `thread_local` with an initializer that is not constant,

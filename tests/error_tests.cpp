@@ -829,6 +829,10 @@ TEST(span) {
         "#include <generator>\n#include <ranges>\nstd::generator<int> f() { co_yield 1; }\n"
         "int main() { for (auto p : f() | std::views::split(0)) (void)p; }",
         "cpp2c: `std::views::split` of a generator (an input range) is not supported");
+    expect(
+        "#include <generator>\n#include <ranges>\nstd::generator<int> f() { co_yield 1; }\n"
+        "int main() { for (auto w : f() | std::views::pairwise) (void)w; }",
+        "cpp2c: `std::views::adjacent` of a generator (an input range) is not supported");
     // <flat_set>: the elements cannot be changed
     expect("#include <flat_set>\nint main() { std::flat_set<int> s{1}; *s.begin() = 2; }",
            "assignment to a `const` value");

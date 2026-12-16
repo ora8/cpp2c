@@ -689,6 +689,13 @@ private:
     };
     std::map<std::string, VarTemplateInfo> var_templates_;
     std::map<std::string, std::pair<Type, ConstNum>> var_template_cache_;
+    /// `views::adjacent<3>`: a variable template of a class type is a global object per
+    /// instantiation (key → its name in `globals_`); its initializer is substituted
+    std::map<std::string, std::string> var_template_objects_;
+    std::deque<ast::Init> var_template_inits_;
+    /// the object `name<targs>` of a variable template of a class type (none: not of a class type)
+    TExprP var_template_object(const std::string& name, const std::vector<ast::TemplateArg>& targs,
+                               Span span);
     /// The value (and type) of `name<targs>`, a constant variable template.
     std::pair<Type, ConstNum> var_template_value(const std::string& name,
                                                  const std::vector<ast::TemplateArg>& targs, Span span);

@@ -2069,6 +2069,47 @@ Type Sema::member_type(ClassId c, const std::string& name, Span span) {
     return resolve_type(bind_params(*ct.params, k.targs).type(*ty), span);
 }
 
+TExprP Sema::var_template_object(const std::string& name, const std::vector<TemplateArg>& targs, Span span) {
+    auto it = var_templates_.find(name);
+    if (it == var_templates_.end()) return nullptr;
+    const Item& item = *it->second.item;
+    std::vector<TemplateValue> vals = template_values(item.tparams, targs, span, name, true);
+    std::string key = name + "<" + template_key(vals) + ">";
+    auto known = var_template_objects_.find(key);
+    if (known == var_template_objects_.end()) {
+        SavedCtx saved(cx_);
+        cx_ = Ctx{};
+        enter_ns(it->second.ns, item.span);
+        Subst s = bind_params(item.tparams, vals);
+        Type ty;
+        try {
+            ty = resolve_type(s.type(item.ty), item.span);
+            if (!ty.is_class()) return nullptr;  // a number: `var_template_value`
+            require_complete(ty, item.span);
+            require_concrete(ty.cls, item.span);
+        } catch (const CompileError& e) {
+            throw with_context(e, "in `" + template_display(name, vals) + "`");
+        }
+        // in the namespace of the template (`ns_of` of the name), without `::` in the arguments
+        std::string gname = name + "<" + std::to_string(var_template_objects_.size()) + ">";
+        const ast::Init& init = var_template_inits_.emplace_back(s.init(item.init));
+        GlobalVar g{c_safe(name) + "_v" + std::to_string(var_template_objects_.size()),
+                    ty,
+                    item.ty.konst,
+                    &init,
+                    item.span,
+                    global_order_.size()};
+        globals_[gname] = g;
+        global_order_.push_back(gname);
+        known = var_template_objects_.emplace(key, gname).first;
+    }
+    GlobalVar& g = globals_.at(known->second);
+    g.used = true;
+    auto v = mk_lv(TKind::Var, g.ty, g.konst);
+    v->s = g.c_name;
+    return v;
+}
+
 std::pair<Type, ConstNum> Sema::var_template_value(const std::string& name,
                                                    const std::vector<TemplateArg>& targs, Span span) {
     auto it = var_templates_.find(name);

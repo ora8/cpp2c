@@ -6577,6 +6577,94 @@ int main() {
              "", true);  // g++'s std::generator needs copy elision
 }
 
+TEST(views_adjacent_and_pairwise) {
+    like_gpp("views_adjacent_and_pairwise",
+             R"cpp(#include <iostream>
+#include <list>
+#include <print>
+#include <ranges>
+#include <string>
+#include <tuple>
+#include <vector>
+
+int main() {
+    std::vector<int> v{1, 4, 9, 16, 25};
+    for (auto [a, b] : v | std::views::pairwise) std::cout << b - a << ' ';  // differences
+    std::cout << '\n';
+    for (auto [a, b, c] : v | std::views::adjacent<3>) std::cout << a + b + c << ' ';
+    std::cout << '\n';
+    for (auto [a, b] : std::views::adjacent<2>(v)) a = b;  // changes v
+    for (int x : v) std::cout << x << ' ';
+    std::cout << '\n';
+    std::string s = "hello";
+    int doubles = 0;
+    for (auto [x, y] : s | std::views::pairwise) doubles += x == y;
+    std::cout << doubles << '\n';
+    std::list<std::string> words{"a", "b", "c"};
+    for (const auto& [x, y] : words | std::views::pairwise) std::cout << x << y << ' ';
+    std::cout << '\n';
+    for (auto [a, b, c, d] : std::views::iota(1) | std::views::adjacent<4> | std::views::take(2))
+        std::cout << a * b * c * d << ' ';
+    std::cout << '\n';
+    for (auto t : std::views::iota(0, 4) | std::views::pairwise | std::views::reverse)
+        std::cout << std::get<0>(t) << std::get<1>(t) << ' ';
+    std::cout << '\n';
+    auto even = [](int x) { return x % 2 == 0; };
+    for (auto [a, b] : std::views::iota(1, 9) | std::views::filter(even) | std::views::pairwise) std::cout << a << b << ' ';
+    std::cout << '\n';
+    for (auto [a] : v | std::views::adjacent<1>) std::cout << a;
+    std::cout << '\n';
+    auto w = v | std::views::adjacent<3>;
+    std::cout << w.size() << w.empty() << (v | std::views::adjacent<6>).empty() << (v | std::views::adjacent<5>).size()
+              << (std::vector<int>{7} | std::views::pairwise).empty() << '\n';
+    bool sorted = true;
+    for (auto [a, b] : std::vector<int>{1, 2, 2, 5} | std::views::pairwise) sorted = sorted && a <= b;
+    std::cout << sorted << '\n';
+    std::println("{}", std::views::iota(1, 5) | std::views::pairwise);
+    std::println("{}", std::string("abcd") | std::views::adjacent<3>);
+}
+)cpp");
+}
+
+TEST(variable_templates_of_class_type) {
+    like_gpp("variable_templates_of_class_type",
+             R"cpp(#include <iostream>
+#include <string>
+
+struct Scale {
+    int factor;
+    int operator()(int x) const { return x * factor; }
+};
+
+template <int N>
+const Scale times{N};  // a variable template of a class type: an object per `N`
+
+template <typename T>
+struct Label {
+    std::string text;
+    explicit Label(const char* t) : text(t) {}
+    unsigned long size() const { return sizeof(T); }
+};
+template <typename T>
+const Label<T> label{"value"};
+
+template <typename T>
+constexpr T zero = T(0);  // numbers, as before
+
+namespace units {
+template <int N>
+constexpr Scale km{N * 1000};
+}
+
+int main() {
+    std::cout << times<3>(14) << ' ' << times<10>.factor << ' ' << units::km<2>(3) << '\n';
+    std::cout << label<int>.text << label<int>.size() << label<double>.size() << zero<int> << zero<double> << '\n';
+    const Scale* first = &times<3>;
+    std::cout << (first == &times<3>) << (first == &times<4>) << '\n';  // one object per argument
+}
+)cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>
