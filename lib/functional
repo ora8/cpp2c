@@ -9,6 +9,7 @@
 #pragma once
 
 #include <bits/hash>
+#include <bits/ranges_cmp>
 #include <exception>
 
 /// Thrown when an empty `std::function` is called.

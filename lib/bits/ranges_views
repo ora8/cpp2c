@@ -1,6 +1,6 @@
 // <ranges> of cpp2c, part 2: `std::views::chunk`, `slide`, `join`, `split`, `stride`,
 // `adjacent<N>`/`pairwise`, `adjacent_transform<N>`/`pairwise_transform` and
-// `cartesian_product` (included by
+// `cartesian_product`, `chunk_by` (included by
 // <ranges> at its end; it uses everything above it there).
 #pragma once
 
@@ -990,6 +990,104 @@ cartesian_product_view<owning_view<R1>, owning_view<R2>, owning_view<R3>> cartes
         owning_view<R1>(move(r1)), owning_view<R2>(move(r2)), owning_view<R3>(move(r3)));
 }
 }  // namespace views
+// ----- chunk_by_view ---------------------------------------------------------------
+
+template <typename V, typename P>
+class chunk_by_view;
+/// the end of a `chunk_by_view`
+struct __chunk_by_sentinel {};
+template <typename V, typename P>
+struct __range_sentinel<chunk_by_view<V, P>> {
+    using type = __chunk_by_sentinel;
+};
+
+/// `*it` is the next chunk: the elements up to the first neighbours `a, b` with `!pred(a, b)`
+template <typename It, typename S, typename P>
+class __chunk_by_iterator {
+public:
+    using reference = __split_range<It>;
+    using value_type = __split_range<It>;
+    using difference_type = long;
+
+    __chunk_by_iterator() : cur_(), next_(), end_(), pred_(nullptr) {}
+    __chunk_by_iterator(It cur, S end, const P* pred) : cur_(cur), next_(cur), end_(end), pred_(pred) {
+        next_ = find_next(cur_);
+    }
+
+    reference operator*() const { return reference(cur_, next_); }
+    __chunk_by_iterator& operator++() {
+        cur_ = next_;
+        next_ = find_next(cur_);
+        return *this;
+    }
+    void operator++(int) { ++*this; }
+    bool operator==(const __chunk_by_iterator& other) const { return cur_ == other.cur_; }
+    bool operator!=(const __chunk_by_iterator& other) const { return !(cur_ == other.cur_); }
+    bool operator==(__chunk_by_sentinel) const { return cur_ == end_; }
+    bool operator!=(__chunk_by_sentinel) const { return !(cur_ == end_); }
+
+private:
+    /// the end of the chunk that starts at `it`
+    It find_next(It it) const {
+        if (it == end_) return it;
+        It prev = it;
+        ++it;
+        while (!(it == end_) && (*pred_)(*prev, *it)) {
+            prev = it;
+            ++it;
+        }
+        return it;
+    }
+
+    It cur_;
+    It next_;
+    S end_;
+    const P* pred_;
+};
+
+/// `std::ranges::chunk_by_view` (C++23): the elements of `V` (a `ref_view` or an
+/// `owning_view`) in chunks, a new one wherever `pred(a, b)` is false for neighbours `a, b`
+template <typename V, typename P>
+class chunk_by_view {
+public:
+    using iterator = __chunk_by_iterator<typename V::iterator, typename V::sentinel, P>;
+    using sentinel = __chunk_by_sentinel;
+
+    static_assert(__multipass<typename V::iterator>::value,
+                  "cpp2c: `std::views::chunk_by` of a generator (an input range) is not supported");
+
+    chunk_by_view(V base, P pred) : base_(move(base)), pred_(pred) {}
+    iterator begin() const { return iterator(base_.begin(), base_.end(), &pred_); }
+    __chunk_by_sentinel end() const { return __chunk_by_sentinel(); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    const P& pred() const { return pred_; }
+
+private:
+    V base_;
+    P pred_;
+};
+
+/// `views::chunk_by(pred)`: applied with `r | views::chunk_by(pred)`
+template <typename P>
+struct __chunk_by_closure {
+    P pred;
+};
+
+namespace views {
+template <typename R, typename P>
+chunk_by_view<ref_view<R>, P> chunk_by(R& r, P pred) {
+    return chunk_by_view<ref_view<R>, P>(ref_view<R>(r), pred);
+}
+template <typename R, typename P>
+chunk_by_view<owning_view<R>, P> chunk_by(R&& r, P pred) {
+    return chunk_by_view<owning_view<R>, P>(owning_view<R>(move(r)), pred);
+}
+template <typename P>
+__chunk_by_closure<P> chunk_by(P pred) {
+    return __chunk_by_closure<P>{pred};
+}
+}  // namespace views
 }  // namespace ranges
 
 /// `r | std::views::chunk(n)`
@@ -1063,4 +1161,14 @@ ranges::adjacent_transform_view<ranges::owning_view<R>, F, N> operator|(
     R&& r, const ranges::__adjacent_transform_closure<N, F>& c) {
     return ranges::adjacent_transform_view<ranges::owning_view<R>, F, N>(ranges::owning_view<R>(move(r)),
                                                                          c.f);
+}
+
+/// `r | std::views::chunk_by(pred)`
+template <typename R, typename P>
+ranges::chunk_by_view<ranges::ref_view<R>, P> operator|(R& r, const ranges::__chunk_by_closure<P>& c) {
+    return ranges::chunk_by_view<ranges::ref_view<R>, P>(ranges::ref_view<R>(r), c.pred);
+}
+template <typename R, typename P>
+ranges::chunk_by_view<ranges::owning_view<R>, P> operator|(R&& r, const ranges::__chunk_by_closure<P>& c) {
+    return ranges::chunk_by_view<ranges::owning_view<R>, P>(ranges::owning_view<R>(move(r)), c.pred);
 }

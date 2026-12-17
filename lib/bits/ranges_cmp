@@ -1,0 +1,49 @@
+// `std::ranges::equal_to`, `not_equal_to`, `less`, `greater`, `less_equal` and
+// `greater_equal` (C++20): comparisons of any two values, not templates themselves
+// (`std::ranges::less{}`), of <functional> and <ranges>.
+#pragma once
+
+namespace ranges {
+/// `std::ranges::equal_to{}(a, b)`: `a == b`
+struct equal_to {
+    template <typename A, typename B>
+    bool operator()(const A& a, const B& b) const {
+        return a == b;
+    }
+};
+/// `std::ranges::not_equal_to{}(a, b)`: `a != b`
+struct not_equal_to {
+    template <typename A, typename B>
+    bool operator()(const A& a, const B& b) const {
+        return a != b;
+    }
+};
+/// `std::ranges::less{}(a, b)`: `a < b`
+struct less {
+    template <typename A, typename B>
+    bool operator()(const A& a, const B& b) const {
+        return a < b;
+    }
+};
+/// `std::ranges::greater{}(a, b)`: `a > b`
+struct greater {
+    template <typename A, typename B>
+    bool operator()(const A& a, const B& b) const {
+        return a > b;
+    }
+};
+/// `std::ranges::less_equal{}(a, b)`: `a <= b`
+struct less_equal {
+    template <typename A, typename B>
+    bool operator()(const A& a, const B& b) const {
+        return a <= b;
+    }
+};
+/// `std::ranges::greater_equal{}(a, b)`: `a >= b`
+struct greater_equal {
+    template <typename A, typename B>
+    bool operator()(const A& a, const B& b) const {
+        return a >= b;
+    }
+};
+}  // namespace ranges

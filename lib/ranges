@@ -16,6 +16,7 @@
 //   for (long n : std::views::iota(0L)) ...    // 0 1 2 ... (without end)
 #pragma once
 
+#include <bits/ranges_cmp>
 #include <bits/reverse_iterator>
 #include <tuple>
 #include <type_traits>

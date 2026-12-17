@@ -842,6 +842,10 @@ TEST(span) {
         "int main() { std::vector<int> v{1}; for (auto t : std::views::cartesian_product(v, f())) (void)t; }",
         "cpp2c: `std::views::cartesian_product` of a generator (an input range) is only supported as the first "
         "range");
+    expect(
+        "#include <generator>\n#include <ranges>\nstd::generator<int> f() { co_yield 1; }\n"
+        "int main() { for (auto g : f() | std::views::chunk_by([](int a, int b) { return a < b; })) (void)g; }",
+        "cpp2c: `std::views::chunk_by` of a generator (an input range) is not supported");
     // <flat_set>: the elements cannot be changed
     expect("#include <flat_set>\nint main() { std::flat_set<int> s{1}; *s.begin() = 2; }",
            "assignment to a `const` value");

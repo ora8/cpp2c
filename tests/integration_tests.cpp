@@ -6813,6 +6813,60 @@ int main() {
              "", true);  // g++'s std::generator needs copy elision
 }
 
+TEST(views_chunk_by) {
+    like_gpp("views_chunk_by",
+             R"cpp(#include <functional>
+#include <iostream>
+#include <list>
+#include <print>
+#include <ranges>
+#include <string>
+#include <vector>
+
+int main() {
+    std::vector<int> v{1, 2, 2, 3, 0, 4, 5, 2};
+    for (auto run : v | std::views::chunk_by(std::ranges::less_equal{})) {  // ascending runs
+        for (int x : run) std::cout << x;
+        std::cout << ' ';
+    }
+    std::cout << '\n';
+    std::string s = "aaabccdd";
+    for (auto g : s | std::views::chunk_by(std::equal_to<char>())) std::cout << g.front() << g.size();  // run lengths
+    std::cout << '\n';
+    for (auto g : std::views::chunk_by(v, [](int a, int b) { return (a % 2) == (b % 2); })) {
+        int sum = 0;
+        for (int& x : g) {
+            sum += x;
+            x = -x;  // changes v
+        }
+        std::cout << sum << ' ';
+    }
+    std::cout << '\n';
+    for (int x : v) std::cout << x << ' ';
+    std::cout << '\n';
+    std::list<std::string> words{"apple", "avocado", "banana", "blueberry", "cherry"};
+    for (auto g : words | std::views::chunk_by([](const std::string& a, const std::string& b) { return a[0] == b[0]; })) {
+        std::cout << g.front()[0] << ':';
+        for (const std::string& w : g) std::cout << w.size();
+        std::cout << ' ';
+    }
+    std::cout << '\n';
+    auto consecutive = [](int a, int b) { return b == a + 1; };
+    std::vector<int> ids{1, 2, 3, 7, 8, 10};
+    for (auto r : ids | std::views::chunk_by(consecutive)) std::print("{}-{} ", r.front(), r[r.size() - 1]);
+    std::println("");
+    for (auto g : std::views::iota(0, 10) | std::views::chunk_by([](int a, int b) { return a / 3 == b / 3; }) | std::views::take(2))
+        std::cout << g.size();
+    std::cout << '\n';
+    std::cout << (std::vector<int>{} | std::views::chunk_by(consecutive)).empty() << (ids | std::views::chunk_by(consecutive)).empty() << '\n';
+    std::cout << std::ranges::less{}(1, 2.5) << std::ranges::greater_equal{}(std::string("b"), "a")
+              << std::ranges::not_equal_to{}(3, 3) << std::ranges::equal_to{}('x', 'x') << std::ranges::greater{}(1, 2)
+              << '\n';
+    std::println("{}", std::vector<int>{1, 1, 2, 3, 3} | std::views::chunk_by(std::equal_to<int>()));
+}
+)cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>
