@@ -863,6 +863,9 @@ TEST(span) {
            "assignment to a `const` value");
     expect("template <typename T> void f() { T x = 1; x = 2; }\nint main() { f<const int>(); }",
            "assignment to a `const` value (in the instantiation of `f<const int>`)");
+    expect("#include <generator>\n#include <ranges>\nstd::generator<int> f() { co_yield 1; }\n"
+           "int main() { auto c = f() | std::views::common; (void)c; }",
+           "cpp2c: `std::views::common` of a generator (an input range) is not supported, as in C++");
     expect("#include <map>\nint main() { std::map<int, int> m{{1, 2}}; m.begin()->first = 5; }",
            "assignment to a `const` value");
     // <flat_set>: the elements cannot be changed

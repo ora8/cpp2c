@@ -7208,6 +7208,68 @@ int main() {
 )cpp");
 }
 
+TEST(views_common) {
+    like_gpp("views_common",
+             R"cpp(#include <iostream>
+#include <list>
+#include <print>
+#include <ranges>
+#include <string>
+#include <vector>
+
+int main() {
+    auto evens = std::views::iota(1, 11) | std::views::filter([](int x) { return x % 2 == 0; }) | std::views::common;
+    std::vector<int> v(evens.begin(), evens.end());
+    for (int x : v) std::cout << x << ' ';
+    std::cout << v.size() << '\n';
+
+    std::vector<std::string> parts{"ab", "cd", "e"};
+    auto chars = parts | std::views::join | std::views::common;
+    std::string joined(chars.begin(), chars.end());
+    std::cout << joined << '\n';
+
+    std::list<int> l{5, 6, 7};
+    auto taken = std::views::common(l | std::views::take(2));
+    std::vector<int> t(taken.begin(), taken.end());
+    std::cout << t.size() << t[0] << t[1] << '\n';
+    auto it = taken.begin();
+    auto end = taken.end();
+    int n = 0;
+    while (it != end) {
+        *it *= 10;  // changes l
+        ++it;
+        ++n;
+    }
+    std::cout << n << l.front() << ' ' << taken.size() << taken.empty() << '\n';
+
+    std::vector<int> copy(l.begin(), l.end());  // the new constructor with list iterators
+    std::vector<int> fill(3, 7);              // still three sevens
+    std::cout << copy.size() << copy[2] << fill.size() << fill[0] << '\n';
+    for (int x : std::vector<int>{1, 2, 3} | std::views::transform([](int x) { return x * x; }) | std::views::common)
+        std::cout << x;
+    std::cout << '\n';
+    auto empty = std::vector<int>{} | std::views::common;
+    std::cout << empty.empty() << (empty.begin() == empty.end()) << '\n';
+    std::println("{}", std::views::iota(0, 4) | std::views::common);
+}
+)cpp");
+}
+
+TEST(views_concat_common) {
+    like_gpp("views_concat_common",
+             R"cpp(#include <iostream>
+#include <ranges>
+#include <string>
+int main() {
+    std::string a = "ab", b = "cd";
+    auto c = std::views::concat(a, b) | std::views::common;
+    std::string s(c.begin(), c.end());
+    std::cout << s << '\n';
+}
+)cpp",
+             "", false, "c++26");  // views::concat is C++26
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

@@ -21,6 +21,16 @@ public:
     vector() : data_(nullptr), size_(0), cap_(0) {}
     explicit vector(size_t n) : data_(nullptr), size_(0), cap_(0) { resize(n); }
     vector(size_t n, const T& value) : data_(nullptr), size_(0), cap_(0) { resize(n, value); }
+    /// the elements of `[first, last)`: iterators of another container or of a view
+    /// (`std::vector<int> v(r.begin(), r.end())` of `r = ... | std::views::common`)
+    template <typename It>
+        requires requires(It i) {
+            *i;
+            ++i;
+        }
+    vector(It first, It last) : data_(nullptr), size_(0), cap_(0) {
+        for (; first != last; ++first) push_back(*first);
+    }
     vector(initializer_list<T> list) : data_(nullptr), size_(0), cap_(0) {
         reserve(list.size());
         for (const T& x : list) push_back(x);
