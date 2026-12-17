@@ -164,7 +164,7 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
   `<array>`, `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
-  `<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `std::views::iota`, `std::views::filter`, `std::views::transform`, `std::views::take`, `std::views::drop`, `std::views::reverse`, `std::views::enumerate`, `std::views::zip`, `std::views::chunk`, `std::views::slide`, `std::views::join`, `std::views::split`, `std::views::stride`, `std::views::adjacent<N>`, `std::views::pairwise`, `std::views::adjacent_transform<N>`, `std::views::pairwise_transform`, `std::views::cartesian_product`, `std::views::chunk_by`, `std::views::as_rvalue`, `std::views::as_const`, `std::views::concat` (C++26), `std::ranges::less` and the other `std::ranges::` comparisons, and `std::ranges::elements_of`), `<ratio>`, `<semaphore>`,
+  `<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `std::views::iota`, `std::views::filter`, `std::views::transform`, `std::views::take`, `std::views::drop`, `std::views::reverse`, `std::views::enumerate`, `std::views::zip`, `std::views::chunk`, `std::views::slide`, `std::views::join`, `std::views::split`, `std::views::stride`, `std::views::adjacent<N>`, `std::views::pairwise`, `std::views::adjacent_transform<N>`, `std::views::pairwise_transform`, `std::views::cartesian_product`, `std::views::chunk_by`, `std::views::as_rvalue`, `std::views::as_const`, `std::views::elements<N>`, `std::views::keys`, `std::views::values`, `std::views::concat` (C++26), `std::ranges::less` and the other `std::ranges::` comparisons, and `std::ranges::elements_of`), `<ratio>`, `<semaphore>`,
   `<stack>`, `<span>`, `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` come from cpp2c's
   own library (see below). Other standard headers
   (`<regex>`, `<numeric>`, …) are reported as not supported.
@@ -261,6 +261,8 @@ template <> void Crate<double>::describe() const { ... }                    // o
   and array lengths, e.g. `Array<int, Factorial<4>::value>` or `int buffer[BASE * 2];`.
   This makes classic template metaprogramming work. Endless recursion is detected.
 - As in C++, specializations must come before their first use.
+- A template argument `const T` stays `const`: a field or local variable of type `T` with
+  `T = const int` cannot be changed (nor the key of a map entry `pair<const K, V>`).
 - **class template argument deduction** (C++17): `std::pair p(1, 2.5);`, `std::vector v{1, 2, 3};`,
   `std::array a{1, 2, 3};`, `std::span s(v);`, `auto u = std::unexpected(err);`, `new Box(3)`,
   `Point pt{1.5, 2.5};` (an aggregate, C++20). As in C++ the copy (`std::vector w{v};` is a copy of
@@ -655,7 +657,8 @@ std::unordered_set<std::string> seen;
 if (!seen.insert(name).second) std::cout << "again: " << name << "\n";
 ```
 
-- `pair<T1, T2>` (`first`, `second`, comparisons), `make_pair` and `swap` in `<utility>`
+- `pair<T1, T2>` (`first`, `second`, comparisons), `make_pair`, `swap`, `get<0>`/`get<1>`,
+  `tuple_size` and `tuple_element` in `<utility>`
 - `deque<T>`: blocks of 512 bytes as in libstdc++, so references to elements stay valid when
   elements are added at either end. `deque(n)`, `deque(n, value)`, brace lists, copy and move,
   `[]`, `at` (throws `out_of_range` with libstdc++'s message), `front`/`back`,
@@ -814,6 +817,11 @@ if (!seen.insert(name).second) std::cout << "again: " << name << "\n";
   compile error); also `std::views::as_const(v)` and with the other views and generators.
   Unlike g++, `as_const(v)` of a vector is always an `as_const_view` (g++ gives
   `ref_view<const vector<T>>`), which only shows in its type name.
+- `std::views::elements<N>`, `std::views::keys` and `std::views::values` (`<ranges>`, C++20):
+  element `N` (`0`, `1`) of each tuple, pair or map entry (`for (int& age : ages |
+  std::views::values)` changes the map; the keys of a map are `const`); also
+  `std::views::keys(m)`, `std::views::elements<2>(rows)` and after `zip` (references into
+  the ranges) and `enumerate`.
 - `std::views::concat(a, b)`, `std::views::concat(a, b, c)` (`<ranges>`, **C++26**, an extension
   beyond C++23; tested against `g++ -std=c++26`): the elements of `a`, then of `b`, ...; the
   element type is that of `cond ? x : y` (`int&` of two `vector<int>`, which can be changed;
@@ -1424,7 +1432,7 @@ Not supported: the standard library apart from `<string>`, `<vector>`, `<initial
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
 `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
-`<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `views::iota`, `views::filter`, `views::transform`, `views::take`, `views::drop`, `views::reverse`, `views::enumerate`, `views::zip`, `views::chunk`, `views::slide`, `views::join`, `views::split`, `views::stride`, `views::adjacent<N>`, `views::pairwise`, `views::adjacent_transform<N>`, `views::pairwise_transform`, `views::cartesian_product`, `views::chunk_by`, `views::as_rvalue`, `views::as_const`, `views::concat` (C++26), `ranges::less` etc. and `elements_of`), `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
+`<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `views::iota`, `views::filter`, `views::transform`, `views::take`, `views::drop`, `views::reverse`, `views::enumerate`, `views::zip`, `views::chunk`, `views::slide`, `views::join`, `views::split`, `views::stride`, `views::adjacent<N>`, `views::pairwise`, `views::adjacent_transform<N>`, `views::pairwise_transform`, `views::cartesian_product`, `views::chunk_by`, `views::as_rvalue`, `views::as_const`, `views::elements<N>`, `views::keys`, `views::values`, `views::concat` (C++26), `ranges::less` etc. and `elements_of`), `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
 `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` (no views,
 `<algorithm>`, …), the calendar and time zones of `<chrono>`,
 `thread_local` objects (classes) and `thread_local` with an initializer that is not constant,

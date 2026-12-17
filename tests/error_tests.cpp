@@ -858,6 +858,13 @@ TEST(span) {
            "`const int` cannot be bound to `int&` (only to `const int&`)");
     expect("int main() { const int a = 1; int& r = a; (void)r; }",
            "`const int` cannot be bound to `int&` (only to `const int&`)");
+    // `T` with `T = const int` is `const`: a field, a local variable, the key of a map entry
+    expect("template <typename T> struct B { T v; };\nint main() { B<const int> b{1}; b.v = 3; }",
+           "assignment to a `const` value");
+    expect("template <typename T> void f() { T x = 1; x = 2; }\nint main() { f<const int>(); }",
+           "assignment to a `const` value (in the instantiation of `f<const int>`)");
+    expect("#include <map>\nint main() { std::map<int, int> m{{1, 2}}; m.begin()->first = 5; }",
+           "assignment to a `const` value");
     // <flat_set>: the elements cannot be changed
     expect("#include <flat_set>\nint main() { std::flat_set<int> s{1}; *s.begin() = 2; }",
            "assignment to a `const` value");

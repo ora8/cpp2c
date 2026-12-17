@@ -1,0 +1,844 @@
+// <ranges> of cpp2c, part 3: `std::views::cartesian_product`, `chunk_by`, `as_rvalue`,
+// `as_const`, `elements<N>`/`keys`/`values` and `concat` (C++26) (included by
+// <bits/ranges_views> at its end).
+#pragma once
+
+namespace ranges {
+
+// ----- cartesian_product_view ------------------------------------------------------
+
+template <typename... Vs>
+class cartesian_product_view;
+/// the end of a `cartesian_product_view`
+struct __product_sentinel {};
+template <typename... Vs>
+struct __range_sentinel<cartesian_product_view<Vs...>> {
+    using type = __product_sentinel;
+};
+
+/// the positions in the ranges of a `cartesian_product_view`: an iterator, the first and the
+/// end of each (the last range changes fastest, as in nested loops)
+template <typename... Vs>
+struct __product_state {
+    __product_state() {}
+    explicit __product_state(const __zip_views<>&) {}
+    bool any_empty() const { return false; }
+    bool next() { return true; }  // no ranges after the last one: it always steps
+    bool equal(const __product_state&) const { return true; }
+    __tstore<> deref() const { return __tstore<>(); }
+};
+template <typename V, typename... Rest>
+struct __product_state<V, Rest...> {
+    using It = typename V::iterator;
+    using S = typename V::sentinel;
+    using store = __tstore<typename __iter_reference<It>::type,
+                           typename __iter_reference<typename Rest::iterator>::type...>;
+    It cur;
+    It first;
+    S end;
+    __product_state<Rest...> tail;
+
+    __product_state() : cur(), first(), end(), tail() {}
+    explicit __product_state(const __zip_views<V, Rest...>& vs)
+        : cur(vs.head.begin()),
+          first(cur),
+          end(vs.head.end()),
+          tail(vs.tail) {}  // one `begin()` (a generator)
+    bool any_empty() const { return cur == end || tail.any_empty(); }
+    /// to the next combination; true when this range went round (back to its first element),
+    /// so that the range before it steps (the first range stays at its end: the end)
+    bool next(bool outermost = false) {
+        if (!tail.next()) return false;
+        ++cur;
+        if (cur == end && !outermost) {
+            cur = first;
+            return true;
+        }
+        return false;
+    }
+    void to_end() { cur = end; }
+    bool at_end() const { return cur == end; }
+    bool equal(const __product_state& o) const { return cur == o.cur && tail.equal(o.tail); }
+    store deref() const { return store(__tuple_exact(), *cur, tail.deref()); }
+};
+
+/// `*it` is `tuple<reference...>`: an element of each range
+template <typename... Vs>
+class __product_iterator {
+public:
+    using reference = tuple<typename __iter_reference<typename Vs::iterator>::type...>;
+    using value_type = tuple<remove_cvref_t<typename __iter_reference<typename Vs::iterator>::type>...>;
+    using difference_type = long;
+
+    __product_iterator() : s_() {}
+    explicit __product_iterator(const __zip_views<Vs...>& vs) : s_(vs) {
+        if (s_.any_empty()) s_.to_end();  // a range without elements: no combinations
+    }
+
+    reference operator*() const { return reference(__tuple_exact(), s_.deref()); }
+    __product_iterator& operator++() {
+        s_.next(true);
+        return *this;
+    }
+    void operator++(int) { s_.next(true); }
+    bool operator==(const __product_iterator& other) const { return s_.equal(other.s_); }
+    bool operator!=(const __product_iterator& other) const { return !s_.equal(other.s_); }
+    bool operator==(__product_sentinel) const { return s_.at_end(); }
+    bool operator!=(__product_sentinel) const { return !s_.at_end(); }
+
+private:
+    __product_state<Vs...> s_;
+};
+
+/// `std::ranges::cartesian_product_view` (C++23): all combinations of an element of each of
+/// the views `Vs` (each a `ref_view` or an `owning_view`), the last one changing fastest
+template <typename V, typename... Rest>
+class cartesian_product_view<V, Rest...> {
+public:
+    using iterator = __product_iterator<V, Rest...>;
+    using sentinel = __product_sentinel;
+
+    static_assert((__multipass<typename Rest::iterator>::value && ...),
+                  "cpp2c: `std::views::cartesian_product` of a generator (an input range) is only "
+                  "supported as the first range");
+
+    cartesian_product_view(V&& v, Rest&&... rest) : views_(move(v), move(rest)...) {}
+    iterator begin() const { return iterator(views_); }
+    __product_sentinel end() const { return __product_sentinel(); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    /// the number of combinations (counted)
+    unsigned long size() const {
+        unsigned long k = 0;
+        for (iterator it = begin(); it != end(); ++it) ++k;
+        return k;
+    }
+
+private:
+    __zip_views<V, Rest...> views_;
+};
+
+/// `views::cartesian_product(a, b)`, `views::cartesian_product(a, b, c)`: as `views::zip`, a
+/// variable is referred to, a temporary moved into the view
+namespace views {
+template <typename R1, typename R2>
+cartesian_product_view<ref_view<R1>, ref_view<R2>> cartesian_product(R1& r1, R2& r2) {
+    return cartesian_product_view<ref_view<R1>, ref_view<R2>>(ref_view<R1>(r1), ref_view<R2>(r2));
+}
+template <typename R1, typename R2>
+cartesian_product_view<ref_view<R1>, owning_view<R2>> cartesian_product(R1& r1, R2&& r2) {
+    return cartesian_product_view<ref_view<R1>, owning_view<R2>>(ref_view<R1>(r1), owning_view<R2>(move(r2)));
+}
+template <typename R1, typename R2>
+cartesian_product_view<owning_view<R1>, ref_view<R2>> cartesian_product(R1&& r1, R2& r2) {
+    return cartesian_product_view<owning_view<R1>, ref_view<R2>>(owning_view<R1>(move(r1)), ref_view<R2>(r2));
+}
+template <typename R1, typename R2>
+cartesian_product_view<owning_view<R1>, owning_view<R2>> cartesian_product(R1&& r1, R2&& r2) {
+    return cartesian_product_view<owning_view<R1>, owning_view<R2>>(owning_view<R1>(move(r1)),
+                                                                    owning_view<R2>(move(r2)));
+}
+template <typename R1, typename R2, typename R3>
+cartesian_product_view<ref_view<R1>, ref_view<R2>, ref_view<R3>> cartesian_product(R1& r1, R2& r2, R3& r3) {
+    return cartesian_product_view<ref_view<R1>, ref_view<R2>, ref_view<R3>>(
+        ref_view<R1>(r1), ref_view<R2>(r2), ref_view<R3>(r3));
+}
+template <typename R1, typename R2, typename R3>
+cartesian_product_view<ref_view<R1>, ref_view<R2>, owning_view<R3>> cartesian_product(R1& r1, R2& r2,
+                                                                                      R3&& r3) {
+    return cartesian_product_view<ref_view<R1>, ref_view<R2>, owning_view<R3>>(
+        ref_view<R1>(r1), ref_view<R2>(r2), owning_view<R3>(move(r3)));
+}
+template <typename R1, typename R2, typename R3>
+cartesian_product_view<ref_view<R1>, owning_view<R2>, ref_view<R3>> cartesian_product(R1& r1, R2&& r2,
+                                                                                      R3& r3) {
+    return cartesian_product_view<ref_view<R1>, owning_view<R2>, ref_view<R3>>(
+        ref_view<R1>(r1), owning_view<R2>(move(r2)), ref_view<R3>(r3));
+}
+template <typename R1, typename R2, typename R3>
+cartesian_product_view<ref_view<R1>, owning_view<R2>, owning_view<R3>> cartesian_product(R1& r1, R2&& r2,
+                                                                                         R3&& r3) {
+    return cartesian_product_view<ref_view<R1>, owning_view<R2>, owning_view<R3>>(
+        ref_view<R1>(r1), owning_view<R2>(move(r2)), owning_view<R3>(move(r3)));
+}
+template <typename R1, typename R2, typename R3>
+cartesian_product_view<owning_view<R1>, ref_view<R2>, ref_view<R3>> cartesian_product(R1&& r1, R2& r2,
+                                                                                      R3& r3) {
+    return cartesian_product_view<owning_view<R1>, ref_view<R2>, ref_view<R3>>(
+        owning_view<R1>(move(r1)), ref_view<R2>(r2), ref_view<R3>(r3));
+}
+template <typename R1, typename R2, typename R3>
+cartesian_product_view<owning_view<R1>, ref_view<R2>, owning_view<R3>> cartesian_product(R1&& r1, R2& r2,
+                                                                                         R3&& r3) {
+    return cartesian_product_view<owning_view<R1>, ref_view<R2>, owning_view<R3>>(
+        owning_view<R1>(move(r1)), ref_view<R2>(r2), owning_view<R3>(move(r3)));
+}
+template <typename R1, typename R2, typename R3>
+cartesian_product_view<owning_view<R1>, owning_view<R2>, ref_view<R3>> cartesian_product(R1&& r1, R2&& r2,
+                                                                                         R3& r3) {
+    return cartesian_product_view<owning_view<R1>, owning_view<R2>, ref_view<R3>>(
+        owning_view<R1>(move(r1)), owning_view<R2>(move(r2)), ref_view<R3>(r3));
+}
+template <typename R1, typename R2, typename R3>
+cartesian_product_view<owning_view<R1>, owning_view<R2>, owning_view<R3>> cartesian_product(R1&& r1, R2&& r2,
+                                                                                            R3&& r3) {
+    return cartesian_product_view<owning_view<R1>, owning_view<R2>, owning_view<R3>>(
+        owning_view<R1>(move(r1)), owning_view<R2>(move(r2)), owning_view<R3>(move(r3)));
+}
+}  // namespace views
+// ----- chunk_by_view ---------------------------------------------------------------
+
+template <typename V, typename P>
+class chunk_by_view;
+/// the end of a `chunk_by_view`
+struct __chunk_by_sentinel {};
+template <typename V, typename P>
+struct __range_sentinel<chunk_by_view<V, P>> {
+    using type = __chunk_by_sentinel;
+};
+
+/// `*it` is the next chunk: the elements up to the first neighbours `a, b` with `!pred(a, b)`
+template <typename It, typename S, typename P>
+class __chunk_by_iterator {
+public:
+    using reference = __split_range<It>;
+    using value_type = __split_range<It>;
+    using difference_type = long;
+
+    __chunk_by_iterator() : cur_(), next_(), end_(), pred_(nullptr) {}
+    __chunk_by_iterator(It cur, S end, const P* pred) : cur_(cur), next_(cur), end_(end), pred_(pred) {
+        next_ = find_next(cur_);
+    }
+
+    reference operator*() const { return reference(cur_, next_); }
+    __chunk_by_iterator& operator++() {
+        cur_ = next_;
+        next_ = find_next(cur_);
+        return *this;
+    }
+    void operator++(int) { ++*this; }
+    bool operator==(const __chunk_by_iterator& other) const { return cur_ == other.cur_; }
+    bool operator!=(const __chunk_by_iterator& other) const { return !(cur_ == other.cur_); }
+    bool operator==(__chunk_by_sentinel) const { return cur_ == end_; }
+    bool operator!=(__chunk_by_sentinel) const { return !(cur_ == end_); }
+
+private:
+    /// the end of the chunk that starts at `it`
+    It find_next(It it) const {
+        if (it == end_) return it;
+        It prev = it;
+        ++it;
+        while (!(it == end_) && (*pred_)(*prev, *it)) {
+            prev = it;
+            ++it;
+        }
+        return it;
+    }
+
+    It cur_;
+    It next_;
+    S end_;
+    const P* pred_;
+};
+
+/// `std::ranges::chunk_by_view` (C++23): the elements of `V` (a `ref_view` or an
+/// `owning_view`) in chunks, a new one wherever `pred(a, b)` is false for neighbours `a, b`
+template <typename V, typename P>
+class chunk_by_view {
+public:
+    using iterator = __chunk_by_iterator<typename V::iterator, typename V::sentinel, P>;
+    using sentinel = __chunk_by_sentinel;
+
+    static_assert(__multipass<typename V::iterator>::value,
+                  "cpp2c: `std::views::chunk_by` of a generator (an input range) is not supported");
+
+    chunk_by_view(V base, P pred) : base_(move(base)), pred_(pred) {}
+    iterator begin() const { return iterator(base_.begin(), base_.end(), &pred_); }
+    __chunk_by_sentinel end() const { return __chunk_by_sentinel(); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    const P& pred() const { return pred_; }
+
+private:
+    V base_;
+    P pred_;
+};
+
+/// `views::chunk_by(pred)`: applied with `r | views::chunk_by(pred)`
+template <typename P>
+struct __chunk_by_closure {
+    P pred;
+};
+
+namespace views {
+template <typename R, typename P>
+chunk_by_view<ref_view<R>, P> chunk_by(R& r, P pred) {
+    return chunk_by_view<ref_view<R>, P>(ref_view<R>(r), pred);
+}
+template <typename R, typename P>
+chunk_by_view<owning_view<R>, P> chunk_by(R&& r, P pred) {
+    return chunk_by_view<owning_view<R>, P>(owning_view<R>(move(r)), pred);
+}
+template <typename P>
+__chunk_by_closure<P> chunk_by(P pred) {
+    return __chunk_by_closure<P>{pred};
+}
+}  // namespace views
+// ----- concat_view (C++26) ---------------------------------------------------------
+
+template <typename V1, typename V2>
+class concat_view;
+/// the end of a `concat_view`
+struct __concat_sentinel {};
+template <typename V1, typename V2>
+struct __range_sentinel<concat_view<V1, V2>> {
+    using type = __concat_sentinel;
+};
+
+/// the element type of a `concat_view`: what `cond ? a : b` gives for an element `a` of the first
+/// range and `b` of the second (`int&` of two `vector<int>`, `int` with an `iota_view`)
+template <typename A, typename B>
+struct __concat_reference {
+    using type = decltype(true ? __declval<A>() : __declval<B>());
+};
+
+/// the elements of the first range, then those of the second
+template <typename It1, typename S1, typename It2, typename S2>
+class __concat_iterator {
+public:
+    using reference = typename __concat_reference<typename __iter_reference<It1>::type,
+                                                  typename __iter_reference<It2>::type>::type;
+    using value_type = remove_cvref_t<reference>;
+    using difference_type = long;
+
+    __concat_iterator() : it1_(), end1_(), it2_(), first2_(), end2_() {}
+    __concat_iterator(It1 it1, S1 end1, It2 it2, S2 end2)
+        : it1_(it1), end1_(end1), it2_(it2), first2_(it2), end2_(end2) {}
+
+    reference operator*() const {
+        if (!(it1_ == end1_)) return *it1_;
+        return *it2_;
+    }
+    __concat_iterator& operator++() {
+        if (!(it1_ == end1_))
+            ++it1_;
+        else
+            ++it2_;
+        return *this;
+    }
+    void operator++(int) { ++*this; }
+    /// back: in the second range while it is not at its first element
+    __concat_iterator& operator--() {
+        if (!(it2_ == first2_))
+            --it2_;
+        else
+            --it1_;
+        return *this;
+    }
+    __concat_iterator operator--(int) {
+        __concat_iterator old = *this;
+        --*this;
+        return old;
+    }
+    bool operator==(const __concat_iterator& other) const { return it1_ == other.it1_ && it2_ == other.it2_; }
+    bool operator!=(const __concat_iterator& other) const { return !(*this == other); }
+    bool operator==(__concat_sentinel) const { return it1_ == end1_ && it2_ == end2_; }
+    bool operator!=(__concat_sentinel) const { return !(it1_ == end1_ && it2_ == end2_); }
+
+private:
+    It1 it1_;
+    S1 end1_;
+    It2 it2_;
+    It2 first2_;
+    S2 end2_;
+};
+
+/// `std::ranges::concat_view` (C++26): the elements of `V1`, then those of `V2` (each a
+/// `ref_view` or an `owning_view`; `concat(a, b, c)` is `concat(a, concat(b, c))`)
+template <typename V1, typename V2>
+class concat_view {
+public:
+    using iterator = __concat_iterator<typename V1::iterator, typename V1::sentinel, typename V2::iterator,
+                                       typename V2::sentinel>;
+    using sentinel = __concat_sentinel;
+
+    static_assert(
+        __multipass<typename V2::iterator>::value,
+        "cpp2c: `std::views::concat` of a generator (an input range) is only supported as the first "
+        "range");
+
+    concat_view(V1 v1, V2 v2) : v1_(move(v1)), v2_(move(v2)) {}
+    iterator begin() const { return iterator(v1_.begin(), v1_.end(), v2_.begin(), v2_.end()); }
+    __concat_sentinel end() const { return __concat_sentinel(); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    /// the number of elements (counted)
+    unsigned long size() const {
+        unsigned long k = 0;
+        for (iterator it = begin(); it != end(); ++it) ++k;
+        return k;
+    }
+
+private:
+    V1 v1_;
+    V2 v2_;
+};
+
+/// `views::concat(a, b)`, `views::concat(a, b, c)` (C++26): as `views::zip`, a variable is
+/// referred to, a temporary moved into the view
+namespace views {
+template <typename R1, typename R2>
+concat_view<ref_view<R1>, ref_view<R2>> concat(R1& r1, R2& r2) {
+    return concat_view<ref_view<R1>, ref_view<R2>>(ref_view<R1>(r1), ref_view<R2>(r2));
+}
+template <typename R1, typename R2>
+concat_view<ref_view<R1>, owning_view<R2>> concat(R1& r1, R2&& r2) {
+    return concat_view<ref_view<R1>, owning_view<R2>>(ref_view<R1>(r1), owning_view<R2>(move(r2)));
+}
+template <typename R1, typename R2>
+concat_view<owning_view<R1>, ref_view<R2>> concat(R1&& r1, R2& r2) {
+    return concat_view<owning_view<R1>, ref_view<R2>>(owning_view<R1>(move(r1)), ref_view<R2>(r2));
+}
+template <typename R1, typename R2>
+concat_view<owning_view<R1>, owning_view<R2>> concat(R1&& r1, R2&& r2) {
+    return concat_view<owning_view<R1>, owning_view<R2>>(owning_view<R1>(move(r1)),
+                                                         owning_view<R2>(move(r2)));
+}
+template <typename R1, typename R2, typename R3>
+concat_view<ref_view<R1>, owning_view<concat_view<ref_view<R2>, ref_view<R3>>>> concat(R1& r1, R2& r2,
+                                                                                       R3& r3) {
+    return concat_view<ref_view<R1>, owning_view<concat_view<ref_view<R2>, ref_view<R3>>>>(
+        ref_view<R1>(r1), owning_view<concat_view<ref_view<R2>, ref_view<R3>>>(
+                              concat_view<ref_view<R2>, ref_view<R3>>(ref_view<R2>(r2), ref_view<R3>(r3))));
+}
+template <typename R1, typename R2, typename R3>
+concat_view<ref_view<R1>, owning_view<concat_view<ref_view<R2>, owning_view<R3>>>> concat(R1& r1, R2& r2,
+                                                                                          R3&& r3) {
+    return concat_view<ref_view<R1>, owning_view<concat_view<ref_view<R2>, owning_view<R3>>>>(
+        ref_view<R1>(r1),
+        owning_view<concat_view<ref_view<R2>, owning_view<R3>>>(
+            concat_view<ref_view<R2>, owning_view<R3>>(ref_view<R2>(r2), owning_view<R3>(move(r3)))));
+}
+template <typename R1, typename R2, typename R3>
+concat_view<ref_view<R1>, owning_view<concat_view<owning_view<R2>, ref_view<R3>>>> concat(R1& r1, R2&& r2,
+                                                                                          R3& r3) {
+    return concat_view<ref_view<R1>, owning_view<concat_view<owning_view<R2>, ref_view<R3>>>>(
+        ref_view<R1>(r1),
+        owning_view<concat_view<owning_view<R2>, ref_view<R3>>>(
+            concat_view<owning_view<R2>, ref_view<R3>>(owning_view<R2>(move(r2)), ref_view<R3>(r3))));
+}
+template <typename R1, typename R2, typename R3>
+concat_view<ref_view<R1>, owning_view<concat_view<owning_view<R2>, owning_view<R3>>>> concat(R1& r1, R2&& r2,
+                                                                                             R3&& r3) {
+    return concat_view<ref_view<R1>, owning_view<concat_view<owning_view<R2>, owning_view<R3>>>>(
+        ref_view<R1>(r1), owning_view<concat_view<owning_view<R2>, owning_view<R3>>>(
+                              concat_view<owning_view<R2>, owning_view<R3>>(owning_view<R2>(move(r2)),
+                                                                            owning_view<R3>(move(r3)))));
+}
+template <typename R1, typename R2, typename R3>
+concat_view<owning_view<R1>, owning_view<concat_view<ref_view<R2>, ref_view<R3>>>> concat(R1&& r1, R2& r2,
+                                                                                          R3& r3) {
+    return concat_view<owning_view<R1>, owning_view<concat_view<ref_view<R2>, ref_view<R3>>>>(
+        owning_view<R1>(move(r1)),
+        owning_view<concat_view<ref_view<R2>, ref_view<R3>>>(
+            concat_view<ref_view<R2>, ref_view<R3>>(ref_view<R2>(r2), ref_view<R3>(r3))));
+}
+template <typename R1, typename R2, typename R3>
+concat_view<owning_view<R1>, owning_view<concat_view<ref_view<R2>, owning_view<R3>>>> concat(R1&& r1, R2& r2,
+                                                                                             R3&& r3) {
+    return concat_view<owning_view<R1>, owning_view<concat_view<ref_view<R2>, owning_view<R3>>>>(
+        owning_view<R1>(move(r1)),
+        owning_view<concat_view<ref_view<R2>, owning_view<R3>>>(
+            concat_view<ref_view<R2>, owning_view<R3>>(ref_view<R2>(r2), owning_view<R3>(move(r3)))));
+}
+template <typename R1, typename R2, typename R3>
+concat_view<owning_view<R1>, owning_view<concat_view<owning_view<R2>, ref_view<R3>>>> concat(R1&& r1, R2&& r2,
+                                                                                             R3& r3) {
+    return concat_view<owning_view<R1>, owning_view<concat_view<owning_view<R2>, ref_view<R3>>>>(
+        owning_view<R1>(move(r1)),
+        owning_view<concat_view<owning_view<R2>, ref_view<R3>>>(
+            concat_view<owning_view<R2>, ref_view<R3>>(owning_view<R2>(move(r2)), ref_view<R3>(r3))));
+}
+template <typename R1, typename R2, typename R3>
+concat_view<owning_view<R1>, owning_view<concat_view<owning_view<R2>, owning_view<R3>>>> concat(R1&& r1,
+                                                                                                R2&& r2,
+                                                                                                R3&& r3) {
+    return concat_view<owning_view<R1>, owning_view<concat_view<owning_view<R2>, owning_view<R3>>>>(
+        owning_view<R1>(move(r1)), owning_view<concat_view<owning_view<R2>, owning_view<R3>>>(
+                                       concat_view<owning_view<R2>, owning_view<R3>>(
+                                           owning_view<R2>(move(r2)), owning_view<R3>(move(r3)))));
+}
+}  // namespace views
+// ----- as_rvalue_view ---------------------------------------------------------------
+
+template <typename V>
+class as_rvalue_view;
+/// the end of an `as_rvalue_view`: the end of the range
+template <typename S>
+struct __as_rvalue_sentinel {
+    S end;
+};
+template <typename V>
+struct __range_sentinel<as_rvalue_view<V>> {
+    using type = __as_rvalue_sentinel<typename V::sentinel>;
+};
+
+/// `T&&` of an element `T&` (`const T&&` of `const T&`); a value stays a value
+template <typename R>
+struct __rvalue_reference {
+    using type = R;
+};
+template <typename T>
+struct __rvalue_reference<T&> {
+    using type = T&&;
+};
+template <typename T>
+struct __rvalue_reference<const T&> {
+    using type = const T&&;  // copied, as `std::move` of a `const` object
+};
+
+/// `*it` is `std::move(*base)`: the element may be moved from
+template <typename It>
+class __as_rvalue_iterator {
+public:
+    using reference = typename __rvalue_reference<typename __iter_reference<It>::type>::type;
+    using value_type = remove_cvref_t<reference>;
+    using difference_type = long;
+
+    __as_rvalue_iterator() : it_() {}
+    explicit __as_rvalue_iterator(It it) : it_(it) {}
+
+    reference operator*() const { return move(*it_); }
+    __as_rvalue_iterator& operator++() {
+        ++it_;
+        return *this;
+    }
+    void operator++(int) { ++it_; }
+    __as_rvalue_iterator& operator--() {
+        --it_;
+        return *this;
+    }
+    __as_rvalue_iterator operator--(int) {
+        __as_rvalue_iterator old = *this;
+        --it_;
+        return old;
+    }
+    bool operator==(const __as_rvalue_iterator& other) const { return it_ == other.it_; }
+    bool operator!=(const __as_rvalue_iterator& other) const { return !(it_ == other.it_); }
+    template <typename S>
+    bool operator==(const __as_rvalue_sentinel<S>& s) const {
+        return it_ == s.end;
+    }
+    template <typename S>
+    bool operator!=(const __as_rvalue_sentinel<S>& s) const {
+        return !(it_ == s.end);
+    }
+
+private:
+    It it_;
+};
+
+/// `std::ranges::as_rvalue_view` (C++23): the elements of `V` (a `ref_view` or an
+/// `owning_view`) as rvalues, so that they are moved, not copied (`std::string s = *it`)
+template <typename V>
+class as_rvalue_view {
+public:
+    using iterator = __as_rvalue_iterator<typename V::iterator>;
+    using sentinel = __as_rvalue_sentinel<typename V::sentinel>;
+
+    as_rvalue_view(V base) : base_(move(base)) {}
+    iterator begin() const { return iterator(base_.begin()); }
+    sentinel end() const { return sentinel{base_.end()}; }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    /// the number of elements (counted)
+    unsigned long size() const {
+        unsigned long k = 0;
+        for (iterator it = begin(); it != end(); ++it) ++k;
+        return k;
+    }
+
+private:
+    V base_;
+};
+
+/// `views::as_rvalue`: an object, called as `views::as_rvalue(r)` or applied with
+/// `r | views::as_rvalue`
+template <typename D>
+struct __as_rvalue_fn {
+    template <typename R>
+    as_rvalue_view<ref_view<R>> operator()(R& r) const {
+        return as_rvalue_view<ref_view<R>>(ref_view<R>(r));
+    }
+    template <typename R>
+    as_rvalue_view<owning_view<R>> operator()(R&& r) const {
+        return as_rvalue_view<owning_view<R>>(owning_view<R>(move(r)));
+    }
+};
+
+namespace views {
+inline constexpr __as_rvalue_fn<void> as_rvalue{};
+}  // namespace views
+// ----- as_const_view ----------------------------------------------------------------
+
+template <typename V>
+class as_const_view;
+template <typename V>
+struct __range_sentinel<as_const_view<V>> {
+    using type = __as_rvalue_sentinel<typename V::sentinel>;  // the end of the range, as there
+};
+
+/// `const T&` of an element `T&`, `const T&&` of `T&&`; a value stays a value
+template <typename R>
+struct __const_reference {
+    using type = R;
+};
+template <typename T>
+struct __const_reference<T&> {
+    using type = const T&;
+};
+template <typename T>
+struct __const_reference<T&&> {
+    using type = const T&&;
+};
+
+/// `*it` is the element as `const`: it can be read, not changed
+template <typename It>
+class __as_const_iterator {
+public:
+    using reference = typename __const_reference<typename __iter_reference<It>::type>::type;
+    using value_type = remove_cvref_t<reference>;
+    using difference_type = long;
+
+    __as_const_iterator() : it_() {}
+    explicit __as_const_iterator(It it) : it_(it) {}
+
+    reference operator*() const { return *it_; }
+    __as_const_iterator& operator++() {
+        ++it_;
+        return *this;
+    }
+    void operator++(int) { ++it_; }
+    __as_const_iterator& operator--() {
+        --it_;
+        return *this;
+    }
+    __as_const_iterator operator--(int) {
+        __as_const_iterator old = *this;
+        --it_;
+        return old;
+    }
+    bool operator==(const __as_const_iterator& other) const { return it_ == other.it_; }
+    bool operator!=(const __as_const_iterator& other) const { return !(it_ == other.it_); }
+    template <typename S>
+    bool operator==(const __as_rvalue_sentinel<S>& s) const {
+        return it_ == s.end;
+    }
+    template <typename S>
+    bool operator!=(const __as_rvalue_sentinel<S>& s) const {
+        return !(it_ == s.end);
+    }
+
+private:
+    It it_;
+};
+
+/// `std::ranges::as_const_view` (C++23): the elements of `V` (a `ref_view` or an
+/// `owning_view`) as `const`, so that they cannot be changed through the view
+template <typename V>
+class as_const_view {
+public:
+    using iterator = __as_const_iterator<typename V::iterator>;
+    using sentinel = __as_rvalue_sentinel<typename V::sentinel>;
+
+    as_const_view(V base) : base_(move(base)) {}
+    iterator begin() const { return iterator(base_.begin()); }
+    sentinel end() const { return sentinel{base_.end()}; }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    /// the number of elements (counted)
+    unsigned long size() const {
+        unsigned long k = 0;
+        for (iterator it = begin(); it != end(); ++it) ++k;
+        return k;
+    }
+
+private:
+    V base_;
+};
+
+/// `views::as_const`: an object, called as `views::as_const(r)` or applied with
+/// `r | views::as_const`
+template <typename D>
+struct __as_const_fn {
+    template <typename R>
+    as_const_view<ref_view<R>> operator()(R& r) const {
+        return as_const_view<ref_view<R>>(ref_view<R>(r));
+    }
+    template <typename R>
+    as_const_view<owning_view<R>> operator()(R&& r) const {
+        return as_const_view<owning_view<R>>(owning_view<R>(move(r)));
+    }
+};
+
+namespace views {
+inline constexpr __as_const_fn<void> as_const{};
+}  // namespace views
+// ----- elements_view ----------------------------------------------------------------
+
+template <typename V, size_t N>
+class elements_view;
+template <typename V, size_t N>
+struct __range_sentinel<elements_view<V, N>> {
+    using type = __as_rvalue_sentinel<typename V::sentinel>;  // the end of the range
+};
+
+/// the type of element `N` of an element `R` of the range: a reference into it if `R` is a
+/// reference (`const K&` of a map entry), else the type in the tuple (`int&` of a `zip`)
+template <size_t N, typename R>
+struct __elements_reference {
+    using type = typename tuple_element<N, R>::type;
+};
+template <size_t N, typename T>
+struct __elements_reference<N, T&> {
+    using type = decltype(get<N>(__declval<T&>()));
+};
+template <size_t N, typename T>
+struct __elements_reference<N, const T&> {
+    using type = decltype(get<N>(__declval<const T&>()));
+};
+
+/// `*it` is `std::get<N>(*base)`
+template <typename It, size_t N>
+class __elements_iterator {
+public:
+    using base_reference = typename __iter_reference<It>::type;
+    using reference = typename __elements_reference<N, base_reference>::type;
+    using value_type = remove_cvref_t<reference>;
+    using difference_type = long;
+
+    __elements_iterator() : it_() {}
+    explicit __elements_iterator(It it) : it_(it) {}
+
+    reference operator*() const {
+        if constexpr (__is_reference(base_reference)) {
+            return get<N>(*it_);
+        } else {
+            base_reference t = *it_;  // a tuple of the moment (`zip`, `enumerate`)
+            return get<N>(t);
+        }
+    }
+    __elements_iterator& operator++() {
+        ++it_;
+        return *this;
+    }
+    void operator++(int) { ++it_; }
+    __elements_iterator& operator--() {
+        --it_;
+        return *this;
+    }
+    __elements_iterator operator--(int) {
+        __elements_iterator old = *this;
+        --it_;
+        return old;
+    }
+    bool operator==(const __elements_iterator& other) const { return it_ == other.it_; }
+    bool operator!=(const __elements_iterator& other) const { return !(it_ == other.it_); }
+    template <typename S>
+    bool operator==(const __as_rvalue_sentinel<S>& s) const {
+        return it_ == s.end;
+    }
+    template <typename S>
+    bool operator!=(const __as_rvalue_sentinel<S>& s) const {
+        return !(it_ == s.end);
+    }
+
+private:
+    It it_;
+};
+
+/// `std::ranges::elements_view` (C++20): element `N` of each tuple, pair or map entry of `V`
+/// (a `ref_view` or an `owning_view`)
+template <typename V, size_t N>
+class elements_view {
+public:
+    using iterator = __elements_iterator<typename V::iterator, N>;
+    using sentinel = __as_rvalue_sentinel<typename V::sentinel>;
+
+    elements_view(V base) : base_(move(base)) {}
+    iterator begin() const { return iterator(base_.begin()); }
+    sentinel end() const { return sentinel{base_.end()}; }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    /// the number of elements (counted)
+    unsigned long size() const {
+        unsigned long k = 0;
+        for (iterator it = begin(); it != end(); ++it) ++k;
+        return k;
+    }
+
+private:
+    V base_;
+};
+
+/// `views::elements<N>`, `views::keys`, `views::values`: objects, called as
+/// `views::keys(m)` or applied with `m | views::keys`
+template <size_t N>
+struct __elements_fn {
+    template <typename R>
+    elements_view<ref_view<R>, N> operator()(R& r) const {
+        return elements_view<ref_view<R>, N>(ref_view<R>(r));
+    }
+    template <typename R>
+    elements_view<owning_view<R>, N> operator()(R&& r) const {
+        return elements_view<owning_view<R>, N>(owning_view<R>(move(r)));
+    }
+};
+
+namespace views {
+template <size_t N>
+inline constexpr __elements_fn<N> elements{};
+inline constexpr __elements_fn<0> keys{};
+inline constexpr __elements_fn<1> values{};
+}  // namespace views
+}  // namespace ranges
+
+/// `r | std::views::chunk_by(pred)`
+template <typename R, typename P>
+ranges::chunk_by_view<ranges::ref_view<R>, P> operator|(R& r, const ranges::__chunk_by_closure<P>& c) {
+    return ranges::chunk_by_view<ranges::ref_view<R>, P>(ranges::ref_view<R>(r), c.pred);
+}
+template <typename R, typename P>
+ranges::chunk_by_view<ranges::owning_view<R>, P> operator|(R&& r, const ranges::__chunk_by_closure<P>& c) {
+    return ranges::chunk_by_view<ranges::owning_view<R>, P>(ranges::owning_view<R>(move(r)), c.pred);
+}
+
+/// `r | std::views::as_rvalue`
+template <typename R, typename D>
+ranges::as_rvalue_view<ranges::ref_view<R>> operator|(R& r, const ranges::__as_rvalue_fn<D>&) {
+    return ranges::as_rvalue_view<ranges::ref_view<R>>(ranges::ref_view<R>(r));
+}
+template <typename R, typename D>
+ranges::as_rvalue_view<ranges::owning_view<R>> operator|(R&& r, const ranges::__as_rvalue_fn<D>&) {
+    return ranges::as_rvalue_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)));
+}
+
+/// `r | std::views::as_const`
+template <typename R, typename D>
+ranges::as_const_view<ranges::ref_view<R>> operator|(R& r, const ranges::__as_const_fn<D>&) {
+    return ranges::as_const_view<ranges::ref_view<R>>(ranges::ref_view<R>(r));
+}
+template <typename R, typename D>
+ranges::as_const_view<ranges::owning_view<R>> operator|(R&& r, const ranges::__as_const_fn<D>&) {
+    return ranges::as_const_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)));
+}
+
+/// `r | std::views::elements<N>`, `r | std::views::keys`, `r | std::views::values`
+template <typename R, size_t N>
+ranges::elements_view<ranges::ref_view<R>, N> operator|(R& r, const ranges::__elements_fn<N>&) {
+    return ranges::elements_view<ranges::ref_view<R>, N>(ranges::ref_view<R>(r));
+}
+template <typename R, size_t N>
+ranges::elements_view<ranges::owning_view<R>, N> operator|(R&& r, const ranges::__elements_fn<N>&) {
+    return ranges::elements_view<ranges::owning_view<R>, N>(ranges::owning_view<R>(move(r)));
+}

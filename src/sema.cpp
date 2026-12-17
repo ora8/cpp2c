@@ -1022,7 +1022,7 @@ void Sema::declare_field(ClassId id, const ast::VarDecl& v, bool is_static, Acce
     f.c_name = c_safe(v.name);
     f.ty = ty;
     f.is_ref = is_ref;
-    f.konst = v.konst;
+    f.konst = v.konst || (v.ty.kind == ast::AType::Resolved && v.ty.konst);  // `T v;` with `T = const K`
     f.is_mutable = v.is_mutable;
     f.access = access;
     f.init = init;

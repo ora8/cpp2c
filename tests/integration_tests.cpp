@@ -7115,6 +7115,99 @@ int main() {
              "", true);  // g++'s std::generator needs copy elision
 }
 
+TEST(views_elements_keys_values) {
+    like_gpp("views_elements_keys_values",
+             R"cpp(#include <iostream>
+#include <list>
+#include <map>
+#include <print>
+#include <ranges>
+#include <string>
+#include <tuple>
+#include <type_traits>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+int main() {
+    std::map<std::string, int> ages{{"ann", 31}, {"bob", 27}, {"cid", 45}};
+    for (const std::string& name : ages | std::views::keys) std::cout << name << ' ';
+    std::cout << '\n';
+    for (int& age : ages | std::views::values) ++age;  // changes the map
+    for (int age : std::views::values(ages)) std::cout << age << ' ';
+    std::cout << '\n';
+    for (auto&& k : ages | std::views::keys) std::cout << std::is_same_v<decltype(k), const std::string&>;
+    std::cout << '\n';
+
+    std::vector<std::tuple<int, char, double>> rows{{1, 'a', 0.5}, {2, 'b', 1.5}};
+    for (char c : rows | std::views::elements<1>) std::cout << c;
+    for (double& d : std::views::elements<2>(rows)) d *= 2;
+    std::cout << std::get<2>(rows[1]) << '\n';
+
+    std::vector<std::pair<std::string, int>> pv{{"x", 1}, {"y", 2}, {"z", 3}};
+    int sum = 0;
+    for (int n : pv | std::views::values | std::views::filter([](int n) { return n != 2; })) sum += n;
+    std::cout << sum << '\n';
+    for (const auto& s : pv | std::views::keys | std::views::reverse | std::views::take(2)) std::cout << s;
+    std::cout << '\n';
+
+    std::vector<int> a{10, 20};
+    std::list<std::string> b{"p", "q"};
+    for (int& x : std::views::zip(a, b) | std::views::elements<0>) x += 1;  // tuple<int&, string&>
+    std::cout << a[0] << a[1] << '\n';
+    for (auto i : std::views::enumerate(b) | std::views::keys) std::cout << i;
+    for (const std::string& s : std::views::enumerate(b) | std::views::values) std::cout << s;
+    std::cout << '\n';
+
+    const std::map<int, std::string> cm{{1, "one"}, {2, "two"}};
+    for (auto&& v : cm | std::views::values) std::cout << v << std::is_same_v<decltype(v), const std::string&>;
+    std::cout << '\n';
+    std::unordered_map<std::string, int> um{{"only", 1}};
+    for (auto& v : um | std::views::values) v = 9;
+    std::cout << um["only"] << '\n';
+    auto ks = std::vector<std::pair<int, int>>{{1, 2}, {3, 4}} | std::views::keys;
+    std::cout << ks.size() << ks.empty() << '\n';
+    std::println("{} {}", ages | std::views::keys, ages | std::views::values);
+}
+)cpp");
+}
+
+TEST(get_and_tuple_element_of_pair) {
+    like_gpp("get_and_tuple_element_of_pair",
+             R"cpp(#include <iostream>
+#include <map>
+#include <string>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+int main() {
+    std::pair<int, std::string> p{1, "one"};
+    std::get<0>(p) = 2;
+    std::get<1>(p) += "!";
+    const auto& cp = p;
+    std::cout << std::get<0>(cp) << std::get<1>(cp) << std::tuple_size_v<std::pair<int, char>>
+              << std::is_same_v<std::tuple_element_t<1, std::pair<int, char>>, char>
+              << std::is_same_v<std::tuple_element_t<0, std::tuple<long, int>>, long> << '\n';
+    std::map<std::string, int> m{{"k", 7}};
+    for (auto& e : m) std::cout << std::get<0>(e) << std::get<1>(e) << '\n';
+}
+)cpp");
+}
+
+TEST(const_template_argument) {
+    like_gpp("const_template_argument",
+             R"cpp(#include <iostream>
+#include <map>
+#include <type_traits>
+#include <utility>
+int main() {
+    std::map<int, int> m{{1, 2}};
+    std::cout << std::is_same_v<std::pair<const int, int>, std::pair<int, int>>
+              << std::is_same_v<decltype((m.begin()->first)), const int&> << '\n';
+}
+)cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

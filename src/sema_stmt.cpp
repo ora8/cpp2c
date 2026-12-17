@@ -938,17 +938,19 @@ void Sema::var_decl_one(const ast::VarDecl& d, std::vector<TStmt>& out) {
         }
         ty = Type::array(ty.elem(), d.init.list.size());
     }
-    if (d.konst && d.init.kind == ast::Init::None && !ty.is_class()) {
+    // `T x` with `T = const int` (in a template) is `const` as well
+    const bool konst = d.konst || (d.ty.kind == ast::AType::Resolved && d.ty.konst);
+    if (konst && d.init.kind == ast::Init::None && !ty.is_class()) {
         fail("`const` variable `" + d.name + "` must be initialized", span);
     }
     // An object is in scope in its own initializer, as in C++: a lambda can capture it
     // (`std::function<int(int)> fib = [&](int n) { ... fib(n - 1) ... };`).
     std::string name;
-    if (ty.is_class()) name = declare_local(d.name, ty, d.konst, LocalMode::Direct, span);
+    if (ty.is_class()) name = declare_local(d.name, ty, konst, LocalMode::Direct, span);
     VarInitP init = init_for(ty, d.init, span);
     auto destroy = destroy_of(ty);
-    if (!ty.is_class()) name = declare_local(d.name, ty, d.konst, LocalMode::Direct, span);
-    bool constant = d.konst && ty.is_arith() && d.init.kind != ast::Init::None;
+    if (!ty.is_class()) name = declare_local(d.name, ty, konst, LocalMode::Direct, span);
+    bool constant = konst && ty.is_arith() && d.init.kind != ast::Init::None;
     if (constant) cx_.scopes.back()[d.name].const_init = &d.init;
     out.push_back(decl_stmt(name, ty, init, destroy));
     out.back().vol = d.ty.vol;

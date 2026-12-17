@@ -1,4 +1,5 @@
-// <utility> of cpp2c: `std::pair`, `std::make_pair` and `std::swap`, written in the C++
+// <utility> of cpp2c: `std::pair`, `std::make_pair`, `std::swap`, and `std::get`,
+// `std::tuple_size` and `std::tuple_element` of a pair, written in the C++
 // subset that cpp2c itself translates. (`std::move` and `std::forward` are built into cpp2c.)
 #pragma once
 
@@ -31,6 +32,43 @@ struct pair {
 /// `std::pair p(1, "one");` is a `pair<int, const char*>` (values decay, as in C++)
 template <typename T1, typename T2>
 pair(T1, T2) -> pair<T1, T2>;
+
+/// `tuple_size<T>::value`: the number of elements; `tuple_element<I, T>::type`: the type of
+/// element `I` (of a pair here, of a tuple in <tuple>)
+template <typename T>
+struct tuple_size {};
+template <size_t I, typename T>
+struct tuple_element {};
+template <typename T1, typename T2>
+struct tuple_size<pair<T1, T2>> {
+    static constexpr size_t value = 2;
+};
+template <typename T1, typename T2>
+struct tuple_element<0, pair<T1, T2>> {
+    using type = T1;
+};
+template <typename T1, typename T2>
+struct tuple_element<1, pair<T1, T2>> {
+    using type = T2;
+};
+
+/// `std::get<0>(p)` is `p.first`, `std::get<1>(p)` is `p.second`
+template <size_t I, typename T1, typename T2>
+auto& get(pair<T1, T2>& p) {
+    static_assert(I < 2, "pair index must be 0 or 1");
+    if constexpr (I == 0)
+        return p.first;
+    else
+        return p.second;
+}
+template <size_t I, typename T1, typename T2>
+const auto& get(const pair<T1, T2>& p) {
+    static_assert(I < 2, "pair index must be 0 or 1");
+    if constexpr (I == 0)
+        return p.first;
+    else
+        return p.second;
+}
 
 template <typename T1, typename T2>
 pair<T1, T2> make_pair(T1 a, T2 b) {
