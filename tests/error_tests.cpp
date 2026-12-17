@@ -837,6 +837,11 @@ TEST(span) {
         "#include <generator>\n#include <ranges>\nstd::generator<int> f() { co_yield 1; }\n"
         "int main() { for (int d : f() | std::views::pairwise_transform([](int a, int b) { return a - b; })) (void)d; }",
         "cpp2c: `std::views::adjacent_transform` of a generator (an input range) is not supported");
+    expect(
+        "#include <generator>\n#include <ranges>\n#include <vector>\nstd::generator<int> f() { co_yield 1; }\n"
+        "int main() { std::vector<int> v{1}; for (auto t : std::views::cartesian_product(v, f())) (void)t; }",
+        "cpp2c: `std::views::cartesian_product` of a generator (an input range) is only supported as the first "
+        "range");
     // <flat_set>: the elements cannot be changed
     expect("#include <flat_set>\nint main() { std::flat_set<int> s{1}; *s.begin() = 2; }",
            "assignment to a `const` value");

@@ -6766,6 +6766,53 @@ int main() {
 )cpp");
 }
 
+TEST(views_cartesian_product) {
+    like_gpp("views_cartesian_product",
+             R"cpp(#include <generator>
+#include <iostream>
+#include <list>
+#include <print>
+#include <ranges>
+#include <string>
+#include <vector>
+
+std::generator<int> rows() {
+    for (int r = 1; r <= 2; ++r) co_yield r;
+}
+
+int main() {
+    std::vector<int> a{1, 2, 3};
+    std::vector<std::string> b{"x", "y"};
+    for (auto [n, s] : std::views::cartesian_product(a, b)) std::cout << n << s << ' ';
+    std::cout << '\n';
+    for (auto [n, s] : std::views::cartesian_product(a, b)) s += std::to_string(n);  // changes b
+    for (const auto& s : b) std::cout << s << ' ';
+    std::cout << '\n';
+    const std::list<char> c{'p', 'q'};
+    for (const auto& [i, j, k] : std::views::cartesian_product(std::views::iota(0, 2), c, std::vector<int>{7, 8}))
+        std::cout << i << j << k << ' ';
+    std::cout << '\n';
+    int pairs = 0;
+    for (auto [i, j] : std::views::cartesian_product(std::views::iota(0, 4), std::views::iota(0, 4))) pairs += i < j;
+    std::cout << pairs << '\n';
+    for (auto [r, col] : std::views::cartesian_product(rows(), std::views::iota(1, 4))) std::cout << r * col << ' ';
+    std::cout << '\n';
+    std::vector<int> none;
+    auto p = std::views::cartesian_product(a, b);
+    std::cout << p.size() << p.empty() << std::views::cartesian_product(a, none).empty()
+              << std::views::cartesian_product(none, a).empty() << std::views::cartesian_product(a, a, a).size() << '\n';
+    for (auto [x, y] : std::views::cartesian_product(a, a) | std::views::filter([](auto t) { return std::get<0>(t) == std::get<1>(t); }))
+        std::cout << x << y << ' ';
+    std::cout << '\n';
+    for (auto [i, t] : std::views::cartesian_product(a, b) | std::views::enumerate | std::views::take(2))
+        std::cout << i << std::get<0>(t) << ' ';
+    std::cout << '\n';
+    std::println("{}", std::views::cartesian_product(std::views::iota(0, 2), std::string("ab")));
+}
+)cpp",
+             "", true);  // g++'s std::generator needs copy elision
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

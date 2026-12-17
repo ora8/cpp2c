@@ -1,5 +1,6 @@
 // <ranges> of cpp2c, part 2: `std::views::chunk`, `slide`, `join`, `split`, `stride`,
-// `adjacent<N>`/`pairwise` and `adjacent_transform<N>`/`pairwise_transform` (included by
+// `adjacent<N>`/`pairwise`, `adjacent_transform<N>`/`pairwise_transform` and
+// `cartesian_product` (included by
 // <ranges> at its end; it uses everything above it there).
 #pragma once
 
@@ -807,6 +808,187 @@ namespace views {
 template <size_t N>
 inline constexpr __adjacent_transform_fn<N> adjacent_transform{};
 inline constexpr __adjacent_transform_fn<2> pairwise_transform{};
+}  // namespace views
+// ----- cartesian_product_view ------------------------------------------------------
+
+template <typename... Vs>
+class cartesian_product_view;
+/// the end of a `cartesian_product_view`
+struct __product_sentinel {};
+template <typename... Vs>
+struct __range_sentinel<cartesian_product_view<Vs...>> {
+    using type = __product_sentinel;
+};
+
+/// the positions in the ranges of a `cartesian_product_view`: an iterator, the first and the
+/// end of each (the last range changes fastest, as in nested loops)
+template <typename... Vs>
+struct __product_state {
+    __product_state() {}
+    explicit __product_state(const __zip_views<>&) {}
+    bool any_empty() const { return false; }
+    bool next() { return true; }  // no ranges after the last one: it always steps
+    bool equal(const __product_state&) const { return true; }
+    __tstore<> deref() const { return __tstore<>(); }
+};
+template <typename V, typename... Rest>
+struct __product_state<V, Rest...> {
+    using It = typename V::iterator;
+    using S = typename V::sentinel;
+    using store = __tstore<typename __iter_reference<It>::type,
+                           typename __iter_reference<typename Rest::iterator>::type...>;
+    It cur;
+    It first;
+    S end;
+    __product_state<Rest...> tail;
+
+    __product_state() : cur(), first(), end(), tail() {}
+    explicit __product_state(const __zip_views<V, Rest...>& vs)
+        : cur(vs.head.begin()),
+          first(cur),
+          end(vs.head.end()),
+          tail(vs.tail) {}  // one `begin()` (a generator)
+    bool any_empty() const { return cur == end || tail.any_empty(); }
+    /// to the next combination; true when this range went round (back to its first element),
+    /// so that the range before it steps (the first range stays at its end: the end)
+    bool next(bool outermost = false) {
+        if (!tail.next()) return false;
+        ++cur;
+        if (cur == end && !outermost) {
+            cur = first;
+            return true;
+        }
+        return false;
+    }
+    void to_end() { cur = end; }
+    bool at_end() const { return cur == end; }
+    bool equal(const __product_state& o) const { return cur == o.cur && tail.equal(o.tail); }
+    store deref() const { return store(__tuple_exact(), *cur, tail.deref()); }
+};
+
+/// `*it` is `tuple<reference...>`: an element of each range
+template <typename... Vs>
+class __product_iterator {
+public:
+    using reference = tuple<typename __iter_reference<typename Vs::iterator>::type...>;
+    using value_type = tuple<remove_cvref_t<typename __iter_reference<typename Vs::iterator>::type>...>;
+    using difference_type = long;
+
+    __product_iterator() : s_() {}
+    explicit __product_iterator(const __zip_views<Vs...>& vs) : s_(vs) {
+        if (s_.any_empty()) s_.to_end();  // a range without elements: no combinations
+    }
+
+    reference operator*() const { return reference(__tuple_exact(), s_.deref()); }
+    __product_iterator& operator++() {
+        s_.next(true);
+        return *this;
+    }
+    void operator++(int) { s_.next(true); }
+    bool operator==(const __product_iterator& other) const { return s_.equal(other.s_); }
+    bool operator!=(const __product_iterator& other) const { return !s_.equal(other.s_); }
+    bool operator==(__product_sentinel) const { return s_.at_end(); }
+    bool operator!=(__product_sentinel) const { return !s_.at_end(); }
+
+private:
+    __product_state<Vs...> s_;
+};
+
+/// `std::ranges::cartesian_product_view` (C++23): all combinations of an element of each of
+/// the views `Vs` (each a `ref_view` or an `owning_view`), the last one changing fastest
+template <typename V, typename... Rest>
+class cartesian_product_view<V, Rest...> {
+public:
+    using iterator = __product_iterator<V, Rest...>;
+    using sentinel = __product_sentinel;
+
+    static_assert((__multipass<typename Rest::iterator>::value && ...),
+                  "cpp2c: `std::views::cartesian_product` of a generator (an input range) is only "
+                  "supported as the first range");
+
+    cartesian_product_view(V&& v, Rest&&... rest) : views_(move(v), move(rest)...) {}
+    iterator begin() const { return iterator(views_); }
+    __product_sentinel end() const { return __product_sentinel(); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    /// the number of combinations (counted)
+    unsigned long size() const {
+        unsigned long k = 0;
+        for (iterator it = begin(); it != end(); ++it) ++k;
+        return k;
+    }
+
+private:
+    __zip_views<V, Rest...> views_;
+};
+
+/// `views::cartesian_product(a, b)`, `views::cartesian_product(a, b, c)`: as `views::zip`, a
+/// variable is referred to, a temporary moved into the view
+namespace views {
+template <typename R1, typename R2>
+cartesian_product_view<ref_view<R1>, ref_view<R2>> cartesian_product(R1& r1, R2& r2) {
+    return cartesian_product_view<ref_view<R1>, ref_view<R2>>(ref_view<R1>(r1), ref_view<R2>(r2));
+}
+template <typename R1, typename R2>
+cartesian_product_view<ref_view<R1>, owning_view<R2>> cartesian_product(R1& r1, R2&& r2) {
+    return cartesian_product_view<ref_view<R1>, owning_view<R2>>(ref_view<R1>(r1), owning_view<R2>(move(r2)));
+}
+template <typename R1, typename R2>
+cartesian_product_view<owning_view<R1>, ref_view<R2>> cartesian_product(R1&& r1, R2& r2) {
+    return cartesian_product_view<owning_view<R1>, ref_view<R2>>(owning_view<R1>(move(r1)), ref_view<R2>(r2));
+}
+template <typename R1, typename R2>
+cartesian_product_view<owning_view<R1>, owning_view<R2>> cartesian_product(R1&& r1, R2&& r2) {
+    return cartesian_product_view<owning_view<R1>, owning_view<R2>>(owning_view<R1>(move(r1)),
+                                                                    owning_view<R2>(move(r2)));
+}
+template <typename R1, typename R2, typename R3>
+cartesian_product_view<ref_view<R1>, ref_view<R2>, ref_view<R3>> cartesian_product(R1& r1, R2& r2, R3& r3) {
+    return cartesian_product_view<ref_view<R1>, ref_view<R2>, ref_view<R3>>(
+        ref_view<R1>(r1), ref_view<R2>(r2), ref_view<R3>(r3));
+}
+template <typename R1, typename R2, typename R3>
+cartesian_product_view<ref_view<R1>, ref_view<R2>, owning_view<R3>> cartesian_product(R1& r1, R2& r2,
+                                                                                      R3&& r3) {
+    return cartesian_product_view<ref_view<R1>, ref_view<R2>, owning_view<R3>>(
+        ref_view<R1>(r1), ref_view<R2>(r2), owning_view<R3>(move(r3)));
+}
+template <typename R1, typename R2, typename R3>
+cartesian_product_view<ref_view<R1>, owning_view<R2>, ref_view<R3>> cartesian_product(R1& r1, R2&& r2,
+                                                                                      R3& r3) {
+    return cartesian_product_view<ref_view<R1>, owning_view<R2>, ref_view<R3>>(
+        ref_view<R1>(r1), owning_view<R2>(move(r2)), ref_view<R3>(r3));
+}
+template <typename R1, typename R2, typename R3>
+cartesian_product_view<ref_view<R1>, owning_view<R2>, owning_view<R3>> cartesian_product(R1& r1, R2&& r2,
+                                                                                         R3&& r3) {
+    return cartesian_product_view<ref_view<R1>, owning_view<R2>, owning_view<R3>>(
+        ref_view<R1>(r1), owning_view<R2>(move(r2)), owning_view<R3>(move(r3)));
+}
+template <typename R1, typename R2, typename R3>
+cartesian_product_view<owning_view<R1>, ref_view<R2>, ref_view<R3>> cartesian_product(R1&& r1, R2& r2,
+                                                                                      R3& r3) {
+    return cartesian_product_view<owning_view<R1>, ref_view<R2>, ref_view<R3>>(
+        owning_view<R1>(move(r1)), ref_view<R2>(r2), ref_view<R3>(r3));
+}
+template <typename R1, typename R2, typename R3>
+cartesian_product_view<owning_view<R1>, ref_view<R2>, owning_view<R3>> cartesian_product(R1&& r1, R2& r2,
+                                                                                         R3&& r3) {
+    return cartesian_product_view<owning_view<R1>, ref_view<R2>, owning_view<R3>>(
+        owning_view<R1>(move(r1)), ref_view<R2>(r2), owning_view<R3>(move(r3)));
+}
+template <typename R1, typename R2, typename R3>
+cartesian_product_view<owning_view<R1>, owning_view<R2>, ref_view<R3>> cartesian_product(R1&& r1, R2&& r2,
+                                                                                         R3& r3) {
+    return cartesian_product_view<owning_view<R1>, owning_view<R2>, ref_view<R3>>(
+        owning_view<R1>(move(r1)), owning_view<R2>(move(r2)), ref_view<R3>(r3));
+}
+template <typename R1, typename R2, typename R3>
+cartesian_product_view<owning_view<R1>, owning_view<R2>, owning_view<R3>> cartesian_product(R1&& r1, R2&& r2,
+                                                                                            R3&& r3) {
+    return cartesian_product_view<owning_view<R1>, owning_view<R2>, owning_view<R3>>(
+        owning_view<R1>(move(r1)), owning_view<R2>(move(r2)), owning_view<R3>(move(r3)));
+}
 }  // namespace views
 }  // namespace ranges
 
