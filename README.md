@@ -164,7 +164,7 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
   `<array>`, `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
-  `<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `std::views::iota`, `std::views::filter`, `std::views::transform`, `std::views::take`, `std::views::drop`, `std::views::reverse`, `std::views::enumerate`, `std::views::zip`, `std::views::chunk`, `std::views::slide`, `std::views::join`, `std::views::split`, `std::views::stride`, `std::views::adjacent<N>`, `std::views::pairwise` and `std::ranges::elements_of`), `<ratio>`, `<semaphore>`,
+  `<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `std::views::iota`, `std::views::filter`, `std::views::transform`, `std::views::take`, `std::views::drop`, `std::views::reverse`, `std::views::enumerate`, `std::views::zip`, `std::views::chunk`, `std::views::slide`, `std::views::join`, `std::views::split`, `std::views::stride`, `std::views::adjacent<N>`, `std::views::pairwise`, `std::views::adjacent_transform<N>`, `std::views::pairwise_transform` and `std::ranges::elements_of`), `<ratio>`, `<semaphore>`,
   `<stack>`, `<span>`, `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` come from cpp2c's
   own library (see below). Other standard headers
   (`<regex>`, `<numeric>`, …) are reported as not supported.
@@ -558,7 +558,8 @@ hands that text to the preprocessor like any header. So the library is translate
 like user code: `vector<int>` becomes `struct vector_i` with functions such as
 `vector_i_push_back`, and only the methods that are used.
 
-- `string`: construction from `const char*`, from two iterators (`std::string(first, last)`,
+- `string`: construction from `const char*`, from characters in braces (`std::string{a, b}`,
+  as in C++ not `string(n, c)`), from two iterators (`std::string(first, last)`,
   also of a `list<char>` or a part of `views::split`), copy, `+`, `+=`, `==`/`!=`/`<`/…, also with
   `const char*`, `size`/`length`/`empty`, `[]`, `c_str`, `push_back`/`pop_back`, `substr`,
   `find` (character or string, `string::npos`), `compare`, `reserve`/`resize`/`clear`,
@@ -789,7 +790,12 @@ if (!seen.insert(name).second) std::cout << "again: " << name << "\n";
   `v | std::views::pairwise` or `std::views::adjacent<3>(v)` iterates the windows of `N`
   consecutive elements as `std::tuple<T&, T&, ...>` (`for (auto [a, b] : v | pairwise)`,
   `b - a`; `a = b` changes `v`); none if there are fewer; also with the other views. Not of a
-  generator, nor `adjacent<0>`. Other views are not supported yet.
+  generator, nor `adjacent<0>`.
+- `std::views::adjacent_transform<N>(f)` and `std::views::pairwise_transform(f)` (`<ranges>`,
+  C++23): `f(x0, ..., x(N-1))`, `f(x1, ..., xN)`, ... of the windows
+  (`v | pairwise_transform([](int a, int b) { return b - a; })`, also twice for second
+  differences); also `std::views::adjacent_transform<2>(v, f)`. Other views are not supported
+  yet.
 - `unordered_map<K, V, Hash, Eq>`: the same functions as `map` without `lower_bound`,
   `upper_bound` and `--`, plus `bucket_count`, `bucket`, `load_factor`, `reserve` and `rehash`.
   `Hash` defaults to `std::hash<K>`, which exists for integers, characters, `bool`, enums,
@@ -1392,7 +1398,7 @@ Not supported: the standard library apart from `<string>`, `<vector>`, `<initial
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
 `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
-`<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `views::iota`, `views::filter`, `views::transform`, `views::take`, `views::drop`, `views::reverse`, `views::enumerate`, `views::zip`, `views::chunk`, `views::slide`, `views::join`, `views::split`, `views::stride`, `views::adjacent<N>`, `views::pairwise` and `elements_of`), `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
+`<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `views::iota`, `views::filter`, `views::transform`, `views::take`, `views::drop`, `views::reverse`, `views::enumerate`, `views::zip`, `views::chunk`, `views::slide`, `views::join`, `views::split`, `views::stride`, `views::adjacent<N>`, `views::pairwise`, `views::adjacent_transform<N>`, `views::pairwise_transform` and `elements_of`), `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
 `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` (no views,
 `<algorithm>`, …), the calendar and time zones of `<chrono>`,
 `thread_local` objects (classes) and `thread_local` with an initializer that is not constant,

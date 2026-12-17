@@ -1229,6 +1229,10 @@ VarInitP Sema::ctor_init(ClassId c, std::vector<TExprP> args, bool brace, Span s
                                              [](const FieldInfo& fi) { return fi.name == "data_"; });
             if (data == classes_[pt.cls].fields.end()) fail("`initializer_list` without field `data_`", span);
             Type elem = data->ty.elem();
+            // not viable if an element does not convert (`string{"text"}`: not
+            // `initializer_list<char>`): the other constructors, as in C++
+            if (!std::ranges::all_of(args, [&](const TExprP& a) { return rank(a, elem).has_value(); }))
+                continue;
             auto il = mk_lv(TKind::InitList, pt, false);
             il->cls = pt.cls;
             for (const TExprP& a : args) {
@@ -1852,7 +1856,9 @@ TExprP Sema::expr_new(const ast::Expr& e) {
     if (ty.is_class()) {
         require_complete(ty, span);
         require_concrete(ty.cls, span);
-        init = e.flag ? ctor_init(ty.cls, exprs(e.args), true, span) : default_init(ty.cls, span);
+        // `new T(...)` and `new T{...}` (only braces prefer `T(initializer_list<X>)`)
+        init = e.flag ? ctor_init(ty.cls, exprs(e.args), e.brace || e.args.empty(), span)
+                      : default_init(ty.cls, span);
     } else if (ty.is_scalar()) {
         if (!e.flag) init = vi(VIK::None);
         else if (e.args.empty()) init = vi(VIK::Zero);

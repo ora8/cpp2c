@@ -6665,6 +6665,107 @@ int main() {
 )cpp");
 }
 
+TEST(views_adjacent_transform) {
+    like_gpp("views_adjacent_transform",
+             R"cpp(#include <iostream>
+#include <list>
+#include <print>
+#include <ranges>
+#include <string>
+#include <vector>
+
+int main() {
+    std::vector<int> v{1, 4, 9, 16, 25};
+    auto diff = [](int a, int b) { return b - a; };
+    for (int d : v | std::views::pairwise_transform(diff)) std::cout << d << ' ';
+    std::cout << '\n';
+    for (int s : v | std::views::adjacent_transform<3>([](int a, int b, int c) { return a + b + c; })) std::cout << s << ' ';
+    std::cout << '\n';
+    for (int d : std::views::pairwise_transform(v, diff)) std::cout << d;
+    for (int d : std::views::adjacent_transform<2>(v, diff)) std::cout << d;
+    std::cout << '\n';
+    // second differences: the differences of the differences
+    for (int d : v | std::views::pairwise_transform(diff) | std::views::pairwise_transform(diff)) std::cout << d << ' ';
+    std::cout << '\n';
+    std::list<std::string> words{"ab", "cd", "ef"};
+    for (const std::string& s : words | std::views::pairwise_transform([](const std::string& a, const std::string& b) {
+                                    return a + "-" + b;
+                                }))
+        std::cout << s << ' ';
+    std::cout << '\n';
+    int scale = 10;
+    for (double avg : std::views::iota(1) | std::views::adjacent_transform<2>([scale](int a, int b) { return (a + b) * scale / 2.0; }) |
+                          std::views::take(3))
+        std::cout << avg << ' ';
+    std::cout << '\n';
+    auto bigger = [](int a, int b) { return b > a; };
+    std::vector<int> w{3, 5, 4, 8};
+    for (bool up : w | std::views::pairwise_transform(bigger)) std::cout << up;
+    std::cout << '\n';
+    for (int d : v | std::views::pairwise_transform(diff) | std::views::reverse) std::cout << d << ' ';
+    std::cout << '\n';
+    for (int x : v | std::views::adjacent_transform<1>([](int a) { return -a; })) std::cout << x;
+    std::cout << '\n';
+    auto t = v | std::views::adjacent_transform<3>([](int a, int, int c) { return a * c; });
+    std::cout << t.size() << t.empty() << (std::vector<int>{1} | std::views::pairwise_transform(diff)).empty() << '\n';
+    std::println("{}", std::views::iota(1, 6) | std::views::pairwise_transform([](int a, int b) { return a * b; }));
+    std::println("{}", std::string("abcd") | std::views::pairwise_transform([](char a, char b) { return std::string{a, b}; }));
+}
+)cpp");
+}
+
+TEST(string_from_braces) {
+    like_gpp("string_from_braces",
+             R"cpp(#include <iostream>
+#include <string>
+#include <vector>
+int main() {
+    char a = 'x', b = 'y';
+    std::string s1{a, b};
+    std::string s2(3, 'z');
+    std::string s3{'h', 'i', '!'};
+    std::string s4 = {'o', 'k'};
+    std::string s5{"text"};
+    std::string s6{};
+    std::vector<std::string> v{{'a', 'b'}, std::string(2, 'c')};
+    std::cout << s1 << s2 << s3 << s4 << s5 << s6.size() << v[0] << v[1] << '\n';
+}
+)cpp");
+}
+
+TEST(new_with_parentheses_and_braces) {
+    like_gpp("new_with_parentheses_and_braces",
+             R"cpp(#include <iostream>
+#include <memory>
+#include <string>
+#include <vector>
+struct P {
+    int x, y;
+};
+int main() {
+    std::string* a = new std::string(3, 'n');
+    std::string* b = new std::string{'h', 'i'};
+    std::vector<int>* c = new std::vector<int>(3, 7);
+    std::vector<int>* d = new std::vector<int>{3, 7};
+    P* p = new P{1, 2};
+    P* q = new P();
+    alignas(std::string) unsigned char buf[sizeof(std::string)];
+    std::string* e = new (static_cast<void*>(buf)) std::string(2, 'z');
+    std::cout << *a << *b << c->size() << d->size() << p->x << p->y << q->x << *e << '\n';
+    using std::string;
+    e->~string();
+    delete a;
+    delete b;
+    delete c;
+    delete d;
+    delete p;
+    delete q;
+    auto u = std::make_unique<std::string>(4, 'u');
+    std::cout << *u << '\n';
+}
+)cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

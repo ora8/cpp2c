@@ -457,6 +457,7 @@ struct Subst {
             r->bop = e.bop;
             r->has_bop = e.has_bop;
             r->has_targs = e.has_targs;
+            r->brace = e.brace;
             r->targs = s.targs(e.targs);
             if (e.a) r->a = visit_expr(*e.a);
             if (e.b) r->b = visit_expr(*e.b);

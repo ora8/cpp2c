@@ -21,6 +21,7 @@
 #pragma once
 
 #include <bits/hash>
+#include <initializer_list>
 
 /// `string_view` of <string_view> (it marks itself with `__is_string_view`)
 template <typename V>
@@ -46,6 +47,11 @@ public:
         set_size(n);
     }
     string(const string& other) { assign_chars(other.buf(), other.size()); }
+    /// `std::string{'a', 'b'}`: the characters (braces prefer this to `string(n, c)`, as in C++)
+    string(initializer_list<char> chars) {
+        init(0);
+        for (char c : chars) push_back(c);
+    }
     /// the characters of `[first, last)` (iterators: a part of `views::split`, a list)
     template <typename It>
         requires requires(It i) {

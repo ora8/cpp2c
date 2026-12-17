@@ -3082,6 +3082,7 @@ private:
                 e->args = call_args();
             } else if (at(P::LBrace)) {
                 e->flag = true;
+                e->brace = true;
                 e->args = brace_list();
             }
             return e;

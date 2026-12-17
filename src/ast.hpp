@@ -204,6 +204,7 @@ struct Expr {
     bool flag = false;
     bool has_bop = false;
     bool has_targs = false;
+    bool brace = false;  // New: `new T{...}` (not `new T(...)`)
 
     /// The type, or an empty AType (`Void`) if none is set.
     const AType& type() const {

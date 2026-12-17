@@ -1,0 +1,884 @@
+// <ranges> of cpp2c, part 2: `std::views::chunk`, `slide`, `join`, `split`, `stride`,
+// `adjacent<N>`/`pairwise` and `adjacent_transform<N>`/`pairwise_transform` (included by
+// <ranges> at its end; it uses everything above it there).
+#pragma once
+
+namespace ranges {
+
+// ----- chunk_view ------------------------------------------------------------------
+
+/// Can the range be read twice from a copy of an iterator (a forward range)? Not a generator
+/// (`std::generator` is an input range), nor a view of one.
+template <typename It>
+struct __multipass {
+    static constexpr bool value = true;
+};
+template <typename T>
+struct __multipass<__generator_iterator<T>> {
+    static constexpr bool value = false;
+};
+template <typename It, typename S, typename P>
+struct __multipass<__filter_iterator<It, S, P>> {
+    static constexpr bool value = __multipass<It>::value;
+};
+template <typename It, typename S, typename F>
+struct __multipass<__transform_iterator<It, S, F>> {
+    static constexpr bool value = __multipass<It>::value;
+};
+template <typename It, typename S>
+struct __multipass<__take_iterator<It, S>> {
+    static constexpr bool value = __multipass<It>::value;
+};
+template <typename It, typename S>
+struct __multipass<__enumerate_iterator<It, S>> {
+    static constexpr bool value = __multipass<It>::value;
+};
+
+/// one chunk: up to `n` elements from `first` (the elements themselves, through references)
+template <typename It, typename S>
+class __chunk_range {
+public:
+    using iterator = __take_iterator<It, S>;
+    using sentinel = __take_sentinel;
+
+    __chunk_range() : first_(), end_(), n_(0) {}
+    __chunk_range(It first, S end, long n) : first_(first), end_(end), n_(n) {}
+    iterator begin() const { return iterator(first_, end_, n_); }
+    __take_sentinel end() const { return __take_sentinel(); }
+    unsigned long size() const {
+        unsigned long k = 0;
+        for (iterator it = begin(); it != end(); ++it) ++k;
+        return k;
+    }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    typename __iter_reference<It>::type front() const { return *first_; }
+    typename __iter_reference<It>::type operator[](long i) const {
+        It it = first_;
+        for (long k = 0; k < i; ++k) ++it;
+        return *it;
+    }
+
+private:
+    It first_;
+    S end_;
+    long n_;
+};
+
+/// `*it` is the next chunk; `++it` steps over it
+template <typename It, typename S>
+class __chunk_iterator {
+public:
+    using reference = __chunk_range<It, S>;
+    using value_type = __chunk_range<It, S>;
+    using difference_type = long;
+
+    __chunk_iterator() : cur_(), end_(), n_(1) {}
+    __chunk_iterator(It cur, S end, long n) : cur_(cur), end_(end), n_(n) {}
+
+    reference operator*() const { return reference(cur_, end_, n_); }
+    __chunk_iterator& operator++() {
+        for (long k = 0; k < n_ && !(cur_ == end_); ++k) ++cur_;
+        return *this;
+    }
+    void operator++(int) { ++*this; }
+    bool operator==(const __chunk_iterator& other) const { return cur_ == other.cur_; }
+    bool operator!=(const __chunk_iterator& other) const { return !(cur_ == other.cur_); }
+    bool operator==(__chunk_sentinel) const { return cur_ == end_; }
+    bool operator!=(__chunk_sentinel) const { return !(cur_ == end_); }
+
+private:
+    It cur_;
+    S end_;
+    long n_;
+};
+
+/// `std::ranges::chunk_view` (C++23): the elements of `V` (a `ref_view` or an `owning_view`)
+/// in chunks of `n`, the last one shorter if they do not come out even
+template <typename V>
+class chunk_view {
+public:
+    using iterator = __chunk_iterator<typename V::iterator, typename V::sentinel>;
+    using sentinel = __chunk_sentinel;
+
+    static_assert(__multipass<typename V::iterator>::value,
+                  "cpp2c: `std::views::chunk` of a generator (an input range) is not supported");
+
+    chunk_view(V base, long n) : base_(move(base)), n_(n < 1 ? 1 : n) {}
+    iterator begin() const { return iterator(base_.begin(), base_.end(), n_); }
+    __chunk_sentinel end() const { return __chunk_sentinel(); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    /// the number of chunks (counted)
+    unsigned long size() const {
+        unsigned long k = 0;
+        for (iterator it = begin(); it != end(); ++it) ++k;
+        return k;
+    }
+
+private:
+    V base_;
+    long n_;
+};
+
+/// `views::chunk(n)`: applied with `r | views::chunk(n)` (a template, as `__take_closure`)
+template <typename N>
+struct __chunk_closure {
+    N n;
+};
+
+namespace views {
+template <typename R>
+chunk_view<ref_view<R>> chunk(R& r, long n) {
+    return chunk_view<ref_view<R>>(ref_view<R>(r), n);
+}
+template <typename R>
+chunk_view<owning_view<R>> chunk(R&& r, long n) {
+    return chunk_view<owning_view<R>>(owning_view<R>(move(r)), n);
+}
+inline __chunk_closure<long> chunk(long n) {
+    return __chunk_closure<long>{n};
+}
+}  // namespace views
+// ----- slide_view ------------------------------------------------------------------
+
+/// `*it` is the window of `n` elements from the current one; `ahead_` is at its last element,
+/// so the windows end when it reaches the end of the range
+template <typename It, typename S>
+class __slide_iterator {
+public:
+    using reference = __chunk_range<It, S>;
+    using value_type = __chunk_range<It, S>;
+    using difference_type = long;
+
+    __slide_iterator() : cur_(), ahead_(), end_(), n_(1) {}
+    __slide_iterator(It cur, S end, long n) : cur_(cur), ahead_(cur), end_(end), n_(n) {
+        for (long k = 1; k < n_ && !(ahead_ == end_); ++k) ++ahead_;
+    }
+
+    reference operator*() const { return reference(cur_, end_, n_); }
+    __slide_iterator& operator++() {
+        ++cur_;
+        ++ahead_;
+        return *this;
+    }
+    void operator++(int) { ++*this; }
+    __slide_iterator& operator--() {
+        --cur_;
+        --ahead_;
+        return *this;
+    }
+    bool operator==(const __slide_iterator& other) const { return cur_ == other.cur_; }
+    bool operator!=(const __slide_iterator& other) const { return !(cur_ == other.cur_); }
+    bool operator==(__slide_sentinel) const { return ahead_ == end_; }
+    bool operator!=(__slide_sentinel) const { return !(ahead_ == end_); }
+
+private:
+    It cur_;
+    It ahead_;
+    S end_;
+    long n_;
+};
+
+/// `std::ranges::slide_view` (C++23): the windows of `n` consecutive elements of `V` (a
+/// `ref_view` or an `owning_view`): `[x0 .. x(n-1)], [x1 .. xn], ...`, none if it has fewer
+template <typename V>
+class slide_view {
+public:
+    using iterator = __slide_iterator<typename V::iterator, typename V::sentinel>;
+    using sentinel = __slide_sentinel;
+
+    static_assert(__multipass<typename V::iterator>::value,
+                  "cpp2c: `std::views::slide` of a generator (an input range) is not supported");
+
+    slide_view(V base, long n) : base_(move(base)), n_(n < 1 ? 1 : n) {}
+    iterator begin() const { return iterator(base_.begin(), base_.end(), n_); }
+    __slide_sentinel end() const { return __slide_sentinel(); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    /// the number of windows (counted)
+    unsigned long size() const {
+        unsigned long k = 0;
+        for (iterator it = begin(); it != end(); ++it) ++k;
+        return k;
+    }
+
+private:
+    V base_;
+    long n_;
+};
+
+/// `views::slide(n)`: applied with `r | views::slide(n)` (a template, as `__take_closure`)
+template <typename N>
+struct __slide_closure {
+    N n;
+};
+
+namespace views {
+template <typename R>
+slide_view<ref_view<R>> slide(R& r, long n) {
+    return slide_view<ref_view<R>>(ref_view<R>(r), n);
+}
+template <typename R>
+slide_view<owning_view<R>> slide(R&& r, long n) {
+    return slide_view<owning_view<R>>(owning_view<R>(move(r)), n);
+}
+inline __slide_closure<long> slide(long n) {
+    return __slide_closure<long>{n};
+}
+}  // namespace views
+// ----- join_view -------------------------------------------------------------------
+
+/// the elements of the inner ranges one after the other; an inner range that is a value (of
+/// `transform` or `chunk`) is kept in the view while its elements are read (`cache`)
+template <typename OIt, typename OS>
+class __join_iterator {
+public:
+    using outer_reference = typename __iter_reference<OIt>::type;
+    using cache_type = remove_cvref_t<outer_reference>;
+    // from the expression, so that a `const` inner range gives `const` iterators
+    using inner_iterator = decltype((*__declval<OIt>()).begin());
+    using inner_sentinel = decltype((*__declval<OIt>()).end());
+    using reference = typename __iter_reference<inner_iterator>::type;
+    using value_type = remove_cvref_t<reference>;
+    using difference_type = long;
+
+    __join_iterator() : outer_(), oend_(), inner_(), iend_(), cache_(nullptr) {}
+    __join_iterator(OIt outer, OS oend, cache_type* cache)
+        : outer_(outer), oend_(oend), inner_(), iend_(), cache_(cache) {
+        satisfy();
+    }
+
+    reference operator*() const { return *inner_; }
+    __join_iterator& operator++() {
+        ++inner_;
+        if (inner_ == iend_) {
+            ++outer_;
+            satisfy();
+        }
+        return *this;
+    }
+    void operator++(int) { ++*this; }
+    bool operator==(const __join_iterator& other) const {
+        return outer_ == other.outer_ && (outer_ == oend_ || inner_ == other.inner_);
+    }
+    bool operator!=(const __join_iterator& other) const { return !(*this == other); }
+    bool operator==(__join_sentinel) const { return outer_ == oend_; }
+    bool operator!=(__join_sentinel) const { return !(outer_ == oend_); }
+
+private:
+    /// to the first element of the next inner range that is not empty (or to the end)
+    void satisfy() {
+        while (!(outer_ == oend_)) {
+            if constexpr (is_reference_v<outer_reference>) {
+                auto& in = *outer_;
+                inner_ = in.begin();
+                iend_ = in.end();
+            } else {
+                *cache_ = *outer_;
+                inner_ = cache_->begin();
+                iend_ = cache_->end();
+            }
+            if (!(inner_ == iend_)) return;
+            ++outer_;
+        }
+    }
+
+    OIt outer_;
+    OS oend_;
+    inner_iterator inner_;
+    inner_sentinel iend_;
+    cache_type* cache_;
+};
+
+/// `std::ranges::join_view`: the elements of the ranges in `V` (a `ref_view` or an
+/// `owning_view`) one after the other
+template <typename V>
+class join_view {
+public:
+    using iterator = __join_iterator<typename V::iterator, typename V::sentinel>;
+    using sentinel = __join_sentinel;
+
+    join_view(V base) : base_(move(base)), cache_() {}
+    iterator begin() const { return iterator(base_.begin(), base_.end(), &cache_); }
+    __join_sentinel end() const { return __join_sentinel(); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+
+private:
+    V base_;
+    // the current inner range if it is a value
+    mutable remove_cvref_t<typename __iter_reference<typename V::iterator>::type> cache_;
+};
+
+/// `views::join`: an object, as `views::reverse`
+template <typename D>
+struct __join_fn {
+    template <typename R>
+    join_view<ref_view<R>> operator()(R& r) const {
+        return join_view<ref_view<R>>(ref_view<R>(r));
+    }
+    template <typename R>
+    join_view<owning_view<R>> operator()(R&& r) const {
+        return join_view<owning_view<R>>(owning_view<R>(move(r)));
+    }
+};
+
+namespace views {
+inline constexpr __join_fn<void> join{};
+}  // namespace views
+// ----- split_view ------------------------------------------------------------------
+
+/// a part of a `split_view`: the elements of `[first, last)` themselves
+template <typename It>
+class __split_range {
+public:
+    using iterator = It;
+    using sentinel = It;
+
+    __split_range() : first_(), last_() {}
+    __split_range(It first, It last) : first_(first), last_(last) {}
+    It begin() const { return first_; }
+    It end() const { return last_; }
+    bool empty() const { return first_ == last_; }
+    explicit operator bool() const { return !empty(); }
+    unsigned long size() const {
+        unsigned long k = 0;
+        for (It it = first_; it != last_; ++it) ++k;
+        return k;
+    }
+    typename __iter_reference<It>::type front() const { return *first_; }
+    typename __iter_reference<It>::type operator[](long i) const {
+        It it = first_;
+        for (long k = 0; k < i; ++k) ++it;
+        return *it;
+    }
+
+private:
+    It first_;
+    It last_;
+};
+
+/// Is the pattern of `split` a range (`", "sv`, a string, a vector) or a single element?
+template <typename P>
+concept __split_range_pattern = requires(const P& p) {
+    p.begin();
+    p.end();
+};
+
+/// the parts between the matches of the pattern (as libstdc++: a pattern at the end gives
+/// one more empty part; an empty pattern splits after each element)
+template <typename It, typename S, typename P>
+class __split_iterator {
+public:
+    using reference = __split_range<It>;
+    using value_type = __split_range<It>;
+    using difference_type = long;
+
+    __split_iterator() : cur_(), mb_(), me_(), end_(), pat_(nullptr), trailing_(false) {}
+    __split_iterator(It cur, S end, const P* pat)
+        : cur_(cur), mb_(), me_(), end_(end), pat_(pat), trailing_(false) {
+        find_next(cur_);
+    }
+
+    reference operator*() const { return reference(cur_, mb_); }
+    __split_iterator& operator++() {
+        cur_ = mb_;
+        if (!(cur_ == end_)) {
+            cur_ = me_;
+            if (cur_ == end_) {  // a match at the end: one more, empty part
+                trailing_ = true;
+                mb_ = cur_;
+                me_ = cur_;
+            } else {
+                find_next(cur_);
+            }
+        } else {
+            trailing_ = false;
+        }
+        return *this;
+    }
+    void operator++(int) { ++*this; }
+    bool operator==(const __split_iterator& other) const {
+        return cur_ == other.cur_ && trailing_ == other.trailing_;
+    }
+    bool operator!=(const __split_iterator& other) const { return !(*this == other); }
+    bool operator==(__split_sentinel) const { return cur_ == end_ && !trailing_; }
+    bool operator!=(__split_sentinel) const { return !(cur_ == end_ && !trailing_); }
+
+private:
+    /// the next match from `it`: `[mb_, me_)`, `mb_ == me_` at the end if there is none
+    void find_next(It it) {
+        if constexpr (__split_range_pattern<P>) {
+            bool empty_pat = !(pat_->begin() != pat_->end());
+            for (;; ++it) {
+                if (it == end_) {
+                    mb_ = it;
+                    me_ = it;
+                    return;
+                }
+                It a = it;
+                auto p = pat_->begin();
+                while (p != pat_->end() && !(a == end_) && *a == *p) {
+                    ++a;
+                    ++p;
+                }
+                if (!(p != pat_->end())) {  // found
+                    mb_ = it;
+                    me_ = a;
+                    if (empty_pat) {  // an empty match after one element
+                        ++mb_;
+                        ++me_;
+                    }
+                    return;
+                }
+            }
+        } else {
+            for (; !(it == end_); ++it) {
+                if (*it == *pat_) {
+                    mb_ = it;
+                    me_ = it;
+                    ++me_;
+                    return;
+                }
+            }
+            mb_ = it;
+            me_ = it;
+        }
+    }
+
+    It cur_;
+    It mb_;
+    It me_;
+    S end_;
+    const P* pat_;
+    bool trailing_;
+};
+
+/// `std::ranges::split_view`: the parts of `V` (a `ref_view` or an `owning_view`) between
+/// the matches of the pattern `P` (an element, or a range of them)
+template <typename V, typename P>
+class split_view {
+public:
+    using iterator = __split_iterator<typename V::iterator, typename V::sentinel, P>;
+    using sentinel = __split_sentinel;
+
+    static_assert(__multipass<typename V::iterator>::value,
+                  "cpp2c: `std::views::split` of a generator (an input range) is not supported");
+
+    split_view(V base, P pattern) : base_(move(base)), pattern_(pattern) {}
+    iterator begin() const { return iterator(base_.begin(), base_.end(), &pattern_); }
+    __split_sentinel end() const { return __split_sentinel(); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+
+private:
+    V base_;
+    P pattern_;
+};
+
+/// `views::split(pattern)`: applied with `r | views::split(pattern)`
+template <typename P>
+struct __split_closure {
+    P pattern;
+};
+
+namespace views {
+template <typename R, typename P>
+split_view<ref_view<R>, P> split(R& r, P pattern) {
+    return split_view<ref_view<R>, P>(ref_view<R>(r), pattern);
+}
+template <typename R, typename P>
+split_view<owning_view<R>, P> split(R&& r, P pattern) {
+    return split_view<owning_view<R>, P>(owning_view<R>(move(r)), pattern);
+}
+template <typename P>
+__split_closure<P> split(P pattern) {
+    return __split_closure<P>{pattern};
+}
+}  // namespace views
+// ----- stride_view -----------------------------------------------------------------
+
+/// every `n`-th element: `++` steps `n` elements (or to the end; `missing_` counts the steps
+/// that were left, so that `--` comes back to the last element, as in libstdc++)
+template <typename It, typename S>
+class __stride_iterator {
+public:
+    using reference = typename __iter_reference<It>::type;
+    using value_type = remove_cvref_t<reference>;
+    using difference_type = long;
+
+    __stride_iterator() : cur_(), end_(), n_(1), missing_(0) {}
+    __stride_iterator(It cur, S end, long n) : cur_(cur), end_(end), n_(n), missing_(0) {}
+
+    reference operator*() const { return *cur_; }
+    __stride_iterator& operator++() {
+        missing_ = n_;
+        while (missing_ > 0 && !(cur_ == end_)) {
+            ++cur_;
+            --missing_;
+        }
+        return *this;
+    }
+    void operator++(int) { ++*this; }
+    __stride_iterator& operator--() {
+        for (long k = 0; k < n_ - missing_; ++k) --cur_;
+        missing_ = 0;
+        return *this;
+    }
+    bool operator==(const __stride_iterator& other) const { return cur_ == other.cur_; }
+    bool operator!=(const __stride_iterator& other) const { return !(cur_ == other.cur_); }
+    bool operator==(__stride_sentinel) const { return cur_ == end_; }
+    bool operator!=(__stride_sentinel) const { return !(cur_ == end_); }
+    It base() const { return cur_; }
+
+private:
+    It cur_;
+    S end_;
+    long n_;
+    long missing_;
+};
+
+/// `std::ranges::stride_view` (C++23): every `n`-th element of `V` (a `ref_view` or an
+/// `owning_view`), from the first: `x0, xn, x2n, ...`
+template <typename V>
+class stride_view {
+public:
+    using iterator = __stride_iterator<typename V::iterator, typename V::sentinel>;
+    using sentinel = __stride_sentinel;
+
+    stride_view(V base, long n) : base_(move(base)), n_(n < 1 ? 1 : n) {}
+    iterator begin() const { return iterator(base_.begin(), base_.end(), n_); }
+    __stride_sentinel end() const { return __stride_sentinel(); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    long stride() const { return n_; }
+    /// the number of elements (counted; use it for ranges with a size, as in C++)
+    unsigned long size() const {
+        unsigned long k = 0;
+        for (iterator it = begin(); it != end(); ++it) ++k;
+        return k;
+    }
+
+private:
+    V base_;
+    long n_;
+};
+
+/// `views::stride(n)`: applied with `r | views::stride(n)` (a template, as `__take_closure`)
+template <typename N>
+struct __stride_closure {
+    N n;
+};
+
+namespace views {
+template <typename R>
+stride_view<ref_view<R>> stride(R& r, long n) {
+    return stride_view<ref_view<R>>(ref_view<R>(r), n);
+}
+template <typename R>
+stride_view<owning_view<R>> stride(R&& r, long n) {
+    return stride_view<owning_view<R>>(owning_view<R>(move(r)), n);
+}
+inline __stride_closure<long> stride(long n) {
+    return __stride_closure<long>{n};
+}
+}  // namespace views
+// ----- adjacent_view ---------------------------------------------------------------
+
+/// `__tstore<R, Ts...>` of an element (a reference stays one) and the following ones
+template <typename R, typename... Ts>
+__tstore<R, Ts...> __tstore_cons(R x, const __tstore<Ts...>& rest) {
+    return __tstore<R, Ts...>(__tuple_exact(), x, rest);
+}
+/// the tuple of the elements of a `__tstore`
+template <typename... Ts>
+tuple<Ts...> __tuple_of(const __tstore<Ts...>& s) {
+    return tuple<Ts...>(__tuple_exact(), s);
+}
+
+/// `N` iterators to consecutive elements (the window of an `adjacent_view`)
+template <typename It, typename S, size_t N>
+struct __adjacent_state {
+    using reference = typename __iter_reference<It>::type;
+    It it;
+    __adjacent_state<It, S, N - 1> rest;
+
+    __adjacent_state() : it(), rest() {}
+    /// from `first`; the later iterators stop at `end` if there are fewer than `N` elements
+    __adjacent_state(It first, S end) : it(first), rest(__step(first, end), end) {}
+    static It __step(It i, S end) {
+        if (!(i == end)) ++i;
+        return i;
+    }
+    It last() const { return rest.last(); }
+    void next() {
+        ++it;
+        rest.next();
+    }
+    void prev() {
+        --it;
+        rest.prev();
+    }
+    auto deref() const { return __tstore_cons<reference>(*it, rest.deref()); }
+};
+template <typename It, typename S>
+struct __adjacent_state<It, S, 1> {
+    using reference = typename __iter_reference<It>::type;
+    It it;
+
+    __adjacent_state() : it() {}
+    __adjacent_state(It first, S) : it(first) {}
+    It last() const { return it; }
+    void next() { ++it; }
+    void prev() { --it; }
+    __tstore<reference> deref() const { return __tstore<reference>(__tuple_exact(), *it, __tstore<>()); }
+};
+
+/// `*it` is `tuple<T&, T&, ...>` of `N` consecutive elements
+template <typename It, typename S, size_t N>
+class __adjacent_iterator {
+public:
+    using reference = decltype(__tuple_of(__declval<__adjacent_state<It, S, N>>().deref()));
+    using value_type = reference;
+    using difference_type = long;
+
+    __adjacent_iterator() : s_(), end_() {}
+    __adjacent_iterator(It first, S end) : s_(first, end), end_(end) {}
+
+    reference operator*() const { return __tuple_of(s_.deref()); }
+    __adjacent_iterator& operator++() {
+        s_.next();
+        return *this;
+    }
+    void operator++(int) { s_.next(); }
+    __adjacent_iterator& operator--() {
+        s_.prev();
+        return *this;
+    }
+    bool operator==(const __adjacent_iterator& other) const { return s_.it == other.s_.it; }
+    bool operator!=(const __adjacent_iterator& other) const { return !(s_.it == other.s_.it); }
+    /// the window ends when its last element is at the end of the range
+    bool operator==(__adjacent_sentinel) const { return s_.last() == end_; }
+    bool operator!=(__adjacent_sentinel) const { return !(s_.last() == end_); }
+
+private:
+    __adjacent_state<It, S, N> s_;
+    S end_;
+};
+
+/// `std::ranges::adjacent_view` (C++23): the windows of `N` consecutive elements of `V` (a
+/// `ref_view` or an `owning_view`) as tuples, none if it has fewer
+template <typename V, size_t N>
+class adjacent_view {
+public:
+    using iterator = __adjacent_iterator<typename V::iterator, typename V::sentinel, N>;
+    using sentinel = __adjacent_sentinel;
+
+    static_assert(N > 0, "cpp2c: `std::views::adjacent<0>` is not supported");
+    static_assert(__multipass<typename V::iterator>::value,
+                  "cpp2c: `std::views::adjacent` of a generator (an input range) is not supported");
+
+    adjacent_view(V base) : base_(move(base)) {}
+    iterator begin() const { return iterator(base_.begin(), base_.end()); }
+    __adjacent_sentinel end() const { return __adjacent_sentinel(); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    /// the number of windows (counted)
+    unsigned long size() const {
+        unsigned long k = 0;
+        for (iterator it = begin(); it != end(); ++it) ++k;
+        return k;
+    }
+
+private:
+    V base_;
+};
+
+/// `views::adjacent<N>`: an object, as `views::reverse`
+template <size_t N>
+struct __adjacent_fn {
+    template <typename R>
+    adjacent_view<ref_view<R>, N> operator()(R& r) const {
+        return adjacent_view<ref_view<R>, N>(ref_view<R>(r));
+    }
+    template <typename R>
+    adjacent_view<owning_view<R>, N> operator()(R&& r) const {
+        return adjacent_view<owning_view<R>, N>(owning_view<R>(move(r)));
+    }
+};
+
+namespace views {
+template <size_t N>
+inline constexpr __adjacent_fn<N> adjacent{};
+inline constexpr __adjacent_fn<2> pairwise{};
+}  // namespace views
+// ----- adjacent_transform_view -----------------------------------------------------
+
+/// `*it` is `f(x0, x1, ...)` of the window of `N` consecutive elements
+template <typename It, typename S, typename F, size_t N>
+class __adjacent_transform_iterator {
+public:
+    using store = decltype(__declval<__adjacent_state<It, S, N>>().deref());
+    using reference = decltype(__declval<store>().call(*__declval<const F*>()));
+    using value_type = remove_cvref_t<reference>;
+    using difference_type = long;
+
+    __adjacent_transform_iterator() : s_(), end_(), f_(nullptr) {}
+    __adjacent_transform_iterator(It first, S end, const F* f) : s_(first, end), end_(end), f_(f) {}
+
+    reference operator*() const {
+        store elems = s_.deref();
+        return elems.call(*f_);
+    }
+    __adjacent_transform_iterator& operator++() {
+        s_.next();
+        return *this;
+    }
+    void operator++(int) { s_.next(); }
+    __adjacent_transform_iterator& operator--() {
+        s_.prev();
+        return *this;
+    }
+    bool operator==(const __adjacent_transform_iterator& other) const { return s_.it == other.s_.it; }
+    bool operator!=(const __adjacent_transform_iterator& other) const { return !(s_.it == other.s_.it); }
+    bool operator==(__adjacent_sentinel) const { return s_.last() == end_; }
+    bool operator!=(__adjacent_sentinel) const { return !(s_.last() == end_); }
+
+private:
+    __adjacent_state<It, S, N> s_;
+    S end_;
+    const F* f_;
+};
+
+/// `std::ranges::adjacent_transform_view` (C++23): `f(x0, ..., x(N-1))`, `f(x1, ..., xN)`, ...
+/// of the windows of `N` consecutive elements of `V` (a `ref_view` or an `owning_view`)
+template <typename V, typename F, size_t N>
+class adjacent_transform_view {
+public:
+    using iterator = __adjacent_transform_iterator<typename V::iterator, typename V::sentinel, F, N>;
+    using sentinel = __adjacent_sentinel;
+
+    static_assert(N > 0, "cpp2c: `std::views::adjacent_transform<0>` is not supported");
+    static_assert(__multipass<typename V::iterator>::value,
+                  "cpp2c: `std::views::adjacent_transform` of a generator (an input range) is not supported");
+
+    adjacent_transform_view(V base, F f) : base_(move(base)), f_(f) {}
+    iterator begin() const { return iterator(base_.begin(), base_.end(), &f_); }
+    __adjacent_sentinel end() const { return __adjacent_sentinel(); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    /// the number of windows (counted)
+    unsigned long size() const {
+        unsigned long k = 0;
+        for (iterator it = begin(); it != end(); ++it) ++k;
+        return k;
+    }
+
+private:
+    V base_;
+    F f_;
+};
+
+/// `views::adjacent_transform<N>(f)`: applied with `r | views::adjacent_transform<N>(f)`
+template <size_t N, typename F>
+struct __adjacent_transform_closure {
+    F f;
+};
+
+/// `views::adjacent_transform<N>`: an object, called with the range and `f` or with `f` alone
+template <size_t N>
+struct __adjacent_transform_fn {
+    template <typename R, typename F>
+    adjacent_transform_view<ref_view<R>, F, N> operator()(R& r, F f) const {
+        return adjacent_transform_view<ref_view<R>, F, N>(ref_view<R>(r), f);
+    }
+    template <typename R, typename F>
+    adjacent_transform_view<owning_view<R>, F, N> operator()(R&& r, F f) const {
+        return adjacent_transform_view<owning_view<R>, F, N>(owning_view<R>(move(r)), f);
+    }
+    template <typename F>
+    __adjacent_transform_closure<N, F> operator()(F f) const {
+        return __adjacent_transform_closure<N, F>{f};
+    }
+};
+
+namespace views {
+template <size_t N>
+inline constexpr __adjacent_transform_fn<N> adjacent_transform{};
+inline constexpr __adjacent_transform_fn<2> pairwise_transform{};
+}  // namespace views
+}  // namespace ranges
+
+/// `r | std::views::chunk(n)`
+template <typename R, typename N>
+ranges::chunk_view<ranges::ref_view<R>> operator|(R& r, ranges::__chunk_closure<N> c) {
+    return ranges::chunk_view<ranges::ref_view<R>>(ranges::ref_view<R>(r), c.n);
+}
+template <typename R, typename N>
+ranges::chunk_view<ranges::owning_view<R>> operator|(R&& r, ranges::__chunk_closure<N> c) {
+    return ranges::chunk_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)), c.n);
+}
+
+/// `r | std::views::slide(n)`
+template <typename R, typename N>
+ranges::slide_view<ranges::ref_view<R>> operator|(R& r, ranges::__slide_closure<N> c) {
+    return ranges::slide_view<ranges::ref_view<R>>(ranges::ref_view<R>(r), c.n);
+}
+template <typename R, typename N>
+ranges::slide_view<ranges::owning_view<R>> operator|(R&& r, ranges::__slide_closure<N> c) {
+    return ranges::slide_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)), c.n);
+}
+
+/// `r | std::views::join`
+template <typename R, typename D>
+ranges::join_view<ranges::ref_view<R>> operator|(R& r, const ranges::__join_fn<D>&) {
+    return ranges::join_view<ranges::ref_view<R>>(ranges::ref_view<R>(r));
+}
+template <typename R, typename D>
+ranges::join_view<ranges::owning_view<R>> operator|(R&& r, const ranges::__join_fn<D>&) {
+    return ranges::join_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)));
+}
+
+/// `r | std::views::split(pattern)`
+template <typename R, typename P>
+ranges::split_view<ranges::ref_view<R>, P> operator|(R& r, const ranges::__split_closure<P>& c) {
+    return ranges::split_view<ranges::ref_view<R>, P>(ranges::ref_view<R>(r), c.pattern);
+}
+template <typename R, typename P>
+ranges::split_view<ranges::owning_view<R>, P> operator|(R&& r, const ranges::__split_closure<P>& c) {
+    return ranges::split_view<ranges::owning_view<R>, P>(ranges::owning_view<R>(move(r)), c.pattern);
+}
+
+/// `r | std::views::stride(n)`
+template <typename R, typename N>
+ranges::stride_view<ranges::ref_view<R>> operator|(R& r, ranges::__stride_closure<N> c) {
+    return ranges::stride_view<ranges::ref_view<R>>(ranges::ref_view<R>(r), c.n);
+}
+template <typename R, typename N>
+ranges::stride_view<ranges::owning_view<R>> operator|(R&& r, ranges::__stride_closure<N> c) {
+    return ranges::stride_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)), c.n);
+}
+
+/// `r | std::views::adjacent<N>`, `r | std::views::pairwise`
+template <typename R, size_t N>
+ranges::adjacent_view<ranges::ref_view<R>, N> operator|(R& r, const ranges::__adjacent_fn<N>&) {
+    return ranges::adjacent_view<ranges::ref_view<R>, N>(ranges::ref_view<R>(r));
+}
+template <typename R, size_t N>
+ranges::adjacent_view<ranges::owning_view<R>, N> operator|(R&& r, const ranges::__adjacent_fn<N>&) {
+    return ranges::adjacent_view<ranges::owning_view<R>, N>(ranges::owning_view<R>(move(r)));
+}
+
+/// `r | std::views::adjacent_transform<N>(f)`, `r | std::views::pairwise_transform(f)`
+template <typename R, size_t N, typename F>
+ranges::adjacent_transform_view<ranges::ref_view<R>, F, N> operator|(
+    R& r, const ranges::__adjacent_transform_closure<N, F>& c) {
+    return ranges::adjacent_transform_view<ranges::ref_view<R>, F, N>(ranges::ref_view<R>(r), c.f);
+}
+template <typename R, size_t N, typename F>
+ranges::adjacent_transform_view<ranges::owning_view<R>, F, N> operator|(
+    R&& r, const ranges::__adjacent_transform_closure<N, F>& c) {
+    return ranges::adjacent_transform_view<ranges::owning_view<R>, F, N>(ranges::owning_view<R>(move(r)),
+                                                                         c.f);
+}
