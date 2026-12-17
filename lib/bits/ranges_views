@@ -1,6 +1,6 @@
 // <ranges> of cpp2c, part 2: `std::views::chunk`, `slide`, `join`, `split`, `stride`,
 // `adjacent<N>`/`pairwise`, `adjacent_transform<N>`/`pairwise_transform` and
-// `cartesian_product`, `chunk_by`, `as_rvalue` and `concat` (C++26) (included by
+// `cartesian_product`, `chunk_by`, `as_rvalue`, `as_const` and `concat` (C++26) (included by
 // <ranges> at its end; it uses everything above it there).
 #pragma once
 
@@ -1383,6 +1383,111 @@ struct __as_rvalue_fn {
 namespace views {
 inline constexpr __as_rvalue_fn<void> as_rvalue{};
 }  // namespace views
+// ----- as_const_view ----------------------------------------------------------------
+
+template <typename V>
+class as_const_view;
+template <typename V>
+struct __range_sentinel<as_const_view<V>> {
+    using type = __as_rvalue_sentinel<typename V::sentinel>;  // the end of the range, as there
+};
+
+/// `const T&` of an element `T&`, `const T&&` of `T&&`; a value stays a value
+template <typename R>
+struct __const_reference {
+    using type = R;
+};
+template <typename T>
+struct __const_reference<T&> {
+    using type = const T&;
+};
+template <typename T>
+struct __const_reference<T&&> {
+    using type = const T&&;
+};
+
+/// `*it` is the element as `const`: it can be read, not changed
+template <typename It>
+class __as_const_iterator {
+public:
+    using reference = typename __const_reference<typename __iter_reference<It>::type>::type;
+    using value_type = remove_cvref_t<reference>;
+    using difference_type = long;
+
+    __as_const_iterator() : it_() {}
+    explicit __as_const_iterator(It it) : it_(it) {}
+
+    reference operator*() const { return *it_; }
+    __as_const_iterator& operator++() {
+        ++it_;
+        return *this;
+    }
+    void operator++(int) { ++it_; }
+    __as_const_iterator& operator--() {
+        --it_;
+        return *this;
+    }
+    __as_const_iterator operator--(int) {
+        __as_const_iterator old = *this;
+        --it_;
+        return old;
+    }
+    bool operator==(const __as_const_iterator& other) const { return it_ == other.it_; }
+    bool operator!=(const __as_const_iterator& other) const { return !(it_ == other.it_); }
+    template <typename S>
+    bool operator==(const __as_rvalue_sentinel<S>& s) const {
+        return it_ == s.end;
+    }
+    template <typename S>
+    bool operator!=(const __as_rvalue_sentinel<S>& s) const {
+        return !(it_ == s.end);
+    }
+
+private:
+    It it_;
+};
+
+/// `std::ranges::as_const_view` (C++23): the elements of `V` (a `ref_view` or an
+/// `owning_view`) as `const`, so that they cannot be changed through the view
+template <typename V>
+class as_const_view {
+public:
+    using iterator = __as_const_iterator<typename V::iterator>;
+    using sentinel = __as_rvalue_sentinel<typename V::sentinel>;
+
+    as_const_view(V base) : base_(move(base)) {}
+    iterator begin() const { return iterator(base_.begin()); }
+    sentinel end() const { return sentinel{base_.end()}; }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    /// the number of elements (counted)
+    unsigned long size() const {
+        unsigned long k = 0;
+        for (iterator it = begin(); it != end(); ++it) ++k;
+        return k;
+    }
+
+private:
+    V base_;
+};
+
+/// `views::as_const`: an object, called as `views::as_const(r)` or applied with
+/// `r | views::as_const`
+template <typename D>
+struct __as_const_fn {
+    template <typename R>
+    as_const_view<ref_view<R>> operator()(R& r) const {
+        return as_const_view<ref_view<R>>(ref_view<R>(r));
+    }
+    template <typename R>
+    as_const_view<owning_view<R>> operator()(R&& r) const {
+        return as_const_view<owning_view<R>>(owning_view<R>(move(r)));
+    }
+};
+
+namespace views {
+inline constexpr __as_const_fn<void> as_const{};
+}  // namespace views
 }  // namespace ranges
 
 /// `r | std::views::chunk(n)`
@@ -1476,4 +1581,14 @@ ranges::as_rvalue_view<ranges::ref_view<R>> operator|(R& r, const ranges::__as_r
 template <typename R, typename D>
 ranges::as_rvalue_view<ranges::owning_view<R>> operator|(R&& r, const ranges::__as_rvalue_fn<D>&) {
     return ranges::as_rvalue_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)));
+}
+
+/// `r | std::views::as_const`
+template <typename R, typename D>
+ranges::as_const_view<ranges::ref_view<R>> operator|(R& r, const ranges::__as_const_fn<D>&) {
+    return ranges::as_const_view<ranges::ref_view<R>>(ranges::ref_view<R>(r));
+}
+template <typename R, typename D>
+ranges::as_const_view<ranges::owning_view<R>> operator|(R&& r, const ranges::__as_const_fn<D>&) {
+    return ranges::as_const_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)));
 }

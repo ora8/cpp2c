@@ -7063,6 +7063,58 @@ int main() {
 )cpp");
 }
 
+TEST(views_as_const) {
+    like_gpp("views_as_const",
+             R"cpp(#include <generator>
+#include <iostream>
+#include <list>
+#include <map>
+#include <print>
+#include <ranges>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+std::generator<int> nums() {
+    for (int i = 1; i <= 3; ++i) co_yield i * i;
+}
+
+template <typename V>
+void show(V v) {
+    for (const int& x : v) std::cout << x << ' ';
+    std::cout << '\n';
+}
+
+int main() {
+    std::vector<int> v{3, 1, 4};
+    for (auto&& x : v | std::views::as_const) std::cout << x << std::is_same_v<decltype(x), const int&> << ' ';
+    std::cout << '\n';
+    show(std::views::as_const(v));
+    v[0] = 30;  // the view refers to v
+    auto c = v | std::views::as_const;
+    std::cout << *c.begin() << c.size() << c.empty() << '\n';
+    std::list<std::string> words{"one", "two"};
+    for (const std::string& w : words | std::views::as_const | std::views::reverse) std::cout << w << ' ';
+    std::cout << '\n';
+    for (auto&& x : std::views::iota(1, 4) | std::views::as_const) std::cout << x << std::is_same_v<decltype(x), int&&>;
+    std::cout << '\n';
+    for (auto&& s : words | std::views::as_rvalue | std::views::as_const)
+        std::cout << std::is_same_v<decltype(s), const std::string&&>;
+    std::cout << '\n';
+    for (int x : nums() | std::views::as_const) std::cout << x << ' ';
+    std::cout << '\n';
+    std::map<std::string, int> m{{"a", 1}, {"b", 2}};
+    for (const auto& [k, n] : m | std::views::as_const) std::cout << k << n;
+    std::cout << '\n';
+    for (int x : std::vector<int>{5, 6, 7} | std::views::as_const | std::views::filter([](int x) { return x % 2; }))
+        std::cout << x;
+    std::cout << '\n';
+    std::println("{}", v | std::views::as_const);
+}
+)cpp",
+             "", true);  // g++'s std::generator needs copy elision
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

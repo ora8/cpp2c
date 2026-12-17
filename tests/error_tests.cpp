@@ -850,6 +850,14 @@ TEST(span) {
         "#include <generator>\n#include <ranges>\n#include <vector>\nstd::generator<int> f() { co_yield 1; }\n"
         "int main() { std::vector<int> v{1}; for (int x : std::views::concat(v, f())) (void)x; }",
         "cpp2c: `std::views::concat` of a generator (an input range) is only supported as the first range");
+    expect("#include <ranges>\n#include <vector>\n"
+           "int main() { std::vector<int> v{1}; for (auto&& x : v | std::views::as_const) x = 0; }",
+           "assignment to a `const` value");
+    expect("#include <ranges>\n#include <vector>\n"
+           "int main() { std::vector<int> v{1}; for (int& x : std::views::as_const(v)) (void)x; }",
+           "`const int` cannot be bound to `int&` (only to `const int&`)");
+    expect("int main() { const int a = 1; int& r = a; (void)r; }",
+           "`const int` cannot be bound to `int&` (only to `const int&`)");
     // <flat_set>: the elements cannot be changed
     expect("#include <flat_set>\nint main() { std::flat_set<int> s{1}; *s.begin() = 2; }",
            "assignment to a `const` value");

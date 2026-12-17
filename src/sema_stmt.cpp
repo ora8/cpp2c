@@ -1003,6 +1003,11 @@ void Sema::bind_ref(const std::string& local, const Type& t, bool c, const TExpr
         out.push_back(decl_stmt(tmp, t, init, destroy_of(t)));
         target = mk_lv(TKind::Var, t, c);
         target->s = tmp;
+    } else if (v->lvalue && v->konst && !c &&
+               (t == v->ty || (t.is_class() && v->ty.is_class() && is_derived(v->ty.cls, t.cls)))) {
+        fail("`const " + type_name(v->ty) + "` cannot be bound to `" + type_name(t) + "&` (only to `const " +
+                 type_name(t) + "&`)",
+             espan);
     } else {
         fail("`" + type_name(v->ty) + "` cannot be bound to `" + type_name(t) + "&`", espan);
     }
