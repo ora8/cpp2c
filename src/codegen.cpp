@@ -2506,7 +2506,7 @@ private:
         auto ta = split();
         auto [pb, bv] = capture(1, [&] { return expr(e->c); });
         auto tb = split();
-        if (e->ty.is_class()) {
+        if (e->ty.is_class() || e->lvalue) {
             // lvalue result: select via pointer
             if (pa.empty() && pb.empty() && ta.empty() && tb.empty()) {
                 return "(*(" + cv + " ? " + addr(av) + " : " + addr(bv) + "))";

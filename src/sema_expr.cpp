@@ -1697,7 +1697,8 @@ TExprP Sema::expr_cond(const ast::Expr& e) {
     if (x.is_enum() && x.enm == y.enm)
         ty = x;  // `c ? E::a : E::b` is an `E`
     else if (x.is_arith() && y.is_arith())
-        ty = Type::of(common(x.prim, y.prim));
+        // the same type stays (`c ? char : char` is a `char`, not promoted); else the common one
+        ty = x == y ? x : Type::of(common(x.prim, y.prim));
     else if (x.is(TypeKind::Ptr) && y.is(TypeKind::Ptr) && x.elem() == y.elem() && x.konst != y.konst)
         ty = Type::ptr(x.elem(), true);  // `char*` and `const char*` → `const char*`
     else if (x.is(TypeKind::Ptr) && y.is(TypeKind::NullPtr)) ty = x;
@@ -1706,8 +1707,9 @@ TExprP Sema::expr_cond(const ast::Expr& e) {
     else if (x.is_class() && y.is_class() && x.cls == y.cls) ty = x;
     else fail("`?:` with incompatible types `" + type_name(x) + "` and `" + type_name(y) + "`", e.span);
     auto c = mk(TKind::Cond, ty);
-    if (ty.is_class()) {
-        // two lvalues yield an lvalue again (without a copy)
+    // two lvalues of the same type yield an lvalue again (without a copy): `(c ? a : b) = 1`,
+    // `decltype(c ? a : b)` is `int&` of two `int` variables
+    if (ty.is_class() || (av->lvalue && bv->lvalue && av->ty == bv->ty && !av->ty.is(TypeKind::Array))) {
         c->lvalue = av->lvalue && bv->lvalue;
         c->konst = av->konst || bv->konst;
     }

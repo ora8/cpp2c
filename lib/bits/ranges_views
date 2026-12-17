@@ -1,6 +1,6 @@
 // <ranges> of cpp2c, part 2: `std::views::chunk`, `slide`, `join`, `split`, `stride`,
 // `adjacent<N>`/`pairwise`, `adjacent_transform<N>`/`pairwise_transform` and
-// `cartesian_product`, `chunk_by` (included by
+// `cartesian_product`, `chunk_by` and `concat` (C++26) (included by
 // <ranges> at its end; it uses everything above it there).
 #pragma once
 
@@ -1086,6 +1086,191 @@ chunk_by_view<owning_view<R>, P> chunk_by(R&& r, P pred) {
 template <typename P>
 __chunk_by_closure<P> chunk_by(P pred) {
     return __chunk_by_closure<P>{pred};
+}
+}  // namespace views
+// ----- concat_view (C++26) ---------------------------------------------------------
+
+template <typename V1, typename V2>
+class concat_view;
+/// the end of a `concat_view`
+struct __concat_sentinel {};
+template <typename V1, typename V2>
+struct __range_sentinel<concat_view<V1, V2>> {
+    using type = __concat_sentinel;
+};
+
+/// the element type of a `concat_view`: what `cond ? a : b` gives for an element `a` of the first
+/// range and `b` of the second (`int&` of two `vector<int>`, `int` with an `iota_view`)
+template <typename A, typename B>
+struct __concat_reference {
+    using type = decltype(true ? __declval<A>() : __declval<B>());
+};
+
+/// the elements of the first range, then those of the second
+template <typename It1, typename S1, typename It2, typename S2>
+class __concat_iterator {
+public:
+    using reference = typename __concat_reference<typename __iter_reference<It1>::type,
+                                                  typename __iter_reference<It2>::type>::type;
+    using value_type = remove_cvref_t<reference>;
+    using difference_type = long;
+
+    __concat_iterator() : it1_(), end1_(), it2_(), first2_(), end2_() {}
+    __concat_iterator(It1 it1, S1 end1, It2 it2, S2 end2)
+        : it1_(it1), end1_(end1), it2_(it2), first2_(it2), end2_(end2) {}
+
+    reference operator*() const {
+        if (!(it1_ == end1_)) return *it1_;
+        return *it2_;
+    }
+    __concat_iterator& operator++() {
+        if (!(it1_ == end1_))
+            ++it1_;
+        else
+            ++it2_;
+        return *this;
+    }
+    void operator++(int) { ++*this; }
+    /// back: in the second range while it is not at its first element
+    __concat_iterator& operator--() {
+        if (!(it2_ == first2_))
+            --it2_;
+        else
+            --it1_;
+        return *this;
+    }
+    __concat_iterator operator--(int) {
+        __concat_iterator old = *this;
+        --*this;
+        return old;
+    }
+    bool operator==(const __concat_iterator& other) const { return it1_ == other.it1_ && it2_ == other.it2_; }
+    bool operator!=(const __concat_iterator& other) const { return !(*this == other); }
+    bool operator==(__concat_sentinel) const { return it1_ == end1_ && it2_ == end2_; }
+    bool operator!=(__concat_sentinel) const { return !(it1_ == end1_ && it2_ == end2_); }
+
+private:
+    It1 it1_;
+    S1 end1_;
+    It2 it2_;
+    It2 first2_;
+    S2 end2_;
+};
+
+/// `std::ranges::concat_view` (C++26): the elements of `V1`, then those of `V2` (each a
+/// `ref_view` or an `owning_view`; `concat(a, b, c)` is `concat(a, concat(b, c))`)
+template <typename V1, typename V2>
+class concat_view {
+public:
+    using iterator = __concat_iterator<typename V1::iterator, typename V1::sentinel, typename V2::iterator,
+                                       typename V2::sentinel>;
+    using sentinel = __concat_sentinel;
+
+    static_assert(
+        __multipass<typename V2::iterator>::value,
+        "cpp2c: `std::views::concat` of a generator (an input range) is only supported as the first "
+        "range");
+
+    concat_view(V1 v1, V2 v2) : v1_(move(v1)), v2_(move(v2)) {}
+    iterator begin() const { return iterator(v1_.begin(), v1_.end(), v2_.begin(), v2_.end()); }
+    __concat_sentinel end() const { return __concat_sentinel(); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    /// the number of elements (counted)
+    unsigned long size() const {
+        unsigned long k = 0;
+        for (iterator it = begin(); it != end(); ++it) ++k;
+        return k;
+    }
+
+private:
+    V1 v1_;
+    V2 v2_;
+};
+
+/// `views::concat(a, b)`, `views::concat(a, b, c)` (C++26): as `views::zip`, a variable is
+/// referred to, a temporary moved into the view
+namespace views {
+template <typename R1, typename R2>
+concat_view<ref_view<R1>, ref_view<R2>> concat(R1& r1, R2& r2) {
+    return concat_view<ref_view<R1>, ref_view<R2>>(ref_view<R1>(r1), ref_view<R2>(r2));
+}
+template <typename R1, typename R2>
+concat_view<ref_view<R1>, owning_view<R2>> concat(R1& r1, R2&& r2) {
+    return concat_view<ref_view<R1>, owning_view<R2>>(ref_view<R1>(r1), owning_view<R2>(move(r2)));
+}
+template <typename R1, typename R2>
+concat_view<owning_view<R1>, ref_view<R2>> concat(R1&& r1, R2& r2) {
+    return concat_view<owning_view<R1>, ref_view<R2>>(owning_view<R1>(move(r1)), ref_view<R2>(r2));
+}
+template <typename R1, typename R2>
+concat_view<owning_view<R1>, owning_view<R2>> concat(R1&& r1, R2&& r2) {
+    return concat_view<owning_view<R1>, owning_view<R2>>(owning_view<R1>(move(r1)),
+                                                         owning_view<R2>(move(r2)));
+}
+template <typename R1, typename R2, typename R3>
+concat_view<ref_view<R1>, owning_view<concat_view<ref_view<R2>, ref_view<R3>>>> concat(R1& r1, R2& r2,
+                                                                                       R3& r3) {
+    return concat_view<ref_view<R1>, owning_view<concat_view<ref_view<R2>, ref_view<R3>>>>(
+        ref_view<R1>(r1), owning_view<concat_view<ref_view<R2>, ref_view<R3>>>(
+                              concat_view<ref_view<R2>, ref_view<R3>>(ref_view<R2>(r2), ref_view<R3>(r3))));
+}
+template <typename R1, typename R2, typename R3>
+concat_view<ref_view<R1>, owning_view<concat_view<ref_view<R2>, owning_view<R3>>>> concat(R1& r1, R2& r2,
+                                                                                          R3&& r3) {
+    return concat_view<ref_view<R1>, owning_view<concat_view<ref_view<R2>, owning_view<R3>>>>(
+        ref_view<R1>(r1),
+        owning_view<concat_view<ref_view<R2>, owning_view<R3>>>(
+            concat_view<ref_view<R2>, owning_view<R3>>(ref_view<R2>(r2), owning_view<R3>(move(r3)))));
+}
+template <typename R1, typename R2, typename R3>
+concat_view<ref_view<R1>, owning_view<concat_view<owning_view<R2>, ref_view<R3>>>> concat(R1& r1, R2&& r2,
+                                                                                          R3& r3) {
+    return concat_view<ref_view<R1>, owning_view<concat_view<owning_view<R2>, ref_view<R3>>>>(
+        ref_view<R1>(r1),
+        owning_view<concat_view<owning_view<R2>, ref_view<R3>>>(
+            concat_view<owning_view<R2>, ref_view<R3>>(owning_view<R2>(move(r2)), ref_view<R3>(r3))));
+}
+template <typename R1, typename R2, typename R3>
+concat_view<ref_view<R1>, owning_view<concat_view<owning_view<R2>, owning_view<R3>>>> concat(R1& r1, R2&& r2,
+                                                                                             R3&& r3) {
+    return concat_view<ref_view<R1>, owning_view<concat_view<owning_view<R2>, owning_view<R3>>>>(
+        ref_view<R1>(r1), owning_view<concat_view<owning_view<R2>, owning_view<R3>>>(
+                              concat_view<owning_view<R2>, owning_view<R3>>(owning_view<R2>(move(r2)),
+                                                                            owning_view<R3>(move(r3)))));
+}
+template <typename R1, typename R2, typename R3>
+concat_view<owning_view<R1>, owning_view<concat_view<ref_view<R2>, ref_view<R3>>>> concat(R1&& r1, R2& r2,
+                                                                                          R3& r3) {
+    return concat_view<owning_view<R1>, owning_view<concat_view<ref_view<R2>, ref_view<R3>>>>(
+        owning_view<R1>(move(r1)),
+        owning_view<concat_view<ref_view<R2>, ref_view<R3>>>(
+            concat_view<ref_view<R2>, ref_view<R3>>(ref_view<R2>(r2), ref_view<R3>(r3))));
+}
+template <typename R1, typename R2, typename R3>
+concat_view<owning_view<R1>, owning_view<concat_view<ref_view<R2>, owning_view<R3>>>> concat(R1&& r1, R2& r2,
+                                                                                             R3&& r3) {
+    return concat_view<owning_view<R1>, owning_view<concat_view<ref_view<R2>, owning_view<R3>>>>(
+        owning_view<R1>(move(r1)),
+        owning_view<concat_view<ref_view<R2>, owning_view<R3>>>(
+            concat_view<ref_view<R2>, owning_view<R3>>(ref_view<R2>(r2), owning_view<R3>(move(r3)))));
+}
+template <typename R1, typename R2, typename R3>
+concat_view<owning_view<R1>, owning_view<concat_view<owning_view<R2>, ref_view<R3>>>> concat(R1&& r1, R2&& r2,
+                                                                                             R3& r3) {
+    return concat_view<owning_view<R1>, owning_view<concat_view<owning_view<R2>, ref_view<R3>>>>(
+        owning_view<R1>(move(r1)),
+        owning_view<concat_view<owning_view<R2>, ref_view<R3>>>(
+            concat_view<owning_view<R2>, ref_view<R3>>(owning_view<R2>(move(r2)), ref_view<R3>(r3))));
+}
+template <typename R1, typename R2, typename R3>
+concat_view<owning_view<R1>, owning_view<concat_view<owning_view<R2>, owning_view<R3>>>> concat(R1&& r1,
+                                                                                                R2&& r2,
+                                                                                                R3&& r3) {
+    return concat_view<owning_view<R1>, owning_view<concat_view<owning_view<R2>, owning_view<R3>>>>(
+        owning_view<R1>(move(r1)), owning_view<concat_view<owning_view<R2>, owning_view<R3>>>(
+                                       concat_view<owning_view<R2>, owning_view<R3>>(
+                                           owning_view<R2>(move(r2)), owning_view<R3>(move(r3)))));
 }
 }  // namespace views
 }  // namespace ranges

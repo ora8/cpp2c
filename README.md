@@ -164,7 +164,7 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
   `<array>`, `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
-  `<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `std::views::iota`, `std::views::filter`, `std::views::transform`, `std::views::take`, `std::views::drop`, `std::views::reverse`, `std::views::enumerate`, `std::views::zip`, `std::views::chunk`, `std::views::slide`, `std::views::join`, `std::views::split`, `std::views::stride`, `std::views::adjacent<N>`, `std::views::pairwise`, `std::views::adjacent_transform<N>`, `std::views::pairwise_transform`, `std::views::cartesian_product`, `std::views::chunk_by`, `std::ranges::less` and the other `std::ranges::` comparisons, and `std::ranges::elements_of`), `<ratio>`, `<semaphore>`,
+  `<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `std::views::iota`, `std::views::filter`, `std::views::transform`, `std::views::take`, `std::views::drop`, `std::views::reverse`, `std::views::enumerate`, `std::views::zip`, `std::views::chunk`, `std::views::slide`, `std::views::join`, `std::views::split`, `std::views::stride`, `std::views::adjacent<N>`, `std::views::pairwise`, `std::views::adjacent_transform<N>`, `std::views::pairwise_transform`, `std::views::cartesian_product`, `std::views::chunk_by`, `std::views::concat` (C++26), `std::ranges::less` and the other `std::ranges::` comparisons, and `std::ranges::elements_of`), `<ratio>`, `<semaphore>`,
   `<stack>`, `<span>`, `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` come from cpp2c's
   own library (see below). Other standard headers
   (`<regex>`, `<numeric>`, …) are reported as not supported.
@@ -804,7 +804,13 @@ if (!seen.insert(name).second) std::cout << "again: " << name << "\n";
   ascending runs; `chunk_by(std::equal_to<char>())`: runs of equal characters); each chunk
   is a range with `size()`, `front()` and `[]`, its elements can be changed. Not of a
   generator. Also `std::ranges::equal_to`, `not_equal_to`, `less`, `greater`, `less_equal`
-  and `greater_equal` (`<functional>`, `<ranges>`). Other views are not supported yet.
+  and `greater_equal` (`<functional>`, `<ranges>`).
+- `std::views::concat(a, b)`, `std::views::concat(a, b, c)` (`<ranges>`, **C++26**, an extension
+  beyond C++23; tested against `g++ -std=c++26`): the elements of `a`, then of `b`, ...; the
+  element type is that of `cond ? x : y` (`int&` of two `vector<int>`, which can be changed;
+  `int` with an `iota`); also with `reverse` and the other views. As `zip`, a variable is
+  referred to, a temporary kept; a generator only as the first range; the end is a sentinel
+  (no `std::string(v.begin(), v.end())` of it). Other views are not supported yet.
 - `unordered_map<K, V, Hash, Eq>`: the same functions as `map` without `lower_bound`,
   `upper_bound` and `--`, plus `bucket_count`, `bucket`, `load_factor`, `reserve` and `rehash`.
   `Hash` defaults to `std::hash<K>`, which exists for integers, characters, `bool`, enums,
@@ -1291,7 +1297,8 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
 - references `T&`/`const T&` as parameters, local variables and return values
 - `int`, `long`, `unsigned`, `char`, `bool`, `double`, …, pointers, arrays of numbers and pointers
 - `if`, `while`, `do … while`, `for`, range-based `for`, `break`, `continue`, `?:` (also with
-  objects), `auto`, `auto&`, `static_cast`, C casts
+  objects; of two lvalues of the same type an lvalue, `(c ? a : b) = 0`; `c ? char : char` is a
+  `char`), `auto`, `auto&`, `static_cast`, C casts
 - `std::cout`/`std::cerr`/`std::clog` with `<<`, `std::endl`, `std::flush` and manipulators
   (`os << tab` with your own `std::ostream& tab(std::ostream&)`; as in C++ `std::cerr` is tied to
   `std::cout`: what `cout` holds appears before the output to `cerr`), `std::cin` (see above), `printf`, `snprintf`, some functions from
@@ -1407,7 +1414,7 @@ Not supported: the standard library apart from `<string>`, `<vector>`, `<initial
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
 `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
-`<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `views::iota`, `views::filter`, `views::transform`, `views::take`, `views::drop`, `views::reverse`, `views::enumerate`, `views::zip`, `views::chunk`, `views::slide`, `views::join`, `views::split`, `views::stride`, `views::adjacent<N>`, `views::pairwise`, `views::adjacent_transform<N>`, `views::pairwise_transform`, `views::cartesian_product`, `views::chunk_by`, `ranges::less` etc. and `elements_of`), `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
+`<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `views::iota`, `views::filter`, `views::transform`, `views::take`, `views::drop`, `views::reverse`, `views::enumerate`, `views::zip`, `views::chunk`, `views::slide`, `views::join`, `views::split`, `views::stride`, `views::adjacent<N>`, `views::pairwise`, `views::adjacent_transform<N>`, `views::pairwise_transform`, `views::cartesian_product`, `views::chunk_by`, `views::concat` (C++26), `ranges::less` etc. and `elements_of`), `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
 `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` (no views,
 `<algorithm>`, …), the calendar and time zones of `<chrono>`,
 `thread_local` objects (classes) and `thread_local` with an initializer that is not constant,
@@ -1531,7 +1538,8 @@ A small test framework of its own (`tests/test.hpp`), no external dependencies:
   declaration vs. expression, templates), types, code generation
 - `error_tests`: error messages and their positions
 - `integration_tests`: all examples against `*.expected` **and against g++**
-  (`-std=c++23 -fno-elide-constructors`) as well as targeted semantic tests, e.g. order
+  (`-std=c++23 -fno-elide-constructors`; `-std=c++26` for the C++26 extension
+  `views::concat`) as well as targeted semantic tests, e.g. order
   of construction and destruction, virtual calls in constructors, slicing, temporary
   objects, assignment, `continue` with objects in the loop body, templates (inheritance,
   deduction, object arrays), specializations with objects, compile-time constants,

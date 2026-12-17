@@ -846,6 +846,10 @@ TEST(span) {
         "#include <generator>\n#include <ranges>\nstd::generator<int> f() { co_yield 1; }\n"
         "int main() { for (auto g : f() | std::views::chunk_by([](int a, int b) { return a < b; })) (void)g; }",
         "cpp2c: `std::views::chunk_by` of a generator (an input range) is not supported");
+    expect(
+        "#include <generator>\n#include <ranges>\n#include <vector>\nstd::generator<int> f() { co_yield 1; }\n"
+        "int main() { std::vector<int> v{1}; for (int x : std::views::concat(v, f())) (void)x; }",
+        "cpp2c: `std::views::concat` of a generator (an input range) is only supported as the first range");
     // <flat_set>: the elements cannot be changed
     expect("#include <flat_set>\nint main() { std::flat_set<int> s{1}; *s.begin() = 2; }",
            "assignment to a `const` value");

@@ -88,14 +88,15 @@ std::string stdout_of(const std::string& name, const std::string& src, const cpp
 bool have_gpp() { return run("g++ --version >/dev/null 2>&1").code == 0; }
 
 /// The same program with g++ (without optional copy elision, like cpp2c).
-/// `elide`: with g++'s copy elision (its `std::generator` crashes without it)
+/// `elide`: with g++'s copy elision (its `std::generator` crashes without it);
+/// `std`: the C++ standard (`"c++26"` for cpp2c's extensions from C++26, e.g. `views::concat`)
 std::string gpp_stdout(const std::string& name, const std::string& src, const std::string& include_dir = "",
-                       bool elide = false) {
+                       bool elide = false, const std::string& std = "c++23") {
     fs::path d = work_dir("gpp-" + name);
     write_file(d / "prog.cpp", src);
     std::string inc = include_dir.empty() ? "" : " -I " + quote(include_dir);
     RunResult build =
-        run(std::string("g++ -std=c++23 ") + (elide ? "" : "-fno-elide-constructors ") + "-w" + inc + " -o " +
+        run("g++ -std=" + std + " " + (elide ? "" : "-fno-elide-constructors ") + "-w" + inc + " -o " +
             quote((d / "prog").string()) + " " + quote((d / "prog.cpp").string()) + " 2>&1");
     if (build.code != 0) throw test::Failure{"  g++ rejects " + name + ":\n" + build.out};
     return run(quote((d / "prog").string())).out;
@@ -104,7 +105,7 @@ std::string gpp_stdout(const std::string& name, const std::string& src, const st
 /// Checks that cpp2c and g++ produce the same output; returns it.
 /// `dir`: folder of the source file (for `#include "..."`).
 std::string like_gpp(const std::string& name, const std::string& src, const std::string& dir = "",
-                     bool elide = false) {
+                     bool elide = false, const std::string& std = "c++23") {
     cpp2c::CompileOptions opts;
     if (!dir.empty()) {
         opts.file_name = (fs::path(dir) / (name + ".cpp")).string();
@@ -112,7 +113,7 @@ std::string like_gpp(const std::string& name, const std::string& src, const std:
     }
     std::string got = stdout_of(name, src, opts);
     if (have_gpp()) {
-        std::string want = gpp_stdout(name, src, dir, elide);
+        std::string want = gpp_stdout(name, src, dir, elide, std);
         if (got != want) {
             throw test::Failure{"  output of " + name + " differs from g++\n  cpp2c:\n" + got + "\n  g++:\n" + want};
         }
@@ -6863,6 +6864,86 @@ int main() {
               << std::ranges::not_equal_to{}(3, 3) << std::ranges::equal_to{}('x', 'x') << std::ranges::greater{}(1, 2)
               << '\n';
     std::println("{}", std::vector<int>{1, 1, 2, 3, 3} | std::views::chunk_by(std::equal_to<int>()));
+}
+)cpp");
+}
+
+TEST(views_concat) {
+    // C++26: compared with g++ -std=c++26 (its std::generator needs copy elision)
+    like_gpp("views_concat",
+             R"cpp(#include <array>
+#include <generator>
+#include <iostream>
+#include <list>
+#include <print>
+#include <ranges>
+#include <string>
+#include <vector>
+
+std::generator<int> gen() {
+    for (int i = 10; i < 13; ++i) co_yield i;
+}
+
+int main() {
+    std::vector<int> a{1, 2, 3};
+    std::list<int> b{4, 5};
+    for (int x : std::views::concat(a, b)) std::cout << x << ' ';
+    std::cout << '\n';
+    for (int& x : std::views::concat(a, b)) x *= 10;  // changes a and b
+    for (int x : a) std::cout << x << ' ';
+    for (int x : b) std::cout << x << ' ';
+    std::cout << '\n';
+    std::array<int, 2> c{7, 8};
+    for (int x : std::views::concat(std::views::iota(0, 3), a, c)) std::cout << x << ' ';  // int, int&, int&: int
+    std::cout << '\n';
+    std::vector<std::string> w1{"one", "two"};
+    const std::vector<std::string> w2{"three"};
+    for (const std::string& s : std::views::concat(w1, w2, std::vector<std::string>{"four"})) std::cout << s << ' ';
+    std::cout << '\n';
+    std::vector<int> none;
+    auto v = std::views::concat(none, a, none);
+    std::cout << v.size() << v.empty() << std::views::concat(none, none).empty() << '\n';
+    for (int x : std::views::concat(a, b) | std::views::reverse) std::cout << x << ' ';
+    std::cout << '\n';
+    for (int x : std::views::concat(a, b) | std::views::filter([](int x) { return x > 20; }) | std::views::take(3))
+        std::cout << x << ' ';
+    std::cout << '\n';
+    for (int x : std::views::concat(gen(), c)) std::cout << x << ' ';
+    std::cout << '\n';
+    std::string s1 = "ab", s2 = "cd";
+    std::string joined;
+    for (char ch : std::views::concat(s1, s2)) joined += ch;
+    std::cout << joined << '\n';
+    std::println("{}", std::views::concat(std::views::iota(1, 3), std::vector<int>{9}));
+}
+)cpp",
+             "", true, "c++26");
+}
+
+TEST(conditional_operator_lvalues) {
+    like_gpp("conditional_operator_lvalues",
+             R"cpp(#include <iostream>
+#include <string>
+#include <type_traits>
+void more();
+int main() {
+    more();
+    int a = 1, b = 2;
+    const int c = 3;
+    long l = 4;
+    bool t = a < b;
+    (t ? a : b) = 9;
+    std::string s = "x", u = "y";
+    (t ? s : u) += "!";
+    std::cout << a << b << s << u << std::is_same_v<decltype(t ? a : b), int&> << std::is_same_v<decltype(t ? a : c), const int&>
+              << std::is_same_v<decltype(t ? a : l), long> << std::is_same_v<decltype(t ? a : 5), int> << '\n';
+}
+void more() {
+    char a = 'a', b = 'b';
+    short s = 1;
+    bool t = s > 0;
+    std::cout << sizeof(t ? a : b) << sizeof(t ? a : 'z') << sizeof(t ? s : s) << sizeof(t ? a : s)
+              << std::is_same_v<decltype(t ? a : b), char&> << (t ? a : b) << (t ? s : a) << '\n';
 }
 )cpp");
 }

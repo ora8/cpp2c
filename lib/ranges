@@ -277,10 +277,11 @@ struct __range_sentinel<reverse_view<V>> {
     using type = typename reverse_view<V>::iterator;
 };
 
-/// a value of type `T` for `decltype` (`std::declval`; never called)
+/// a value of type `T` for `decltype` (`std::declval`; never called); `T` may be an lvalue
+/// reference (`__declval<int&>()` is an lvalue)
 template <typename T>
 T __declval() {
-    return *static_cast<T*>(nullptr);
+    return *static_cast<remove_reference_t<T>*>(nullptr);
 }
 
 /// a range that is a variable: the view refers to it (`std::ranges::ref_view`); `R` may be
