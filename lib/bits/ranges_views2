@@ -1,5 +1,6 @@
 // <ranges> of cpp2c, part 3: `std::views::cartesian_product`, `chunk_by`, `as_rvalue`,
-// `as_const`, `elements<N>`/`keys`/`values`, `common` and `concat` (C++26) (included by
+// `as_const`, `elements<N>`/`keys`/`values`, `common`, `take_while` and `concat` (C++26)
+// (included by
 // <bits/ranges_views> at its end).
 #pragma once
 
@@ -885,6 +886,64 @@ struct __common_fn {
 namespace views {
 inline constexpr __common_fn<void> common{};
 }  // namespace views
+// ----- take_while_view --------------------------------------------------------------
+
+/// the end of a `take_while_view`: the end of the range or the first element for which the
+/// predicate is false (the iterators are those of the range)
+template <typename S, typename P>
+struct __take_while_sentinel {
+    S end;
+    const P* pred;
+    template <typename It>
+    bool reached(const It& it) const {
+        return it == end || !(*pred)(*it);
+    }
+};
+
+/// `std::ranges::take_while_view` (C++20): the first elements of `V` (a `ref_view` or an
+/// `owning_view`) while the predicate is true for them
+template <typename V, typename P>
+class take_while_view {
+public:
+    using iterator = typename V::iterator;
+    using sentinel = __take_while_sentinel<typename V::sentinel, P>;
+
+    take_while_view(V base, P pred) : base_(move(base)), pred_(pred) {}
+    iterator begin() const { return base_.begin(); }
+    sentinel end() const { return sentinel{base_.end(), &pred_}; }
+    bool empty() const { return end().reached(begin()); }
+    explicit operator bool() const { return !empty(); }
+    const P& pred() const { return pred_; }  // no `size()`, as in C++
+
+private:
+    V base_;
+    P pred_;
+};
+template <typename V, typename P>
+struct __range_sentinel<take_while_view<V, P>> {
+    using type = __take_while_sentinel<typename V::sentinel, P>;
+};
+
+/// `views::take_while(pred)`: applied with `r | views::take_while(pred)`
+template <typename P>
+struct __take_while_closure {
+    P pred;
+};
+
+namespace views {
+template <typename R, typename P>
+take_while_view<ref_view<R>, P> take_while(R& r, P pred) {
+    return take_while_view<ref_view<R>, P>(ref_view<R>(r), pred);
+}
+template <typename R, typename P>
+take_while_view<owning_view<R>, P> take_while(R&& r, P pred) {
+    return take_while_view<owning_view<R>, P>(owning_view<R>(move(r)), pred);
+}
+template <typename P>
+__take_while_closure<P> take_while(P pred) {
+    return __take_while_closure<P>{pred};
+}
+}  // namespace views
 }  // namespace ranges
 
 /// `r | std::views::chunk_by(pred)`
@@ -935,4 +994,25 @@ ranges::common_view<ranges::ref_view<R>> operator|(R& r, const ranges::__common_
 template <typename R, typename D>
 ranges::common_view<ranges::owning_view<R>> operator|(R&& r, const ranges::__common_fn<D>&) {
     return ranges::common_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)));
+}
+
+/// `it == end` of a `take_while_view` (also with pointers, the iterators of a vector)
+template <typename It, typename S, typename P>
+bool operator==(const It& it, const ranges::__take_while_sentinel<S, P>& s) {
+    return s.reached(it);
+}
+template <typename It, typename S, typename P>
+bool operator!=(const It& it, const ranges::__take_while_sentinel<S, P>& s) {
+    return !s.reached(it);
+}
+
+/// `r | std::views::take_while(pred)`
+template <typename R, typename P>
+ranges::take_while_view<ranges::ref_view<R>, P> operator|(R& r, const ranges::__take_while_closure<P>& c) {
+    return ranges::take_while_view<ranges::ref_view<R>, P>(ranges::ref_view<R>(r), c.pred);
+}
+template <typename R, typename P>
+ranges::take_while_view<ranges::owning_view<R>, P> operator|(R&& r,
+                                                             const ranges::__take_while_closure<P>& c) {
+    return ranges::take_while_view<ranges::owning_view<R>, P>(ranges::owning_view<R>(move(r)), c.pred);
 }

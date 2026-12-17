@@ -7270,6 +7270,61 @@ int main() {
              "", false, "c++26");  // views::concat is C++26
 }
 
+TEST(views_take_while) {
+    like_gpp("views_take_while",
+             R"cpp(#include <generator>
+#include <iostream>
+#include <list>
+#include <print>
+#include <ranges>
+#include <string>
+#include <vector>
+
+std::generator<int> naturals() {
+    for (int i = 1;; ++i) co_yield i;
+}
+
+int main() {
+    std::vector<int> v{2, 4, 6, 7, 8, 10};
+    for (int x : v | std::views::take_while([](int x) { return x % 2 == 0; })) std::cout << x << ' ';
+    std::cout << '\n';
+    for (int& x : std::views::take_while(v, [](int x) { return x < 5; })) x = -x;  // changes v
+    for (int x : v) std::cout << x << ' ';
+    std::cout << '\n';
+
+    std::string line = "  hello world";
+    int spaces = 0;
+    for (char c : line | std::views::take_while([](char c) { return c == ' '; })) spaces += c == ' ';
+    std::cout << spaces << '\n';
+    std::string word;
+    for (char c : line | std::views::drop(2) | std::views::take_while([](char c) { return c >= 'a' && c <= 'z'; }))
+        word += c;
+    std::cout << word << '\n';
+
+    for (int n : naturals() | std::views::take_while([](int n) { return n * n < 50; })) std::cout << n;  // endless
+    std::cout << '\n';
+    int limit = 20;
+    for (int n : std::views::iota(1) | std::views::transform([](int n) { return n * 3; }) |
+                     std::views::take_while([limit](int n) { return n <= limit; }))
+        std::cout << n << ' ';
+    std::cout << '\n';
+
+    std::list<std::string> words{"apple", "avocado", "banana", "apricot"};
+    auto as = words | std::views::take_while([](const std::string& w) { return w[0] == 'a'; });
+    int count = 0;
+    for (const std::string& w : as) count += static_cast<int>(w.size() > 0);
+    std::cout << count << as.empty() << *as.begin() << '\n';
+    auto none = v | std::views::take_while([](int x) { return x > 100; });
+    std::cout << none.empty() << (none.begin() == none.end()) << '\n';
+    for (int x : std::vector<int>{1, 2, 3, 1} | std::views::take_while([](int x) { return x < 3; }) | std::views::common)
+        std::cout << x;
+    std::cout << '\n';
+    std::println("{}", std::views::iota(1, 10) | std::views::take_while([](int x) { return x != 4; }));
+}
+)cpp",
+             "", true);  // g++'s std::generator needs copy elision
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>
