@@ -6948,6 +6948,121 @@ void more() {
 )cpp");
 }
 
+TEST(views_as_rvalue) {
+    like_gpp("views_as_rvalue",
+             R"cpp(#include <generator>
+#include <iostream>
+#include <list>
+#include <memory>
+#include <print>
+#include <ranges>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+std::generator<std::string> words() {
+    co_yield "gen1";
+    co_yield "gen2";
+}
+
+int main() {
+    std::vector<std::string> v{"alpha", "beta", "gamma"};
+    std::vector<std::string> out;
+    for (std::string s : v | std::views::as_rvalue) out.push_back(std::move(s));  // moves out of v
+    for (const std::string& s : out) std::cout << s << ' ';
+    std::cout << "| " << v.size() << '[' << v[0] << v[1] << v[2] << "]\n";
+
+    std::vector<std::string> w{"x", "y"};
+    for (const std::string& s : std::views::as_rvalue(w)) std::cout << s;  // binds: no move
+    std::cout << w[0] << w[1] << '\n';
+    for (auto&& s : w | std::views::as_rvalue) std::cout << std::is_same_v<decltype(s), std::string&&>;
+    std::cout << '\n';
+
+    std::list<std::unique_ptr<int>> ptrs;
+    ptrs.push_back(std::make_unique<int>(1));
+    ptrs.push_back(std::make_unique<int>(2));
+    std::vector<std::unique_ptr<int>> owned;
+    for (auto&& p : ptrs | std::views::as_rvalue) owned.push_back(std::move(p));
+    std::cout << *owned[0] << *owned[1] << (ptrs.front() == nullptr) << ptrs.size() << '\n';
+
+    const std::vector<std::string> c{"const"};
+    for (std::string s : c | std::views::as_rvalue) std::cout << s;  // const: copied
+    std::cout << c[0] << '\n';
+
+    std::vector<std::string> r{"one", "two", "three"};
+    for (std::string s : r | std::views::as_rvalue | std::views::reverse | std::views::take(2)) std::cout << s << ' ';
+    std::cout << '[' << r[0] << '|' << r[1] << '|' << r[2] << "]\n";
+
+    for (int i : std::views::iota(1, 4) | std::views::as_rvalue) std::cout << i;
+    std::cout << '\n';
+    for (std::string s : words() | std::views::as_rvalue) std::cout << s;
+    std::cout << '\n';
+    auto view = std::views::as_rvalue(std::vector<int>{4, 5});
+    std::cout << view.size() << view.empty() << '\n';
+    std::println("{}", std::vector<int>{1, 2} | std::views::as_rvalue);
+}
+)cpp",
+             "", true);  // g++'s std::generator needs copy elision
+}
+
+TEST(move_from_const_and_rvalue_reference_locals) {
+    like_gpp("move_from_const_and_rvalue_reference_locals",
+             R"cpp(#include <iostream>
+#include <string>
+#include <type_traits>
+#include <utility>
+struct K {
+    K() {}
+    K(const K&) { std::cout << "copy "; }
+    K(K&&) { std::cout << "move "; }
+};
+void take(const K&) { std::cout << "const& "; }
+void take(K&&) { std::cout << "&& "; }
+int main() {
+    const std::string a = "x";
+    std::string b = std::move(a);  // copies
+    const K k;
+    K k2 = std::move(k);
+    K k3(std::move(k));
+    K m;
+    K k4 = std::move(m);
+    take(std::move(k));
+    take(std::move(m));
+    std::cout << a << b << '\n';
+    std::string s = "s";
+    std::string&& r = std::move(s);
+    auto&& x = std::move(s);
+    auto&& y = s;
+    std::cout << std::is_same_v<decltype(r), std::string&&> << std::is_same_v<decltype(x), std::string&&>
+              << std::is_same_v<decltype(y), std::string&> << '\n';
+}
+)cpp");
+}
+
+TEST(call_returning_rvalue_reference) {
+    like_gpp("call_returning_rvalue_reference",
+             R"cpp(#include <iostream>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+struct W {
+    std::vector<std::string>* v;
+    std::string&& get(int i) const { return std::move((*v)[i]); }
+};
+int main() {
+    std::vector<std::string> v{"alpha", "beta"};
+    W w{&v};
+    std::string a = w.get(0);  // moves
+    std::string&& r = w.get(1);  // no move yet
+    std::cout << a << '[' << v[0] << ']' << r << v[1] << std::is_same_v<decltype(w.get(0)), std::string&&> << '\n';
+    auto&& x = w.get(1);
+    std::string b(std::move(x));
+    std::cout << b << '[' << v[1] << "]\n";
+}
+)cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

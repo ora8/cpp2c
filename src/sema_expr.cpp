@@ -1077,7 +1077,9 @@ TExprP Sema::make_call(FnId f, TExprP obj, const std::vector<TExprP>& args, bool
             return call;
         }
         call->ty = Type::ptr(t, func.ret.konst);
-        return deref(call, t, func.ret.konst);
+        TExprP r = deref(call, t, func.ret.konst);
+        // a call that returns `T&&` is an xvalue, as `std::move(x)`: it may be moved from
+        return func.ret.rvalue ? as_xvalue(r) : r;
     }
     call->ty = func.ret;
     return call;
@@ -1167,11 +1169,12 @@ void Sema::require_copyable(ClassId c, Span span) {
 }
 
 /// A new object of class `c` from `v`: a temporary is constructed in place, `std::move(x)`
-/// uses the move constructor (if there is one), everything else is copied.
+/// uses the move constructor (if there is one), everything else is copied (also
+/// `std::move(x)` of a `const` object, as in C++).
 VarInitP Sema::copy_or_move(const TExprP& v, ClassId c, Span span) {
     TExprP src = class_value(v, c, span);
     if (!v->lvalue) return vi_expr(src);
-    if (v->xvalue) {
+    if (v->xvalue && !v->konst) {
         if (auto m = classes_[c].move_ctor; m && !funcs_[*m].is_deleted)
             return ctor_call(*m, {as_xvalue(src)}, span);
     }

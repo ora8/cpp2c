@@ -157,6 +157,7 @@ struct Local {
     std::string c_name;
     LocalMode mode = LocalMode::Direct;
     bool is_ref = false;     // a reference (not an object of its own: `return r;` does not move)
+    bool is_rref = false;    // an rvalue reference `T&&` (`decltype(r)` is `T&&`)
     bool is_static = false;  // static local variable: lambdas use it without capturing it
     const ast::Init* const_init = nullptr;  // `const`/`constexpr` integer: its value in constant expressions
 };
@@ -781,7 +782,7 @@ private:
 
     // ----- sema_stmt.cpp: statements and bodies ----------------------------
     std::string declare_local(const std::string& name, Type ty, bool konst, LocalMode mode, Span span,
-                              bool is_ref = false);
+                              bool is_ref = false, bool is_rref = false);
     std::string fresh_temp();
     std::vector<TStmt> block(const std::vector<ast::StmtP>& stmts);
     std::vector<TStmt> sub(const ast::Stmt& s);

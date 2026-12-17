@@ -2238,7 +2238,8 @@ bool Sema::constraint_ok(const Expr* c, const std::vector<TemplateParam>& params
             for (const auto& p : resolve_params(s.params(*fparams))) {
                 if (!p.name) continue;
                 if (p.ty.is(TypeKind::Ref))
-                    declare_local(*p.name, p.ty.elem(), p.ty.konst, LocalMode::Deref, p.span, true);
+                    declare_local(*p.name, p.ty.elem(), p.ty.konst, LocalMode::Deref, p.span, true,
+                                  p.ty.rvalue);
                 else
                     declare_local(*p.name, p.ty, p.konst,
                                   p.ty.is_class() ? LocalMode::Deref : LocalMode::Direct, p.span);
@@ -2320,7 +2321,7 @@ bool Sema::requires_satisfied(const ast::RequiresExpr& r) {
         for (const auto& p : resolve_params(r.params)) {
             if (!p.name) continue;
             if (p.ty.is(TypeKind::Ref))
-                declare_local(*p.name, p.ty.elem(), p.ty.konst, LocalMode::Deref, p.span, true);
+                declare_local(*p.name, p.ty.elem(), p.ty.konst, LocalMode::Deref, p.span, true, p.ty.rvalue);
             else
                 declare_local(*p.name, p.ty, p.konst, p.ty.is_class() ? LocalMode::Deref : LocalMode::Direct,
                               p.span);

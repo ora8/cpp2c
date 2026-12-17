@@ -379,6 +379,7 @@ Type Sema::decltype_type(const ast::AType& t, Span span) {
     if (!t.paren && e.kind == ast::EK::Name && !e.has_targs) {  // `decltype(x)`: the declared type
         if (const Local* l = lookup_local(e.s1)) {
             unevaluated_names_.insert(l->c_name);
+            if (l->is_rref) return Type::rref(l->ty, l->konst);
             if (l->is_ref) return Type::ref(l->ty, l->konst);
             return l->ty;
         }
@@ -406,7 +407,7 @@ Type Sema::ret_type(const ast::FuncDecl& f, const std::vector<Param>& params) {
     for (const auto& p : params) {
         if (!p.name) continue;
         if (p.ty.is(TypeKind::Ref))
-            declare_local(*p.name, p.ty.elem(), p.ty.konst, LocalMode::Deref, p.span, true);
+            declare_local(*p.name, p.ty.elem(), p.ty.konst, LocalMode::Deref, p.span, true, p.ty.rvalue);
         else
             declare_local(*p.name, p.ty, p.konst, p.ty.is_class() ? LocalMode::Deref : LocalMode::Direct,
                           p.span);

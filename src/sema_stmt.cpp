@@ -56,11 +56,11 @@ struct ScopeGuard {
 }  // namespace
 
 std::string Sema::declare_local(const std::string& name, Type ty, bool konst, LocalMode mode, Span span,
-                                bool is_ref) {
+                                bool is_ref, bool is_rref) {
     auto& scope = cx_.scopes.back();
     if (scope.count(name)) fail("`" + name + "` is already declared in this block", span);
     std::string c = c_safe(name);
-    scope[name] = Local{std::move(ty), konst, c, mode, is_ref};
+    scope[name] = Local{std::move(ty), konst, c, mode, is_ref, is_rref};
     return c;
 }
 
@@ -732,7 +732,7 @@ void Sema::static_local(const ast::VarDecl& d, std::vector<TStmt>& out) {
     // the name refers to the object from here on (also in its own initializer, as in C++)
     auto& scope = cx_.scopes.back();
     if (scope.count(d.name)) fail("`" + d.name + "` is already declared in this block", span);
-    scope[d.name] = Local{ty, d.konst, c, LocalMode::Direct, false, true};
+    scope[d.name] = Local{ty, d.konst, c, LocalMode::Direct, false, false, true};  // static
     VarInitP init =
         d.init.kind == ast::Init::None && !ty.is_class() ? vi(VIK::None) : init_for(ty, d.init, span);
     auto var = mk_lv(TKind::Var, ty, false);
@@ -1007,7 +1007,9 @@ void Sema::bind_ref(const std::string& local, const Type& t, bool c, const TExpr
         fail("`" + type_name(v->ty) + "` cannot be bound to `" + type_name(t) + "&`", espan);
     }
     Type pty = Type::ptr(t, false);
-    std::string name = declare_local(local, t, c, LocalMode::Deref, span, true);
+    // `T&& r = std::move(x);`, `auto&& r = f();`: an rvalue reference (`auto&& r = x;` is a `T&`)
+    std::string name =
+        declare_local(local, t, c, LocalMode::Deref, span, true, rvalue && (v->xvalue || !v->lvalue));
     out.push_back(decl_stmt(name, pty, vi_expr(addr_of(target, pty)), std::nullopt));
 }
 

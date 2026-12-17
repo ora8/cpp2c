@@ -14,6 +14,10 @@ template <typename T>
 struct __iter_reference<T*> {
     using type = T&;
 };
+template <typename T>
+struct __iter_reference<const T*> {
+    using type = const T&;  // the elements of a `const` vector
+};
 
 template <typename It>
 class __reverse_iterator {
