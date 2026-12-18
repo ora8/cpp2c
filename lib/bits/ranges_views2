@@ -1,5 +1,6 @@
 // <ranges> of cpp2c, part 3: `std::views::cartesian_product`, `chunk_by`, `as_rvalue`,
-// `as_const`, `elements<N>`/`keys`/`values`, `common`, `take_while` and `concat` (C++26)
+// `as_const`, `elements<N>`/`keys`/`values`, `common`, `take_while`, `drop_while` and `concat`
+// (C++26)
 // (included by
 // <bits/ranges_views> at its end).
 #pragma once
@@ -944,6 +945,58 @@ __take_while_closure<P> take_while(P pred) {
     return __take_while_closure<P>{pred};
 }
 }  // namespace views
+// ----- drop_while_view --------------------------------------------------------------
+
+/// `std::ranges::drop_while_view` (C++20): the elements of `V` (a `ref_view` or an
+/// `owning_view`) from the first one for which the predicate is false; the iterators and the
+/// end are those of the range
+template <typename V, typename P>
+class drop_while_view {
+public:
+    using iterator = typename V::iterator;
+    using sentinel = typename V::sentinel;
+
+    drop_while_view(V base, P pred) : base_(move(base)), pred_(pred) {}
+    iterator begin() const {
+        iterator it = base_.begin();
+        sentinel e = base_.end();
+        while (!(it == e) && pred_(*it)) ++it;
+        return it;
+    }
+    sentinel end() const { return base_.end(); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    const P& pred() const { return pred_; }  // no `size()`, as in C++
+
+private:
+    V base_;
+    P pred_;
+};
+template <typename V, typename P>
+struct __range_sentinel<drop_while_view<V, P>> {
+    using type = typename V::sentinel;
+};
+
+/// `views::drop_while(pred)`: applied with `r | views::drop_while(pred)`
+template <typename P>
+struct __drop_while_closure {
+    P pred;
+};
+
+namespace views {
+template <typename R, typename P>
+drop_while_view<ref_view<R>, P> drop_while(R& r, P pred) {
+    return drop_while_view<ref_view<R>, P>(ref_view<R>(r), pred);
+}
+template <typename R, typename P>
+drop_while_view<owning_view<R>, P> drop_while(R&& r, P pred) {
+    return drop_while_view<owning_view<R>, P>(owning_view<R>(move(r)), pred);
+}
+template <typename P>
+__drop_while_closure<P> drop_while(P pred) {
+    return __drop_while_closure<P>{pred};
+}
+}  // namespace views
 }  // namespace ranges
 
 /// `r | std::views::chunk_by(pred)`
@@ -1015,4 +1068,15 @@ template <typename R, typename P>
 ranges::take_while_view<ranges::owning_view<R>, P> operator|(R&& r,
                                                              const ranges::__take_while_closure<P>& c) {
     return ranges::take_while_view<ranges::owning_view<R>, P>(ranges::owning_view<R>(move(r)), c.pred);
+}
+
+/// `r | std::views::drop_while(pred)`
+template <typename R, typename P>
+ranges::drop_while_view<ranges::ref_view<R>, P> operator|(R& r, const ranges::__drop_while_closure<P>& c) {
+    return ranges::drop_while_view<ranges::ref_view<R>, P>(ranges::ref_view<R>(r), c.pred);
+}
+template <typename R, typename P>
+ranges::drop_while_view<ranges::owning_view<R>, P> operator|(R&& r,
+                                                             const ranges::__drop_while_closure<P>& c) {
+    return ranges::drop_while_view<ranges::owning_view<R>, P>(ranges::owning_view<R>(move(r)), c.pred);
 }

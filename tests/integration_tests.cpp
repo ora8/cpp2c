@@ -7325,6 +7325,60 @@ int main() {
              "", true);  // g++'s std::generator needs copy elision
 }
 
+TEST(views_drop_while) {
+    like_gpp("views_drop_while",
+             R"cpp(#include <generator>
+#include <iostream>
+#include <list>
+#include <print>
+#include <ranges>
+#include <string>
+#include <vector>
+
+std::generator<int> countdown() {
+    for (int i = 5; i >= 0; --i) co_yield i;
+}
+
+int main() {
+    std::vector<int> v{1, 3, 5, 6, 7, 8};
+    for (int x : v | std::views::drop_while([](int x) { return x % 2 == 1; })) std::cout << x << ' ';
+    std::cout << '\n';
+    for (int& x : std::views::drop_while(v, [](int x) { return x < 6; })) x *= 10;  // changes v
+    for (int x : v) std::cout << x << ' ';
+    std::cout << '\n';
+
+    std::string line = "   trim me  ";
+    std::string left;
+    for (char c : line | std::views::drop_while([](char c) { return c == ' '; })) left += c;
+    std::cout << '[' << left << "]\n";
+    auto not_space = [](char c) { return c == ' '; };
+    std::string trimmed;
+    for (char c : line | std::views::drop_while(not_space) | std::views::reverse | std::views::drop_while(not_space) |
+                      std::views::reverse)
+        trimmed += c;
+    std::cout << '[' << trimmed << "]\n";
+
+    for (int n : countdown() | std::views::drop_while([](int n) { return n > 2; })) std::cout << n;
+    std::cout << '\n';
+    for (int n : std::views::iota(1) | std::views::drop_while([](int n) { return n < 5; }) | std::views::take(3))
+        std::cout << n;
+    std::cout << '\n';
+    std::list<std::string> lines{"#", "# comment", "code", "# not skipped"};
+    for (const std::string& l : lines | std::views::drop_while([](const std::string& l) { return l[0] == '#'; }))
+        std::cout << l << '|';
+    std::cout << '\n';
+    auto all = v | std::views::drop_while([](int) { return true; });
+    auto none = v | std::views::drop_while([](int x) { return x > 100; });
+    std::cout << all.empty() << none.empty() << *none.begin() << '\n';
+    auto c = std::vector<int>{0, 0, 4, 2} | std::views::drop_while([](int x) { return x == 0; }) | std::views::common;
+    std::vector<int> copy(c.begin(), c.end());
+    std::cout << copy.size() << copy[0] << '\n';
+    std::println("{}", std::views::iota(1, 8) | std::views::drop_while([](int x) { return x < 4; }));
+}
+)cpp",
+             "", true);  // g++'s std::generator needs copy elision
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>
