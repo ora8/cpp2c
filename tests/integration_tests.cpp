@@ -7379,6 +7379,53 @@ int main() {
              "", true);  // g++'s std::generator needs copy elision
 }
 
+TEST(views_counted) {
+    like_gpp("views_counted",
+             R"cpp(#include <deque>
+#include <iostream>
+#include <list>
+#include <print>
+#include <ranges>
+#include <string>
+#include <vector>
+
+int main() {
+    std::vector<int> v{10, 20, 30, 40, 50};
+    for (int x : std::views::counted(v.begin() + 1, 3)) std::cout << x << ' ';
+    std::cout << '\n';
+    auto c = std::views::counted(v.begin() + 2, 2);
+    c[0] = 300;  // changes v
+    std::cout << c.size() << c.empty() << c.front() << c[1] << v[2] << '\n';
+
+    int arr[] = {1, 2, 3, 4};
+    int sum = 0;
+    for (int x : std::views::counted(arr, 3)) sum += x;
+    std::cout << sum << '\n';
+
+    std::list<std::string> l{"a", "b", "c", "d"};
+    for (const std::string& s : std::views::counted(l.begin(), 2)) std::cout << s;
+    std::cout << std::views::counted(l.begin(), 3).size() << '\n';
+    for (std::string& s : std::views::counted(l.begin(), 4)) s += "!";
+    std::cout << l.back() << '\n';
+
+    std::deque<int> d{5, 6, 7};
+    auto dc = std::views::counted(d.begin() + 1, 2);
+    std::cout << dc[0] << dc[1] << '\n';
+    for (int x : std::views::counted(v.begin(), 5) | std::views::reverse) std::cout << x << ' ';
+    std::cout << '\n';
+    for (int x : std::views::counted(v.begin(), 5) | std::views::filter([](int x) { return x > 25; }) |
+                     std::views::take(2))
+        std::cout << x << ' ';
+    std::cout << '\n';
+    std::string s = "counted";
+    std::string part;
+    for (char ch : std::views::counted(s.begin() + 2, 3)) part += ch;
+    std::cout << part << std::views::counted(s.begin(), 0).empty() << '\n';
+    std::println("{}", std::views::counted(v.begin() + 3, 2));
+}
+)cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

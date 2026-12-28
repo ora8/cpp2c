@@ -1,6 +1,6 @@
 // <ranges> of cpp2c, part 3: `std::views::cartesian_product`, `chunk_by`, `as_rvalue`,
-// `as_const`, `elements<N>`/`keys`/`values`, `common`, `take_while`, `drop_while` and `concat`
-// (C++26)
+// `as_const`, `elements<N>`/`keys`/`values`, `common`, `take_while`, `drop_while`, `counted`
+// and `concat` (C++26)
 // (included by
 // <bits/ranges_views> at its end).
 #pragma once
@@ -995,6 +995,85 @@ drop_while_view<owning_view<R>, P> drop_while(R&& r, P pred) {
 template <typename P>
 __drop_while_closure<P> drop_while(P pred) {
     return __drop_while_closure<P>{pred};
+}
+}  // namespace views
+// ----- views::counted ---------------------------------------------------------------
+
+/// an iterator that also counts how many elements are left (`std::counted_iterator`); two of
+/// them are equal when as many are left
+template <typename It>
+class __counted_iterator {
+public:
+    using reference = typename __iter_reference<It>::type;
+    using value_type = remove_cvref_t<reference>;
+    using difference_type = long;
+
+    __counted_iterator() : it_(), left_(0) {}
+    __counted_iterator(It it, long left) : it_(it), left_(left) {}
+
+    reference operator*() const { return *it_; }
+    __counted_iterator& operator++() {
+        ++it_;
+        --left_;
+        return *this;
+    }
+    void operator++(int) { ++*this; }
+    __counted_iterator& operator--() {
+        --it_;
+        ++left_;
+        return *this;
+    }
+    __counted_iterator operator--(int) {
+        __counted_iterator old = *this;
+        --*this;
+        return old;
+    }
+    bool operator==(const __counted_iterator& other) const { return left_ == other.left_; }
+    bool operator!=(const __counted_iterator& other) const { return left_ != other.left_; }
+    long count() const { return left_; }
+
+private:
+    It it_;
+    long left_;
+};
+
+/// `std::views::counted(it, n)`: the `n` elements from `it` (g++ gives a `span` or a
+/// `subrange`; the elements, `size()`, `[]` and `front()` are the same)
+template <typename It>
+class __counted_view {
+public:
+    using iterator = __counted_iterator<It>;
+    using sentinel = iterator;
+
+    __counted_view(It first, long n) : first_(first), n_(n) {}
+    iterator begin() const { return iterator(first_, n_); }
+    /// after the last element (walked to, so that `views::reverse` can go back from it)
+    iterator end() const {
+        It it = first_;
+        for (long i = 0; i < n_; ++i) ++it;
+        return iterator(it, 0);
+    }
+    unsigned long size() const { return static_cast<unsigned long>(n_); }
+    bool empty() const { return n_ == 0; }
+    explicit operator bool() const { return n_ != 0; }
+    typename __iter_reference<It>::type front() const { return *first_; }
+    /// element `i` (iterators with `it[i]`: pointers, `deque`)
+    typename __iter_reference<It>::type operator[](long i) const { return first_[i]; }
+
+private:
+    It first_;
+    long n_;
+};
+template <typename It>
+struct __range_sentinel<__counted_view<It>> {
+    using type = __counted_iterator<It>;
+};
+
+namespace views {
+/// `std::views::counted(it, n)`: the `n` elements from the iterator `it` (not applied with `|`)
+template <typename It>
+__counted_view<It> counted(It it, long n) {
+    return __counted_view<It>(it, n);
 }
 }  // namespace views
 }  // namespace ranges
