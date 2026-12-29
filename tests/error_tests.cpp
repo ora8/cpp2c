@@ -887,6 +887,8 @@ TEST(variant) {
            "the constraints of `variant<double, string><int>` are not satisfied");
     expect(h + "struct ND { ND(int) {} };\nint main() { std::variant<ND, int> v; }",
            "`ND` has no default constructor");
+    expect("#include <string>\nint main(int argc, char**) { auto s = argc ? std::string(\"a\") : 5; }",
+           "`?:` with incompatible types `string` and `int`");
     expect(h + "int main() { std::variant<int> a, b, c, d; std::visit([](auto, auto, auto, auto) {}, a, b, c, d); }",
            "no matching overload of `visit`");
     expect("auto& f() { return 1; }\nint main() { return f(); }",

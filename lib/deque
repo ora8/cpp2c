@@ -285,7 +285,10 @@ public:
         size_ = 0;
     }
 
-    void resize(size_t n) { resize(n, T()); }
+    void resize(size_t n) {  // (without copies: also for elements that can only be moved)
+        while (size_ > n) pop_back();
+        while (size_ < n) push_back(T());
+    }
     void resize(size_t n, const T& value) {
         while (size_ > n) pop_back();
         while (size_ < n) push_back(value);

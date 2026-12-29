@@ -1916,6 +1916,21 @@ TExprP Sema::expr_cond(const ast::Expr& e) {
     auto decay = [](const TExprP& v) {
         return v->ty.is(TypeKind::Array) ? Type::ptr(v->ty.elem(), v->konst) : v->ty;
     };
+    // a value of another type that converts to the class of the other operand (but not the other
+    // way round) becomes an object of that class, as in C++: `ok ? name : "none"` is a `string`
+    auto converts = [&](const TExprP& v, ClassId k) {
+        return !v->ty.is_class() && (converting_ctor(v, k) || template_converts(v, k));
+    };
+    if (av->ty.is_class() && !bv->ty.is_class() && converts(bv, av->ty.cls))
+        bv = convert_to_class(bv, av->ty.cls, e.c->span);
+    else if (bv->ty.is_class() && !av->ty.is_class() && converts(av, bv->ty.cls))
+        av = convert_to_class(av, bv->ty.cls, e.b->span);
+    else if (av->ty.is_class() && bv->ty.is_class() && av->ty.cls != bv->ty.cls) {
+        if (is_derived(bv->ty.cls, av->ty.cls))
+            bv = class_value(bv, av->ty.cls, e.c->span);  // to the base
+        else if (is_derived(av->ty.cls, bv->ty.cls))
+            av = class_value(av, bv->ty.cls, e.b->span);
+    }
     const Type x = decay(av), y = decay(bv);
     Type ty;
     if (x.is_enum() && x.enm == y.enm)

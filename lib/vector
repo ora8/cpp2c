@@ -104,14 +104,23 @@ public:
         data_ = bigger;
         cap_ = n;
     }
-    void resize(size_t n) { resize(n, T()); }
+    // (without copies, also for elements that can only be moved: `vector<unique_ptr<T>>`)
+    void resize(size_t n) {
+        if (n > cap_) reserve(n);
+        for (size_t i = size_; i < n; ++i) data_[i] = T();
+        for (size_t i = n; i < size_; ++i) data_[i] = T();
+        size_ = n;
+    }
     void resize(size_t n, const T& value) {
         if (n > cap_) reserve(n);
         for (size_t i = size_; i < n; ++i) data_[i] = value;
         for (size_t i = n; i < size_; ++i) data_[i] = T();
         size_ = n;
     }
-    void clear() { resize(0); }
+    void clear() {
+        for (size_t i = 0; i < size_; ++i) data_[i] = T();
+        size_ = 0;
+    }
 
     void push_back(const T& value) {
         if (size_ == cap_) {

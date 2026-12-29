@@ -7330,6 +7330,81 @@ int main() {
 )cpp");
 }
 
+TEST(move_only_vector_resize_and_conditional_with_conversion) {
+    like_gpp("move_only_vector_resize_and_conditional_with_conversion", R"cpp(#include <deque>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+struct Node {
+    std::string name;
+    explicit Node(std::string n) : name(std::move(n)) {}
+    ~Node() { std::cout << "~" << name << "\n"; }
+};
+
+struct Named {
+    std::string n;
+    const std::string& name() const { return n; }
+};
+
+std::string label(int k) { return k > 0 ? "positive" : std::to_string(k); }
+
+int main() {
+    std::vector<std::unique_ptr<Node>> v;
+    v.push_back(std::make_unique<Node>("a"));
+    v.push_back(std::make_unique<Node>("b"));
+    v.resize(3);
+    std::cout << v.size() << (v[2] == nullptr) << "\n";
+    v.resize(1);
+    std::cout << "resized\n";
+    v.clear();
+    std::cout << "cleared " << v.size() << "\n";
+    std::deque<std::unique_ptr<Node>> d;
+    d.push_back(std::make_unique<Node>("c"));
+    d.resize(2);
+    d.resize(0);
+    std::cout << "deque " << d.size() << "\n";
+
+    Named x{"x"};
+    const Named* p = &x;
+    const Named* none = nullptr;
+    std::cout << (p ? p->name() : "null") << " " << (none ? none->name() : "null") << "\n";
+    std::string s = true ? "lit" : std::string("str");
+    std::cout << s << " " << label(3) << " " << label(-2) << "\n";
+    std::optional<std::string> o;
+    std::cout << (o ? *o : "empty") << "\n";
+    const char* c = "c-string";
+    std::string t = false ? std::string("a") : c;
+    std::cout << t << " " << (s.size() > 2 ? s : "short") << "\n";
+}
+)cpp");
+}
+
+TEST(conditional_with_base_and_derived) {
+    like_gpp("conditional_with_base_and_derived", R"cpp(#include <iostream>
+#include <string>
+struct Base { std::string id = "base"; virtual ~Base() = default; virtual std::string who() const { return "Base " + id; } };
+struct Derived : Base { std::string who() const override { return "Derived " + id; } };
+struct Other { int k = 0; };
+struct Mix : Other, Base { std::string who() const override { return "Mix"; } };
+int main(int argc, char**) {
+    Base b;
+    Derived d;
+    Mix m;
+    const Base& r = argc > 1 ? b : d;
+    std::cout << r.who() << "\n";
+    const Base& r2 = argc > 5 ? static_cast<const Base&>(d) : m;
+    std::cout << r2.who() << "\n";
+    (argc > 0 ? b : d).id = "changed";
+    std::cout << b.id << " " << d.id << "\n";
+    for (int i = 0; i < 3; ++i) std::cout << (i % 2 ? std::string(i, '*') : "even") << ";";
+    std::cout << "\n";
+}
+)cpp");
+}
+
 TEST(views_filter) {
     like_gpp("views_filter",
              R"cpp(#include <generator>

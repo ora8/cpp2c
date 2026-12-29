@@ -599,8 +599,8 @@ methods that are used.
 - `vector<T>`: `vector()`, `vector(n)`, `vector(n, value)`, brace lists (`{1, 2, 3}`),
   `vector(first, last)` (iterators of another container or of a view), copy,
   `push_back`/`pop_back`, `[]`, `front`/`back`, `size`/`empty`/`capacity`,
-  `reserve`/`resize`/`clear`, `begin`/`end` (pointers), `insert`/`erase` at a position,
-  `erase(first, last)`, `swap`,
+  `reserve`/`resize`/`clear` (also of elements that can only be moved, `vector<unique_ptr<T>>`),
+  `begin`/`end` (pointers), `insert`/`erase` at a position, `erase(first, last)`, `swap`,
   `==`/`!=`/`<`
 - `initializer_list<T>`: for a brace list the compiler puts the elements into a hidden array
   that lives until the end of the full expression, as in C++
@@ -1518,7 +1518,8 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
 - `int`, `long`, `unsigned`, `char`, `bool`, `double`, …, pointers, arrays of numbers and pointers
 - `if`, `while`, `do … while`, `for`, range-based `for`, `break`, `continue`, `?:` (also with
   objects; of two lvalues of the same type an lvalue, `(c ? a : b) = 0`; `c ? char : char` is a
-  `char`), `auto`, `auto&`, `static_cast`, C casts
+  `char`; a value that converts to the class of the other side becomes such an object,
+  `ok ? name : "none"` is a `string`; of a derived and a base class the base), `auto`, `auto&`, `static_cast`, C casts
 - `std::cout`/`std::cerr`/`std::clog` with `<<`, `std::endl`, `std::flush` and manipulators
   (`os << tab` with your own `std::ostream& tab(std::ostream&)`; as in C++ `std::cerr` is tied to
   `std::cout`: what `cout` holds appears before the output to `cerr`), `std::cin` (see above), `printf`, `snprintf`, some functions from
