@@ -6568,6 +6568,83 @@ int main() {
 )cpp");
 }
 
+TEST(static_fields_of_objects) {
+    // static fields that are objects or arrays of objects: a singleton of its own class, `const`
+    // and `inline` ones, arrays, a `vector`, and one of a class template; constructed with the
+    // global objects in the order of their definitions, destroyed in reverse order
+    like_gpp("static_fields_of_objects", R"cpp(#include <iostream>
+#include <map>
+#include <string>
+#include <vector>
+
+struct Tracer {
+    std::string name;
+    explicit Tracer(std::string n) : name(std::move(n)) { std::cout << "construct " << name << '\n'; }
+    ~Tracer() { std::cout << "destroy " << name << '\n'; }
+};
+
+Tracer before("global before");
+
+// a singleton: the class's own type as a static field
+class Registry {
+public:
+    static Registry instance;
+    void add(const std::string& name, int value) { entries_[name] = value; }
+    int get(const std::string& name) const { return entries_.at(name); }
+    std::size_t size() const { return entries_.size(); }
+
+private:
+    Registry() { std::cout << "registry ready\n"; }
+    std::map<std::string, int> entries_;
+};
+Registry Registry::instance;
+
+struct Point {
+    int x = 0;
+    int y = 0;
+};
+
+struct Shapes {
+    static const Point origin;
+    static Point corners[4];
+    static inline Point center{5, 5};   // defined in the class
+    static Tracer tracers[2];
+    static std::vector<std::string> names;
+};
+const Point Shapes::origin{1, 2};
+Point Shapes::corners[4] = {{0, 0}, {10, 0}, {10, 10}};
+Tracer Shapes::tracers[2] = {Tracer("first static"), Tracer("second static")};
+std::vector<std::string> Shapes::names{"square", "circle"};
+
+Tracer after("global after");
+
+template <typename T>
+struct Counter {
+    static std::vector<T> seen;
+    static void add(const T& v) { seen.push_back(v); }
+};
+template <typename T>
+std::vector<T> Counter<T>::seen;
+
+int main() {
+    std::cout << "main\n";
+    Registry::instance.add("one", 1);
+    Registry::instance.add("two", 2);
+    std::cout << Registry::instance.size() << Registry::instance.get("two") << '\n';
+    std::cout << Shapes::origin.x << Shapes::origin.y << ' ' << Shapes::corners[1].x << Shapes::corners[3].y << ' '
+              << Shapes::center.x << ' ' << Shapes::tracers[1].name << ' ' << Shapes::names.size() << '\n';
+    Shapes::names.push_back("triangle");
+    Shapes::center.y = 7;
+    for (const auto& n : Shapes::names) std::cout << n << ' ';
+    std::cout << Shapes::center.y << '\n';
+    Counter<int>::add(3);
+    Counter<int>::add(4);
+    Counter<std::string>::add("x");
+    std::cout << Counter<int>::seen.size() << Counter<std::string>::seen[0] << '\n';
+}
+)cpp");
+}
+
 TEST(views_filter) {
     like_gpp("views_filter",
              R"cpp(#include <generator>

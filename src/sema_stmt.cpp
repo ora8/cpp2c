@@ -1429,12 +1429,21 @@ std::vector<TStmt> Sema::vptr_reset(ClassId c) const {
 /// After the destructor body: destroy the fields backwards, then the base.
 void Sema::global_object(const std::string& name, std::vector<TStmt>& init, std::vector<TStmt>& destroy) {
     const GlobalVar g = globals_.at(name);
+    construct_object(g.c_name, g.ty, g.init, g.span, init, destroy);
+}
+
+/// A global object or static field (or an array of objects): its construction and destruction
+void Sema::construct_object(const std::string& c_name, const Type& ty, const ast::Init* in, Span span,
+                            std::vector<TStmt>& init, std::vector<TStmt>& destroy) {
+    const Type& et = ty.is(TypeKind::Array) ? ty.elem() : ty;
+    require_complete(et, span);
+    require_concrete(et.cls, span);
     static const ast::Init none;
-    VarInitP vi = init_for(g.ty, g.init ? *g.init : none, g.span);
-    auto var = mk_lv(TKind::Var, g.ty, false);
-    var->s = g.c_name;
-    init.push_back(init_stmt(var, g.ty, vi));
-    if (auto c = destroy_of(g.ty)) {
+    VarInitP vi = init_for(ty, in ? *in : none, span);
+    auto var = mk_lv(TKind::Var, ty, false);
+    var->s = c_name;
+    init.push_back(init_stmt(var, ty, vi));
+    if (auto c = destroy_of(ty)) {
         TStmt s = stmt_of(TSK::Destroy);
         s.e = var;
         s.cls = *c;

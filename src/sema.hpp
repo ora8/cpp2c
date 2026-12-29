@@ -69,6 +69,7 @@ struct StaticInfo {
     bool defined = false;
     uint64_t align = 0;  // `alignas` (0: none)
     Span span;
+    size_t order = 0;  // an object: position of its definition (order of construction)
 };
 
 struct Slot {
@@ -919,6 +920,9 @@ private:
     void global_object(const std::string& name, std::vector<TStmt>& init, std::vector<TStmt>& destroy);
     /// translated global objects: (order, init, destroy)
     std::vector<std::tuple<size_t, std::vector<TStmt>, std::vector<TStmt>>> global_objects_;
+    size_t definitions_ = 0;  // global variables and static fields defined so far (their order)
+    void construct_object(const std::string& c_name, const Type& ty, const ast::Init* init, Span span,
+                          std::vector<TStmt>& out, std::vector<TStmt>& destroy);
     std::map<FnId, TFunction> prechecked_;  // functions checked in advance for `auto` return
     void ensure_return_type(FnId f, Span span);
     TExprP this_part(const std::string& path, const Type& ty) const;

@@ -188,6 +188,8 @@ TEST(templates) {
     // ... but only if the method is used
     CHECK(ok("template <typename T> struct S { void f() { T x = 1; x.y(); } }; int main() { S<int> s; }"));
     expect("struct K { static int n; }; int main() { return K::n; }", "is used but never defined");
+    expect("struct P { int x; }; struct K { static P p; }; int main() { return K::p.x; }",
+           "static field `K::p` is used but never defined (e.g. `P K::p;`)");
     CHECK(ok("struct K { static int n; }; int main() { return 0; }"));
 }
 

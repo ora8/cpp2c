@@ -717,6 +717,7 @@ void Sema::declare_item(const ast::Item& item) {
             }
             st->defined = true;
             st->init = item.init.kind == ast::Init::None ? nullptr : &item.init;
+            st->order = definitions_++;
             return;
         }
         case ast::IK::Globals:
@@ -750,12 +751,8 @@ void Sema::declare_item(const ast::Item& item) {
                          d.span);
                 }
                 if (globals_.count(d.name)) fail("`" + d.name + "` is defined more than once", d.span);
-                globals_[d.name] = GlobalVar{mangled_data(d.name, std::nullopt, d.span),
-                                             ty,
-                                             d.konst,
-                                             &d.init,
-                                             d.span,
-                                             global_order_.size()};
+                globals_[d.name] = GlobalVar{
+                    mangled_data(d.name, std::nullopt, d.span), ty, d.konst, &d.init, d.span, definitions_++};
                 // as in C++, every object is constructed, even an unused one, but not those of the library
                 auto file = static_cast<size_t>(d.span.file);
                 globals_[d.name].used = !(file < library_files.size() && library_files[file]);
@@ -1023,9 +1020,11 @@ void Sema::declare_field(ClassId id, const ast::VarDecl& v, bool is_static, Acce
         if (f.name == v.name) fail("field `" + v.name + "` is declared more than once", v.span);
     const ast::Init* init = v.init.kind == ast::Init::None ? nullptr : &v.init;
     if (is_static) {
-        if (!ty.is_scalar() && !(ty.is(TypeKind::Array) && ty.elem().is_scalar())) {
-            fail("static fields are only allowed for numbers, pointers and arrays of them", v.span);
-        }
+        // objects and arrays of objects too (`static Registry instance;`): constructed with the
+        // global objects; their class may still be incomplete here (`static S instance;` in `S`)
+        const Type& et = ty.is(TypeKind::Array) ? ty.elem() : ty;
+        if (!ty.is_scalar() && !(ty.is(TypeKind::Array) && et.is_scalar()) && !et.is_class())
+            fail("static fields are only allowed for numbers, pointers, objects and arrays of them", v.span);
         StaticInfo s;
         s.name = v.name;
         s.c_name = mangled_data(v.name, id, v.span);
@@ -1035,7 +1034,8 @@ void Sema::declare_field(ClassId id, const ast::VarDecl& v, bool is_static, Acce
         s.init = init;
         s.defined = init != nullptr;
         s.span = v.span;
-        s.align = explicit_align(v.aligns, size_align(ty).second, v.span);
+        s.order = definitions_++;
+        s.align = v.aligns.empty() ? 0 : explicit_align(v.aligns, size_align(ty).second, v.span);
         c.statics.push_back(std::move(s));
         return;
     }
@@ -1641,6 +1641,15 @@ TProgram Sema::check_all() {
                 cx_.cls = classes_done;
                 enter_ns(classes_[classes_done].ns, st.span);
                 guarded([&] {
+                    const Type& et = st.ty.is(TypeKind::Array) ? st.ty.elem() : st.ty;
+                    if (et.is_class()) {          // an object: constructed before `main`, as a global one
+                        if (!st.defined) return;  // declared only (as in C++: unusable then)
+                        std::vector<TStmt> init, destroy;
+                        construct_object(st.c_name, st.ty, st.init, st.span, init, destroy);
+                        global_objects_.emplace_back(st.order, std::move(init), std::move(destroy));
+                        prog.globals.push_back(TGlobal{st.c_name, st.ty, nullptr, false, st.align});
+                        return;
+                    }
                     TExprP init = st.init ? constant_init(st.ty, st.init, st.konst, st.span) : nullptr;
                     prog.globals.push_back(TGlobal{st.c_name, st.ty, init, false, st.align});
                 });

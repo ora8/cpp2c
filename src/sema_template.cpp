@@ -2177,7 +2177,7 @@ TExprP Sema::var_template_object(const std::string& name, const std::vector<Temp
                     item.ty.konst,
                     &init,
                     item.span,
-                    global_order_.size()};
+                    definitions_++};
         globals_[gname] = g;
         global_order_.push_back(gname);
         known = var_template_objects_.emplace(key, gname).first;

@@ -195,9 +195,12 @@ void Sema::check_access(ClassId owner, Access access, const std::string& what, S
 void Sema::require_defined(ClassId owner, const StaticInfo& st, Span span) const {
     if (st.defined) return;
     const std::string& c = classes_[owner].name;
-    fail("static field `" + c + "::" + st.name + "` is used but never defined (e.g. `int " + c + "::" +
-             st.name + " = 0;`)",
-         span);
+    const Type& et = st.ty.is(TypeKind::Array) ? st.ty.elem() : st.ty;
+    std::string def = et.is_class()
+                          ? type_name(et) + " " + c + "::" + st.name +
+                                (st.ty.is(TypeKind::Array) ? "[" + std::to_string(st.ty.len) + "]" : "") + ";"
+                          : "int " + c + "::" + st.name + " = 0;";
+    fail("static field `" + c + "::" + st.name + "` is used but never defined (e.g. `" + def + "`)", span);
 }
 
 // ----- Conversions -------------------------------------------------------------
