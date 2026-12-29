@@ -150,6 +150,23 @@ public:
         buf()[len] = '\0';
         set_size(len);
     }
+    /// removes `n` characters from `pos` (all of them after `pos` by default)
+    string& erase(size_t pos = 0, size_t n = npos) {
+        size_t len = size();
+        if (pos > len) pos = len;
+        if (n > len - pos) n = len - pos;
+        char* d = buf();
+        for (size_t i = pos; i + n <= len; ++i) d[i] = d[i + n];  // with the terminator
+        set_size(len - n);
+        return *this;
+    }
+    /// removes `[first, last)`; returns a pointer to the character after them
+    char* erase(char* first, char* last) {
+        size_t at = first - buf();
+        erase(at, last - first);
+        return buf() + at;
+    }
+    char* erase(char* pos) { return erase(pos, pos + 1); }
 
     string& append(const string& s) {
         size_t n = s.size();  // `s` may be `*this`: read the size before growing
@@ -361,6 +378,25 @@ inline string to_string(double v) {
 }
 inline string to_string(float v) {
     return to_string((double)v);
+}
+
+/// C++20 `std::erase_if(s, pred)` and `std::erase(s, c)`: remove characters; return how many
+template <typename Pred>
+size_t erase_if(string& s, Pred pred) {
+    char* first = s.begin();
+    char* last = s.end();
+    char* result = first;
+    for (; first != last; ++first)
+        if (!pred(*first)) {
+            *result = *first;
+            ++result;
+        }
+    size_t n = last - result;
+    s.erase(result, last);
+    return n;
+}
+inline size_t erase(string& s, char c) {
+    return erase_if(s, [c](char x) { return x == c; });
 }
 
 template <>

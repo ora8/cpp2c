@@ -2480,15 +2480,31 @@ private:
         return t;
     }
 
+    /// May evaluating `e` change something? (`++it` of a class is `*operator++(&it)`: a call
+    /// below a dereference)
+    bool has_effect(const TExprP& e) const {
+        if (!e) return false;
+        switch (e->kind) {
+            case TKind::Lit:
+            case TKind::Var:
+            case TKind::SizeOf: return false;
+            case TKind::Unary: return e->s == "++" || e->s == "--" || has_effect(e->a);
+            case TKind::ClassAssign:
+                return p_.classes[e->cls].assign.has_value() || has_effect(e->a) || has_effect(e->b);
+            case TKind::Deref:
+            case TKind::AddrOf:
+            case TKind::Field:
+            case TKind::Cast:
+            case TKind::Index:
+            case TKind::Binary: return has_effect(e->a) || has_effect(e->b);
+            default: return true;
+        }
+    }
+
     std::string texpr_comma(const TExprP& e) {
         // left part as a separate statement (C evaluates `a, b` in order as well)
         std::string a = expr(e->a);
-        bool effect = e->a->kind == TKind::Call || e->a->kind == TKind::VCall || e->a->kind == TKind::Assign ||
-                      e->a->kind == TKind::Postfix || e->a->kind == TKind::Comma ||
-                      e->a->kind == TKind::Logical || e->a->kind == TKind::Cond ||
-                      (e->a->kind == TKind::Unary && (e->a->s == "++" || e->a->s == "--")) ||
-                      (e->a->kind == TKind::ClassAssign && p_.classes[e->a->cls].assign);
-        if (effect && !a.empty()) {
+        if (has_effect(e->a) && !a.empty()) {
             if (e->a->ty.is_void() || e->a->kind == TKind::Call || e->a->kind == TKind::VCall ||
                 e->a->kind == TKind::Assign) {
                 line(strip_parens(a) + ";");

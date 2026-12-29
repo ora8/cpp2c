@@ -19,16 +19,16 @@ namespace {
 
 /// Standard headers that are skipped (the library is built in).
 const char* const SYSTEM_HEADERS[] = {
-    "cstdio",   "cstdlib",  "cmath",    "cstring",  "cstdint", "climits", "stdio.h",   "stdlib.h", "math.h",
-    "string.h", "stdint.h", "stddef.h", "limits.h", "ostream", "iomanip", "algorithm", "cassert",  "assert.h",
+    "cstdio",   "cstdlib",  "cmath",    "cstring",  "cstdint", "climits", "stdio.h", "stdlib.h", "math.h",
+    "string.h", "stdint.h", "stddef.h", "limits.h", "ostream", "iomanip", "cassert", "assert.h",
 };
 
 /// Standard headers that exist in C++ but whose library cpp2c does not provide.
 /// Including one is an error with a clear message instead of "not found".
 // clang-format off
 const char* const UNSUPPORTED_HEADERS[] = {
-    "fstream", "iosfwd", "ios", "streambuf", "numeric",
-    "iterator", "compare", "new", "charconv",
+    "fstream", "iosfwd", "ios", "streambuf",
+    "compare", "new", "charconv",
     "filesystem", "regex", "random",
     "cctype", "cerrno", "cfloat", "ctime", "cstdarg", "source_location",
 };

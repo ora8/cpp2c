@@ -165,11 +165,11 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<cmath>`, …) are skipped, the library is built in. `<string>`, `<vector>`,
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
-  `<array>`, `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
+  `<algorithm>`, `<iterator>`, `<numeric>`, `<array>`, `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
   `<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `std::views::iota`, `std::views::filter`, `std::views::transform`, `std::views::take`, `std::views::drop`, `std::views::reverse`, `std::views::enumerate`, `std::views::zip`, `std::views::zip_transform`, `std::views::chunk`, `std::views::slide`, `std::views::join`, `std::views::split`, `std::views::stride`, `std::views::adjacent<N>`, `std::views::pairwise`, `std::views::adjacent_transform<N>`, `std::views::pairwise_transform`, `std::views::cartesian_product`, `std::views::chunk_by`, `std::views::as_rvalue`, `std::views::as_const`, `std::views::elements<N>`, `std::views::keys`, `std::views::values`, `std::views::common`, `std::views::take_while`, `std::views::drop_while`, `std::views::counted`, `std::views::istream<T>`, `std::views::repeat`, `std::views::concat` (C++26), `std::views::cache_latest` (C++26), `std::views::as_input` (C++26), `std::ranges::less` and the other `std::ranges::` comparisons, and `std::ranges::elements_of`), `<ratio>`, `<semaphore>`,
   `<stack>`, `<span>`, `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` come from cpp2c's
   own library (see below). Other standard headers
-  (`<regex>`, `<numeric>`, …) are reported as not supported.
+  (`<regex>`, `<random>`, …) are reported as not supported.
 - `#pragma once` and classic include guards
 - `#define` / `#undef` for object-like and function-like macros, with `#` (stringizing), `##`
   (pasting) and `__VA_ARGS__`. Recursion is prevented with "hide sets" as in the standard
@@ -577,7 +577,7 @@ methods that are used.
   also of a `list<char>` or a part of `views::split`), copy, `+`, `+=`, `==`/`!=`/`<`/…, also with
   `const char*`, `size`/`length`/`empty`, `[]`, `c_str`, `push_back`/`pop_back`, `substr`,
   `find` (character or string, `string::npos`), `compare`, `reserve`/`resize`/`clear`,
-  `begin`/`end`, `<<` on `std::cout`, `to_string` for all integer and floating point types
+  `erase(pos, n)` and `erase` of iterators, `begin`/`end`, `<<` on `std::cout`, `to_string` for all integer and floating point types
   (`"%f"` as in C++). A `string` is 24 bytes: an anonymous
   union of `char small_[24]` and `{heap_, size_, cap_}`. Strings of up to 23 characters live in
   the object itself, without `malloc` ("small string optimization"; libstdc++ keeps only 15,
@@ -596,7 +596,8 @@ methods that are used.
 - `vector<T>`: `vector()`, `vector(n)`, `vector(n, value)`, brace lists (`{1, 2, 3}`),
   `vector(first, last)` (iterators of another container or of a view), copy,
   `push_back`/`pop_back`, `[]`, `front`/`back`, `size`/`empty`/`capacity`,
-  `reserve`/`resize`/`clear`, `begin`/`end` (pointers), `insert`/`erase` at a position, `swap`,
+  `reserve`/`resize`/`clear`, `begin`/`end` (pointers), `insert`/`erase` at a position,
+  `erase(first, last)`, `swap`,
   `==`/`!=`/`<`
 - `initializer_list<T>`: for a brace list the compiler puts the elements into a hidden array
   that lives until the end of the full expression, as in C++
@@ -907,6 +908,56 @@ value. The multi containers place an equal key where libstdc++ does: before the 
 with that key, or, for `std::string` keys in a table of up to 20 elements, after the first of
 them (libstdc++ searches such small tables element by element). Not provided: reverse
 iterators, `extract`/`merge` and heterogeneous lookup.
+
+## Algorithms: `<algorithm>`, `<numeric>` and `<iterator>`
+
+The algorithms are ordinary function templates in `lib/algorithm`, `lib/numeric` and
+`lib/iterator`. They work on pointers (`vector`, `string`, arrays) and on the iterators of the
+other containers and of the views, with lambdas or function objects as predicates and
+comparators:
+
+```cpp
+std::vector<Person> people = load();
+std::sort(people.begin(), people.end(), [](const Person& a, const Person& b) { return a.age < b.age; });
+auto it = std::find_if(people.begin(), people.end(), [](const Person& p) { return p.age >= 18; });
+words.erase(std::remove(words.begin(), words.end(), ""), words.end());
+int total = std::accumulate(v.begin(), v.end(), 0);
+std::ranges::sort(v);
+```
+
+- `<algorithm>`: `all_of`/`any_of`/`none_of`, `for_each(_n)`, `count(_if)`, `find`,
+  `find_if(_not)`, `find_first_of`, `find_end`, `adjacent_find`, `mismatch`, `equal`, `search`,
+  `search_n`, `lexicographical_compare`, `is_permutation`; `copy(_if/_n/_backward)`,
+  `move(_backward)`, `fill(_n)`, `transform` (one or two ranges), `generate(_n)`,
+  `remove(_if)`, `remove_copy(_if)`, `replace(_if)`, `replace_copy(_if)`, `swap_ranges`,
+  `reverse(_copy)`, `rotate(_copy)`, `unique(_copy)`; `partition`, `stable_partition`,
+  `partition_copy`, `partition_point`, `is_partitioned`; `sort`, `stable_sort`,
+  `partial_sort(_copy)`, `nth_element`, `is_sorted(_until)`; `lower_bound`, `upper_bound`,
+  `equal_range`, `binary_search`; `merge`, `inplace_merge`, `includes`, `set_union`,
+  `set_intersection`, `set_difference`, `set_symmetric_difference`; `make_heap`, `push_heap`,
+  `pop_heap`, `sort_heap`, `is_heap(_until)`; `min`, `max`, `minmax` (also of a brace list:
+  `std::max({a, b, c})`), `min_element`, `max_element`, `minmax_element`, `clamp`;
+  `next_permutation`, `prev_permutation`. Each also with its own comparator or predicate.
+- `std::ranges::` versions for a whole range (also a view): `sort`, `stable_sort`, `find`,
+  `find_if(_not)`, `count(_if)`, `contains` (C++23), `all_of`/`any_of`/`none_of`,
+  `for_each`, `copy(_if)`, `transform`, `fill`, `reverse`, `equal`, `is_sorted`,
+  `min`/`max`, `min_element`/`max_element`, `lower_bound`/`upper_bound`, `binary_search`,
+  `next_permutation`, `iota` and `fold_left` (C++23); without projections.
+- `<numeric>`: `accumulate`, `reduce`, `transform_reduce`, `inner_product`, `partial_sum`,
+  `inclusive_scan`, `exclusive_scan`, `adjacent_difference`, `iota`, `gcd`, `lcm`, `midpoint`.
+- `<iterator>`: `distance`, `advance`, `next`, `prev`, `iter_swap`, `back_inserter`,
+  `front_inserter`, `inserter`, and `std::begin`/`end`/`cbegin`/`cend`/`size`/`ssize`/
+  `empty`/`data` of containers and arrays.
+- C++20 `std::erase(v, x)` and `std::erase_if(v, pred)` for `vector` and `string`.
+
+Where the result depends on the algorithm, cpp2c uses libstdc++'s: `sort` is its introsort
+(the same median-of-three pivot and insertion sort below 16 elements), so equal elements end up
+in the same order as with g++; so do `nth_element`, `partial_sort` and the heap functions.
+`remove` and `unique` leave the same elements behind the new end, and `reduce` and
+`transform_reduce` add four elements at a time, so floating-point sums print the same.
+`stable_sort`, `stable_partition` and `inplace_merge` sort in place without a buffer
+(merging with `rotate`); their result is the same as in C++, as it is fully specified.
+`minmax` returns copies, not references.
 
 ## Lambdas and `<functional>`
 
@@ -1518,11 +1569,13 @@ UndefinedBehaviorSanitizer.
 
 Not supported: the standard library apart from `<string>`, `<vector>`, `<initializer_list>`,
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
-`<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<array>`,
+`<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<algorithm>`, `<iterator>`,
+`<numeric>`, `<array>`,
 `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
 `<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `views::iota`, `views::filter`, `views::transform`, `views::take`, `views::drop`, `views::reverse`, `views::enumerate`, `views::zip`, `views::zip_transform`, `views::chunk`, `views::slide`, `views::join`, `views::split`, `views::stride`, `views::adjacent<N>`, `views::pairwise`, `views::adjacent_transform<N>`, `views::pairwise_transform`, `views::cartesian_product`, `views::chunk_by`, `views::as_rvalue`, `views::as_const`, `views::elements<N>`, `views::keys`, `views::values`, `views::common`, `views::take_while`, `views::drop_while`, `views::counted`, `views::istream<T>`, `views::repeat`, `views::concat` (C++26), `views::cache_latest` (C++26), `views::as_input` (C++26), `ranges::less` etc. and `elements_of`), `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
-`<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` (no views,
-`<algorithm>`, …), the calendar and time zones of `<chrono>`,
+`<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` (no views, …),
+`std::ostream_iterator`, the parallel algorithms (execution policies), projections of the
+`std::ranges::` algorithms, `std::shuffle` and `std::sample` (no `<random>`), the calendar and time zones of `<chrono>`,
 `thread_local` objects (classes) and `thread_local` with an initializer that is not constant,
 conversion of `std::reference_wrapper` to `T&` (use `get()`; thread arguments are unwrapped),
 `std::atomic<T>` and `atomic_ref<T>` for classes, `wait`/`notify` of atomics other than by spinning,
@@ -1578,7 +1631,7 @@ side effects the output may therefore differ.
 | `src/arena.hpp`           | arena allocator for AST and TIR nodes                                |
 | `src/compiler.*`          | interface `cpp2c::compile()`                                         |
 | `src/std_headers.hpp`     | `builtin_header()`: the embedded headers from `lib/` (`std_headers.cpp` is generated by CMake) |
-| `lib/`                    | the standard library of cpp2c in C++: `string`, `vector`, `initializer_list`, `sstream`, `format`, `print`, `functional`, `iostream`, `istream`, `optional`, `memory`, `exception`, `stdexcept` |
+| `lib/`                    | the standard library of cpp2c in C++: `string`, `vector`, `algorithm`, `numeric`, `iterator`, `initializer_list`, `sstream`, `format`, `print`, `functional`, `iostream`, `istream`, `optional`, `memory`, `exception`, `stdexcept`, the containers, `ranges` and the rest |
 | `src/main.cpp`            | command-line program                                                 |
 
 Errors are thrown as `cpp2c::CompileError` (with position) and printed by the main

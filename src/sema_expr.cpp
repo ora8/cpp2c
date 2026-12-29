@@ -2136,9 +2136,18 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
                     }
                 }
             }
-            // `std::move(x)` and `std::forward<T>(x)`: the same object, but it may be moved from
+            // `std::move(x)` and `std::forward<T>(x)`: the same object, but it may be moved from.
+            // A function of that name of the program takes over; the library's `move(first, last,
+            // out)` of <algorithm> has three parameters.
+            auto own_template = [&] {
+                auto t = fn_templates_.find(n);
+                if (t == fn_templates_.end()) return false;
+                for (const FuncTemplate& ft : t->second)
+                    if (!in_library(ft.decl->span) || ft.decl->params.size() == 1) return true;
+                return false;
+            };
             if ((n == "move" || (n == "forward" && callee.has_targs)) && args.size() == 1 &&
-                !free_fns_.count(n) && !fn_templates_.count(n)) {
+                !free_fns_.count(n) && !own_template()) {
                 if (n == "forward" && resolve_type(callee.targs.at(0).type, span).is(TypeKind::Ref))
                     return args[0];
                 return as_xvalue(args[0]);

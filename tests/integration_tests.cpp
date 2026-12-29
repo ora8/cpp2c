@@ -6005,6 +6005,277 @@ int main() {
 )cpp");
 }
 
+TEST(algorithms_as_in_libstdcxx) {
+    // <algorithm> and <numeric>: the order of equal elements after `sort`, `nth_element`,
+    // `partial_sort` and the heap functions, the tail left by `remove` and `unique`, and the
+    // floating-point results of `reduce` as with libstdc++
+    like_gpp("algorithms_as_in_libstdcxx", R"cpp(#include <algorithm>
+#include <iostream>
+#include <iterator>
+#include <list>
+#include <numeric>
+#include <string>
+#include <vector>
+
+struct Item {
+    int key;
+    std::string name;
+};
+
+void show(const std::vector<int>& v) {
+    for (int x : v) std::cout << x << ' ';
+    std::cout << '\n';
+}
+
+int main() {
+    // unstable sort of many equal keys: same order as libstdc++
+    std::vector<Item> items;
+    for (int i = 0; i < 40; ++i) items.push_back({(i * 7) % 5, "n" + std::to_string(i)});
+    std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.key < b.key; });
+    for (const Item& it : items) std::cout << it.key << it.name << ' ';
+    std::cout << '\n';
+    std::vector<Item> st = items;
+    std::stable_sort(st.begin(), st.end(), [](const Item& a, const Item& b) { return a.name.size() < b.name.size(); });
+    for (const Item& it : st) std::cout << it.name << ' ';
+    std::cout << '\n';
+
+    std::vector<int> v;
+    for (int i = 0; i < 30; ++i) v.push_back((i * 37 + 11) % 23);
+    std::vector<int> w = v;
+    std::nth_element(w.begin(), w.begin() + 10, w.end());
+    show(w);
+    w = v;
+    std::partial_sort(w.begin(), w.begin() + 8, w.end(), std::greater<int>());
+    show(w);
+    w = v;
+    std::make_heap(w.begin(), w.end());
+    show(w);
+    w.push_back(50);
+    std::push_heap(w.begin(), w.end());
+    std::pop_heap(w.begin(), w.end());
+    std::cout << w.back() << ' ' << std::is_heap(w.begin(), w.end() - 1) << '\n';
+    std::sort_heap(w.begin(), w.end() - 1);
+    show(w);
+
+    // remove and unique leave libstdc++'s tail
+    std::vector<std::string> words{"a", "b", "a", "c", "a", "d"};
+    auto end = std::remove(words.begin(), words.end(), "a");
+    for (const auto& s : words) std::cout << '[' << s << ']';
+    std::cout << ' ' << (end - words.begin()) << '\n';
+    std::vector<int> u{1, 1, 2, 2, 2, 3, 1, 1};
+    auto ue = std::unique(u.begin(), u.end());
+    show(u);
+    u.erase(ue, u.end());
+    show(u);
+
+    // searching
+    std::vector<int> s{1, 3, 3, 5, 7, 9};
+    std::cout << (std::lower_bound(s.begin(), s.end(), 3) - s.begin()) << (std::upper_bound(s.begin(), s.end(), 3) - s.begin())
+              << std::binary_search(s.begin(), s.end(), 7) << std::binary_search(s.begin(), s.end(), 4) << '\n';
+    auto [lo, hi] = std::equal_range(s.begin(), s.end(), 3);
+    std::cout << (hi - lo) << ' ' << std::count_if(s.begin(), s.end(), [](int x) { return x > 2; }) << ' '
+              << std::all_of(s.begin(), s.end(), [](int x) { return x % 2; }) << std::any_of(s.begin(), s.end(), [](int x) { return x > 8; })
+              << std::none_of(s.begin(), s.end(), [](int x) { return x < 0; }) << '\n';
+    std::vector<int> pat{3, 5};
+    std::cout << (std::search(s.begin(), s.end(), pat.begin(), pat.end()) - s.begin()) << ' '
+              << (std::adjacent_find(s.begin(), s.end()) - s.begin()) << ' '
+              << std::equal(s.begin(), s.begin() + 2, std::vector<int>{1, 3}.begin()) << '\n';
+
+    // copying into other containers
+    std::list<int> l;
+    std::copy_if(v.begin(), v.end(), std::back_inserter(l), [](int x) { return x % 3 == 0; });
+    for (int x : l) std::cout << x << ' ';
+    std::cout << '\n';
+    std::vector<int> t;
+    std::transform(l.begin(), l.end(), std::back_inserter(t), [](int x) { return x * x; });
+    show(t);
+    std::vector<int> sq(5);
+    std::iota(sq.begin(), sq.end(), 1);
+    std::rotate(sq.begin(), sq.begin() + 2, sq.end());
+    show(sq);
+    std::reverse(sq.begin(), sq.end());
+    std::fill_n(sq.begin(), 2, 0);
+    show(sq);
+    std::vector<int> a{1, 3, 5, 7}, b{2, 3, 6, 7, 8}, out;
+    std::merge(a.begin(), a.end(), b.begin(), b.end(), std::back_inserter(out));
+    show(out);
+    out.clear();
+    std::set_intersection(a.begin(), a.end(), b.begin(), b.end(), std::back_inserter(out));
+    show(out);
+    out.clear();
+    std::set_symmetric_difference(a.begin(), a.end(), b.begin(), b.end(), std::back_inserter(out));
+    show(out);
+
+    // permutations, partition, min/max
+    std::string p = "abc";
+    do std::cout << p << ' ';
+    while (std::next_permutation(p.begin(), p.end()));
+    std::cout << '\n';
+    std::vector<int> pv{1, 2, 3, 4, 5, 6, 7, 8, 9};
+    auto mid = std::partition(pv.begin(), pv.end(), [](int x) { return x % 2 == 0; });
+    show(pv);
+    std::cout << (mid - pv.begin()) << '\n';
+    std::vector<int> spv{1, 2, 3, 4, 5, 6, 7, 8, 9};
+    std::stable_partition(spv.begin(), spv.end(), [](int x) { return x % 3 == 0; });
+    show(spv);
+    auto [mn, mx] = std::minmax_element(v.begin(), v.end());
+    std::cout << *mn << ' ' << *mx << ' ' << std::min({4, 2, 8}) << std::max({4, 2, 8}) << ' ' << std::clamp(15, 0, 10)
+              << std::clamp(-3, 0, 10) << ' ' << std::min(std::string("pear"), std::string("apple")) << '\n';
+    int max = std::max(3, 4);
+    std::cout << max << '\n';
+
+    // numeric
+    std::vector<double> d{0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.1};
+    std::cout << std::accumulate(d.begin(), d.end(), 0.0) << ' ' << std::reduce(d.begin(), d.end()) << ' '
+              << std::transform_reduce(d.begin(), d.end(), d.begin(), 0.0) << ' '
+              << std::inner_product(d.begin(), d.end(), d.begin(), 0.0) << '\n';
+    std::vector<int> ps(6), ad(6);
+    std::vector<int> base{1, 4, 9, 16, 25, 36};
+    std::partial_sum(base.begin(), base.end(), ps.begin());
+    show(ps);
+    std::adjacent_difference(base.begin(), base.end(), ad.begin());
+    show(ad);
+    std::vector<int> ex(6);
+    std::exclusive_scan(base.begin(), base.end(), ex.begin(), 0);
+    show(ex);
+    std::inclusive_scan(base.begin(), base.end(), ex.begin());
+    show(ex);
+    std::cout << std::gcd(84, -36) << ' ' << std::lcm(4, 6) << ' ' << std::midpoint(1, 8) << ' ' << std::midpoint(8, 1) << ' '
+              << std::midpoint(1.0, 4.0) << '\n';
+    std::string joined = std::accumulate(words.begin(), words.begin() + 3, std::string(">"));
+    std::cout << joined << '\n';
+}
+)cpp");
+}
+
+TEST(ranges_algorithms_iterators_and_erase) {
+    // `std::ranges::` algorithms (also over a view), algorithms over `list`, `set` and `deque`
+    // iterators, `<iterator>` (`distance`, `next`, the insert iterators, `std::begin` of
+    // arrays), C++20 `std::erase`/`erase_if` and `string::erase`
+    like_gpp("ranges_algorithms_iterators_and_erase", R"cpp(#include <algorithm>
+#include <deque>
+#include <iostream>
+#include <iterator>
+#include <list>
+#include <numeric>
+#include <ranges>
+#include <set>
+#include <string>
+#include <vector>
+
+struct Person {
+    std::string name;
+    int age;
+};
+
+int main() {
+    // std::ranges:: algorithms on whole containers
+    std::vector<int> v{8, 3, 5, 1, 9, 2};
+    std::ranges::sort(v);
+    for (int x : v) std::cout << x;
+    std::cout << ' ' << std::ranges::contains(v, 5) << std::ranges::contains(v, 7) << ' ' << std::ranges::count_if(v, [](int x) { return x > 4; })
+              << ' ' << *std::ranges::find(v, 5) << ' ' << std::ranges::min(v) << std::ranges::max(v) << ' '
+              << *std::ranges::max_element(v) << ' ' << std::ranges::is_sorted(v) << '\n';
+    std::ranges::sort(v, std::greater<int>());
+    std::ranges::reverse(v);
+    std::cout << std::ranges::binary_search(v, 9) << ' ' << (std::ranges::lower_bound(v, 4) - v.begin()) << ' '
+              << std::ranges::fold_left(v, 0, [](int a, int b) { return a * 2 + b; }) << '\n';
+    std::vector<int> evens;
+    std::ranges::copy_if(v, std::back_inserter(evens), [](int x) { return x % 2 == 0; });
+    std::ranges::for_each(evens, [](int x) { std::cout << x << ';'; });
+    std::cout << std::ranges::all_of(evens, [](int x) { return x % 2 == 0; }) << '\n';
+    // over a view
+    auto sq = v | std::views::transform([](int x) { return x * x; });
+    std::cout << std::ranges::count_if(sq, [](int x) { return x > 10; }) << ' ' << std::ranges::max(sq) << '\n';
+    std::vector<int> ten(10);
+    std::ranges::iota(ten, 1);
+    std::cout << std::accumulate(ten.begin(), ten.end(), 0) << ' ' << std::reduce(ten.begin(), ten.end()) << '\n';
+
+    // people
+    std::vector<Person> people{{"Ann", 31}, {"Bob", 25}, {"Cid", 31}, {"Dee", 19}};
+    std::stable_sort(people.begin(), people.end(), [](const Person& a, const Person& b) { return a.age > b.age; });
+    for (const auto& p : people) std::cout << p.name << p.age << ' ';
+    auto young = std::find_if(people.begin(), people.end(), [](const Person& p) { return p.age < 30; });
+    std::cout << young->name << ' ' << std::count_if(people.begin(), people.end(), [](const Person& p) { return p.age == 31; })
+              << '\n';
+
+    // non-random-access iterators
+    std::list<int> l{4, 1, 3, 1, 5};
+    std::cout << std::count(l.begin(), l.end(), 1) << ' ' << std::distance(l.begin(), l.end()) << ' '
+              << *std::next(l.begin(), 2) << *std::prev(l.end()) << ' ' << *std::min_element(l.begin(), l.end()) << ' '
+              << std::accumulate(l.begin(), l.end(), 100) << ' ' << std::reduce(l.begin(), l.end()) << '\n';
+    auto it = l.begin();
+    std::advance(it, 3);
+    std::cout << *it << ' ' << (std::find(l.begin(), l.end(), 7) == l.end()) << ' ' << std::is_sorted(l.begin(), l.end()) << '\n';
+    std::replace(l.begin(), l.end(), 1, 0);
+    std::reverse(l.begin(), l.end());
+    for (int x : l) std::cout << x;
+    std::cout << '\n';
+    std::set<int> s{5, 1, 3};
+    std::cout << std::accumulate(s.begin(), s.end(), 0) << ' ' << *std::max_element(s.begin(), s.end()) << ' '
+              << std::binary_search(s.begin(), s.end(), 3) << '\n';
+    std::deque<int> dq{3, 1, 2};
+    std::sort(dq.begin(), dq.end());
+    std::copy(dq.begin(), dq.end(), std::front_inserter(l));
+    for (int x : l) std::cout << x;
+    std::cout << '\n';
+    std::vector<int> ins{1, 5};
+    std::vector<int> mid{2, 3, 4};
+    std::copy(mid.begin(), mid.end(), std::inserter(ins, ins.begin() + 1));
+    for (int x : ins) std::cout << x;
+    std::cout << '\n';
+
+    // arrays and free begin/end/size
+    int arr[] = {7, 2, 9, 4};
+    std::sort(std::begin(arr), std::end(arr));
+    std::cout << arr[0] << arr[3] << ' ' << std::size(arr) << ' ' << std::size(v) << std::empty(v) << ' '
+              << *std::find(arr, arr + 4, 9) << '\n';
+
+    // erase / erase_if (C++20), erase-remove with strings
+    std::vector<int> e{1, 2, 3, 2, 4, 2};
+    std::cout << std::erase(e, 2) << ' ' << std::erase_if(e, [](int x) { return x > 3; }) << ' ' << e.size() << '\n';
+    std::string text = "a b  c   d";
+    std::erase(text, ' ');
+    std::string t2 = "Hello, World!";
+    t2.erase(std::remove_if(t2.begin(), t2.end(), [](char c) { return c == 'l' || c == 'o'; }), t2.end());
+    std::transform(t2.begin(), t2.end(), t2.begin(), [](char c) { return c == ',' ? ';' : c; });
+    std::string t3 = "abcdef";
+    t3.erase(1, 2);
+    std::cout << text << ' ' << t2 << ' ' << t3 << ' ' << std::string("xyz").erase(1) << '\n';
+}
+)cpp");
+}
+
+TEST(comma_fold_over_class_operators_and_braced_initializer_list) {
+    // `(++its, ...)` calls `operator++` of every class iterator; `f({7, 8})` deduces `T` of
+    // `initializer_list<T>`
+    like_gpp("comma_fold_over_class_operators_and_braced_initializer_list", R"cpp(#include <iostream>
+#include <list>
+#include <vector>
+
+template <typename... Its>
+void step(Its&... its) {
+    (++its, ...);  // the class's `operator++` of each, not only of the last
+}
+
+template <typename T>
+T first_of(std::initializer_list<T> l) {
+    return *l.begin();
+}
+
+int main() {
+    std::list<int> l{1, 2, 3};
+    std::vector<int> v{10, 20, 30};
+    auto a = l.begin();
+    auto b = v.begin();
+    int n = 0;
+    step(a, b, n);
+    step(a, n);
+    std::cout << *a << ' ' << *b << ' ' << n << ' ' << first_of({7, 8}) << '\n';
+}
+)cpp");
+}
+
 TEST(views_filter) {
     like_gpp("views_filter",
              R"cpp(#include <generator>

@@ -168,6 +168,16 @@ public:
         pop_back();
         return data_ + at;
     }
+    /// Removes `[first, last)`; returns a pointer to the element after them.
+    T* erase(T* first, T* last) {
+        size_t at = first - data_;
+        size_t n = last - first;
+        if (n == 0) return first;
+        for (size_t i = at; i + n < size_; ++i) data_[i] = std::move(data_[i + n]);
+        for (size_t i = size_ - n; i < size_; ++i) data_[i] = T();  // as libstdc++: from the front
+        size_ -= n;
+        return data_ + at;
+    }
 
     void swap(vector& other) {
         T* d = data_;
@@ -186,6 +196,30 @@ private:
     size_t size_;
     size_t cap_;
 };
+
+/// C++20 `std::erase_if(v, pred)`: removes the elements for which `pred` is true (as
+/// `std::remove_if` + `erase`); returns how many
+template <typename T, typename Pred>
+size_t erase_if(vector<T>& c, Pred pred) {
+    T* first = c.begin();
+    T* last = c.end();
+    while (first != last && !pred(*first)) ++first;
+    if (first == last) return 0;
+    T* result = first;
+    for (++first; first != last; ++first)
+        if (!pred(*first)) {
+            *result = std::move(*first);
+            ++result;
+        }
+    size_t n = last - result;
+    c.erase(result, last);
+    return n;
+}
+/// C++20 `std::erase(v, value)`
+template <typename T, typename U>
+size_t erase(vector<T>& c, const U& value) {
+    return erase_if(c, [&value](const T& x) { return x == value; });
+}
 
 template <typename T>
 bool operator==(const vector<T>& a, const vector<T>& b) {

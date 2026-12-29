@@ -209,6 +209,19 @@ TEST(typeid_errors) {
            "`type_info` cannot be copied (its copy constructor is deleted)");
 }
 
+TEST(algorithms) {
+    const std::string h = "#include <algorithm>\n#include <list>\n#include <vector>\n";
+    // `std::sort` needs random-access iterators
+    expect(h + "int main() { std::list<int> l{2, 1}; std::sort(l.begin(), l.end()); }",
+           "no matching `operator-` for `__list_iterator<int>` and `__list_iterator<int>`");
+    expect(h + "struct P { int x; };\nint main() { std::vector<P> v{{2}, {1}}; std::sort(v.begin(), v.end()); }",
+           "no matching `operator<` for `P` and `P`");
+    expect(h + "int main() { std::vector<int> v{2, 1}; return *std::find_if(v.begin(), v.end(), 3); }",
+           "`pred` is not a function");
+    expect("#include <vector>\nint main() { std::vector<int> v{2, 1}; std::sort(v.begin(), v.end()); }",
+           "unknown function `sort`");
+}
+
 TEST(failed_class_instantiation_is_not_a_substitution_failure) {
     // `View<Vec>` has a field `Cache<int&>`: a reference is not allowed for a class with fields.
     // The instance fails after it was registered; where it is only tried (a candidate's return

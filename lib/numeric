@@ -1,0 +1,233 @@
+// <numeric> of cpp2c: `std::accumulate`, `reduce`, `transform_reduce`, `inner_product`,
+// `partial_sum`, `inclusive_scan`, `exclusive_scan`, `adjacent_difference`, `iota`, `gcd`,
+// `lcm` and `midpoint`, written in the C++ subset that cpp2c itself translates.
+//
+// `reduce` and `transform_reduce` combine the elements in the same order as libstdc++ (four at
+// a time over random-access iterators), so floating-point sums print the same as with g++.
+#pragma once
+
+#include <cstddef>
+#include <iterator>
+#include <type_traits>
+#include <utility>
+
+template <typename It, typename T>
+T accumulate(It first, It last, T init) {
+    for (; first != last; ++first) init = std::move(init) + *first;
+    return init;
+}
+template <typename It, typename T, typename Op>
+T accumulate(It first, It last, T init, Op op) {
+    for (; first != last; ++first) init = op(std::move(init), *first);
+    return init;
+}
+
+template <typename It, typename T, typename Op>
+T reduce(It first, It last, T init, Op op) {
+    if constexpr (requires(It a, It b) { a - b; }) {
+        while (last - first >= 4) {
+            T v1 = op(first[0], first[1]);
+            T v2 = op(first[2], first[3]);
+            T v3 = op(v1, v2);
+            init = op(init, v3);
+            first += 4;
+        }
+    }
+    for (; first != last; ++first) init = op(init, *first);
+    return init;
+}
+template <typename It, typename T>
+T reduce(It first, It last, T init) {
+    return reduce(first, last, init, [](const T& a, const T& b) { return a + b; });
+}
+template <typename It>
+auto reduce(It first, It last) -> remove_cvref_t<decltype(*first)> {
+    using T = remove_cvref_t<decltype(*first)>;
+    return reduce(first, last, T{});
+}
+
+/// `init + a0 * b0 + a1 * b1 + …` (in libstdc++'s order; `op1` adds, `op2` multiplies)
+template <typename It1, typename It2, typename T, typename Op1, typename Op2>
+T transform_reduce(It1 first1, It1 last1, It2 first2, T init, Op1 op1, Op2 op2) {
+    if constexpr (requires(It1 a, It1 b) { a - b; }) {
+        while (last1 - first1 >= 4) {
+            T v1 = op1(op2(first1[0], first2[0]), op2(first1[1], first2[1]));
+            T v2 = op1(op2(first1[2], first2[2]), op2(first1[3], first2[3]));
+            T v3 = op1(v1, v2);
+            init = op1(init, v3);
+            first1 += 4;
+            first2 += 4;
+        }
+    }
+    for (; first1 != last1; __step(first1, first2)) init = op1(init, op2(*first1, *first2));
+    return init;
+}
+template <typename It1, typename It2, typename T>
+T transform_reduce(It1 first1, It1 last1, It2 first2, T init) {
+    return transform_reduce(
+        first1, last1, first2, init, [](const T& a, const T& b) { return a + b; },
+        [](const auto& a, const auto& b) { return a * b; });
+}
+/// `init + f(x0) + f(x1) + …`
+template <typename It, typename T, typename Op, typename F>
+T transform_reduce(It first, It last, T init, Op op, F f) {
+    if constexpr (requires(It a, It b) { a - b; }) {
+        while (last - first >= 4) {
+            T v1 = op(f(first[0]), f(first[1]));
+            T v2 = op(f(first[2]), f(first[3]));
+            T v3 = op(v1, v2);
+            init = op(init, v3);
+            first += 4;
+        }
+    }
+    for (; first != last; ++first) init = op(init, f(*first));
+    return init;
+}
+
+template <typename It1, typename It2, typename T>
+T inner_product(It1 first1, It1 last1, It2 first2, T init) {
+    for (; first1 != last1; __step(first1, first2)) init = std::move(init) + *first1 * *first2;
+    return init;
+}
+template <typename It1, typename It2, typename T, typename Op1, typename Op2>
+T inner_product(It1 first1, It1 last1, It2 first2, T init, Op1 op1, Op2 op2) {
+    for (; first1 != last1; __step(first1, first2)) init = op1(std::move(init), op2(*first1, *first2));
+    return init;
+}
+
+template <typename In, typename Out, typename Op>
+Out partial_sum(In first, In last, Out result, Op op) {
+    if (first == last) return result;
+    auto value = *first;
+    *result = value;
+    while (++first != last) {
+        value = op(std::move(value), *first);
+        *++result = value;
+    }
+    return ++result;
+}
+template <typename In, typename Out>
+Out partial_sum(In first, In last, Out result) {
+    return partial_sum(first, last, result, [](const auto& a, const auto& b) { return a + b; });
+}
+
+template <typename In, typename Out, typename Op>
+Out adjacent_difference(In first, In last, Out result, Op op) {
+    if (first == last) return result;
+    auto value = *first;
+    *result = value;
+    while (++first != last) {
+        auto tmp = *first;
+        *++result = op(tmp, value);
+        value = std::move(tmp);
+    }
+    return ++result;
+}
+template <typename In, typename Out>
+Out adjacent_difference(In first, In last, Out result) {
+    return adjacent_difference(first, last, result, [](const auto& a, const auto& b) { return a - b; });
+}
+
+/// `init, init op x0, …` without the last element
+template <typename In, typename Out, typename T, typename Op>
+Out exclusive_scan(In first, In last, Out result, T init, Op op) {
+    while (first != last) {
+        T v = init;
+        init = op(init, *first);
+        ++first;
+        *result = std::move(v);
+        ++result;
+    }
+    return result;
+}
+template <typename In, typename Out, typename T>
+Out exclusive_scan(In first, In last, Out result, T init) {
+    return exclusive_scan(first, last, result, init, [](const T& a, const T& b) { return a + b; });
+}
+/// `init op x0, init op x0 op x1, …`
+template <typename In, typename Out, typename Op, typename T>
+Out inclusive_scan(In first, In last, Out result, Op op, T init) {
+    for (; first != last; ++first) {
+        init = op(init, *first);
+        *result = init;
+        ++result;
+    }
+    return result;
+}
+template <typename In, typename Out, typename Op>
+Out inclusive_scan(In first, In last, Out result, Op op) {
+    if (first == last) return result;
+    auto init = *first;
+    *result = init;
+    ++result;
+    ++first;
+    return inclusive_scan(first, last, result, op, init);
+}
+template <typename In, typename Out>
+Out inclusive_scan(In first, In last, Out result) {
+    return inclusive_scan(first, last, result, [](const auto& a, const auto& b) { return a + b; });
+}
+
+/// the elements become `value`, `value + 1`, …
+template <typename It, typename T>
+void iota(It first, It last, T value) {
+    for (; first != last; ++first) {
+        *first = value;
+        ++value;
+    }
+}
+
+template <typename T>
+T __abs_int(T v) {
+    return v < 0 ? -v : v;
+}
+/// greatest common divisor (`gcd(0, 0) == 0`)
+template <typename M, typename N>
+auto gcd(M m, N n) -> decltype(m + n) {
+    using T = decltype(m + n);
+    T a = __abs_int(static_cast<T>(m));
+    T b = __abs_int(static_cast<T>(n));
+    while (b != 0) {
+        T r = a % b;
+        a = b;
+        b = r;
+    }
+    return a;
+}
+/// least common multiple (`lcm(0, n) == 0`)
+template <typename M, typename N>
+auto lcm(M m, N n) -> decltype(m + n) {
+    using T = decltype(m + n);
+    if (m == 0 || n == 0) return 0;
+    T a = __abs_int(static_cast<T>(m));
+    T b = __abs_int(static_cast<T>(n));
+    return a / gcd(a, b) * b;
+}
+
+/// `(a + b) / 2` without overflow, rounded towards `a` (as libstdc++)
+template <typename T>
+    requires(__is_integral(T))
+T midpoint(T a, T b) {
+    using U = make_unsigned_t<T>;
+    int k = 1;
+    U lo = static_cast<U>(a);
+    U hi = static_cast<U>(b);
+    if (a > b) {
+        k = -1;
+        lo = static_cast<U>(b);
+        hi = static_cast<U>(a);
+    }
+    return a + k * static_cast<T>(static_cast<U>(hi - lo) / 2);
+}
+template <typename T>
+    requires(__is_floating_point(T))
+T midpoint(T a, T b) {
+    const T hi = sizeof(T) == sizeof(float) ? 1.7014117e38f : 8.98846567431157854e307;
+    const T lo = sizeof(T) == sizeof(float) ? 2.3509887e-38f : 4.45014771701440227e-308;
+    const T abs_a = a < 0 ? -a : a;
+    const T abs_b = b < 0 ? -b : b;
+    if (abs_a <= hi && abs_b <= hi) return (a + b) / 2;
+    if (abs_a < lo) return a + b / 2;
+    if (abs_b < lo) return a / 2 + b;
+    return a / 2 + b / 2;
+}

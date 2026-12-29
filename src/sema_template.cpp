@@ -1944,6 +1944,15 @@ std::optional<std::vector<TemplateValue>> Sema::deduce_args(
     // `T&&` (a forwarding reference) from an lvalue of type `A`: `T` is `A&` (C++), so the
     // parameter is `A&` (reference collapsing); from an rvalue `T` is `A`
     auto deduce_param = [&](const AType& pat, const TExprP& arg, std::map<std::string, TemplateValue>& m) {
+        // `f({1, 2, 3})` for `initializer_list<T>`: `T` from the elements (they must agree)
+        if (arg->kind == TKind::BraceArgs && pat.kind == AType::TemplateId && pat.targs.size() == 1 &&
+            pat.targs[0].is_type &&
+            (pat.name == "initializer_list" || pat.name.ends_with("::initializer_list"))) {
+            if (arg->args.empty()) return false;
+            for (const TArg& x : arg->args)
+                if (!deduce(pat.targs[0].type, x.e->ty, fixed, m, true)) return false;
+            return true;
+        }
         if (forwarding && is_forwarding_ref(pat) && !fixed.count(pat.inner->name) && arg->lvalue &&
             !arg->xvalue && !arg->ty.is(TypeKind::Array) && !arg->ty.is(TypeKind::Ref) &&
             !arg->ty.is(TypeKind::Ostream) && !arg->ty.is(TypeKind::Func) && !arg->ty.is_void())

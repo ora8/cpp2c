@@ -1,0 +1,202 @@
+// <iterator> of cpp2c: `std::distance`, `advance`, `next`, `prev`, `iter_swap`, the insert
+// iterators (`back_inserter`, `front_inserter`, `inserter`) and the free `begin`, `end`,
+// `size`, `empty` and `data`, written in the C++ subset that cpp2c itself translates.
+// (`reverse_iterator` is part of the containers.)
+#pragma once
+
+#include <cstddef>
+#include <utility>
+
+/// `last - first` for random-access iterators, otherwise counted step by step
+template <typename It>
+long distance(It first, It last) {
+    if constexpr (requires(It a, It b) { a - b; }) {
+        return last - first;
+    } else {
+        long n = 0;
+        for (; first != last; ++first) ++n;
+        return n;
+    }
+}
+
+/// `it += n` for random-access iterators, otherwise `n` steps (backwards if `n < 0`)
+template <typename It>
+void advance(It& it, long n) {
+    if constexpr (requires(It a) { a += 1; }) {
+        it += n;
+    } else if (n >= 0) {
+        for (; n > 0; --n) ++it;
+    } else {
+        for (; n < 0; ++n) --it;
+    }
+}
+
+template <typename It>
+It next(It it, long n = 1) {
+    advance(it, n);
+    return it;
+}
+
+template <typename It>
+It prev(It it, long n = 1) {
+    advance(it, -n);
+    return it;
+}
+
+/// `++a, ++b, …` (for loops over several iterators: cpp2c has no general comma operator)
+template <typename... Its>
+void __step(Its&... its) {
+    (++its, ...);
+}
+
+template <typename A, typename B>
+void iter_swap(A a, B b) {
+    swap(*a, *b);
+}
+
+/// `*it = v` appends `v` to the container (`push_back`)
+template <typename C>
+class back_insert_iterator {
+public:
+    using container_type = C;
+    explicit back_insert_iterator(C& c) : c_(&c) {}
+    back_insert_iterator& operator=(const typename C::value_type& v) {
+        c_->push_back(v);
+        return *this;
+    }
+    back_insert_iterator& operator=(typename C::value_type&& v) {
+        c_->push_back(std::move(v));
+        return *this;
+    }
+    back_insert_iterator& operator*() { return *this; }
+    back_insert_iterator& operator++() { return *this; }
+    back_insert_iterator operator++(int) { return *this; }
+
+private:
+    C* c_;
+};
+
+template <typename C>
+back_insert_iterator<C> back_inserter(C& c) {
+    return back_insert_iterator<C>(c);
+}
+
+/// `*it = v` inserts `v` at the front (`push_front`)
+template <typename C>
+class front_insert_iterator {
+public:
+    using container_type = C;
+    explicit front_insert_iterator(C& c) : c_(&c) {}
+    front_insert_iterator& operator=(const typename C::value_type& v) {
+        c_->push_front(v);
+        return *this;
+    }
+    front_insert_iterator& operator=(typename C::value_type&& v) {
+        c_->push_front(std::move(v));
+        return *this;
+    }
+    front_insert_iterator& operator*() { return *this; }
+    front_insert_iterator& operator++() { return *this; }
+    front_insert_iterator operator++(int) { return *this; }
+
+private:
+    C* c_;
+};
+
+template <typename C>
+front_insert_iterator<C> front_inserter(C& c) {
+    return front_insert_iterator<C>(c);
+}
+
+/// `*it = v` inserts `v` before the position (`c.insert(pos, v)`) and stays after it
+template <typename C>
+class insert_iterator {
+public:
+    using container_type = C;
+    insert_iterator(C& c, typename C::iterator pos) : c_(&c), pos_(pos) {}
+    insert_iterator& operator=(const typename C::value_type& v) {
+        pos_ = c_->insert(pos_, v);
+        ++pos_;
+        return *this;
+    }
+    insert_iterator& operator=(typename C::value_type&& v) {
+        pos_ = c_->insert(pos_, std::move(v));
+        ++pos_;
+        return *this;
+    }
+    insert_iterator& operator*() { return *this; }
+    insert_iterator& operator++() { return *this; }
+    insert_iterator operator++(int) { return *this; }
+
+private:
+    C* c_;
+    typename C::iterator pos_;
+};
+
+template <typename C>
+insert_iterator<C> inserter(C& c, typename C::iterator pos) {
+    return insert_iterator<C>(c, pos);
+}
+
+// ----- begin, end, size, empty, data of containers and arrays -----------------------------
+
+template <typename C>
+auto begin(C& c) -> decltype(c.begin()) {
+    return c.begin();
+}
+template <typename C>
+auto begin(const C& c) -> decltype(c.begin()) {
+    return c.begin();
+}
+template <typename T, size_t N>
+T* begin(T (&a)[N]) {
+    return a;
+}
+template <typename C>
+auto end(C& c) -> decltype(c.end()) {
+    return c.end();
+}
+template <typename C>
+auto end(const C& c) -> decltype(c.end()) {
+    return c.end();
+}
+template <typename T, size_t N>
+T* end(T (&a)[N]) {
+    return a + N;
+}
+template <typename C>
+auto cbegin(const C& c) -> decltype(c.begin()) {
+    return c.begin();
+}
+template <typename C>
+auto cend(const C& c) -> decltype(c.end()) {
+    return c.end();
+}
+template <typename C>
+auto size(const C& c) -> decltype(c.size()) {
+    return c.size();
+}
+template <typename T, size_t N>
+size_t size(const T (&)[N]) {
+    return N;
+}
+template <typename C>
+long ssize(const C& c) {
+    return static_cast<long>(c.size());
+}
+template <typename C>
+auto empty(const C& c) -> decltype(c.empty()) {
+    return c.empty();
+}
+template <typename T, size_t N>
+bool empty(const T (&)[N]) {
+    return false;
+}
+template <typename C>
+auto data(C& c) -> decltype(c.data()) {
+    return c.data();
+}
+template <typename T, size_t N>
+T* data(T (&a)[N]) {
+    return a;
+}
