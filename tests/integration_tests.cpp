@@ -7602,6 +7602,65 @@ int main() {
 )cpp");
 }
 
+TEST(views_cache_latest) {
+    // C++26: compared with g++ -std=c++26 (its std::generator needs copy elision)
+    like_gpp("views_cache_latest",
+             R"cpp(#include <generator>
+#include <iostream>
+#include <list>
+#include <ranges>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+std::generator<int> gen() {
+    for (int i = 1; i <= 4; ++i) co_yield i;
+}
+
+int main() {
+    std::vector<int> v{1, 2, 3, 4, 5};
+    int calls = 0;
+    auto square = [&calls](int x) {
+        ++calls;
+        return x * x;
+    };
+    for (int x : v | std::views::transform(square) | std::views::filter([](int x) { return x % 2 == 1; }))
+        std::cout << x << ' ';
+    std::cout << "calls " << calls << '\n';  // the kept ones are computed twice
+    calls = 0;
+    for (int x : v | std::views::transform(square) | std::views::cache_latest |
+                     std::views::filter([](int x) { return x % 2 == 1; }))
+        std::cout << x << ' ';
+    std::cout << "calls " << calls << '\n';  // once each
+
+    for (auto&& x : v | std::views::cache_latest) std::cout << std::is_same_v<decltype(x), int&>;
+    for (auto&& x : v | std::views::transform(square) | std::views::cache_latest)
+        std::cout << std::is_same_v<decltype(x), int&>;  // to the cached value, as libstdc++
+    std::cout << '\n';
+    for (int& x : std::views::cache_latest(v)) x *= 10;  // references into v
+    std::cout << v[0] << v[4] << '\n';
+
+    std::list<std::string> words{"a", "bb", "ccc"};
+    int made = 0;
+    auto upper = [&made](const std::string& w) {
+        ++made;
+        return w + "!";
+    };
+    for (const std::string& s : words | std::views::transform(upper) | std::views::cache_latest |
+                                    std::views::filter([](const std::string& s) { return s.size() > 2; }))
+        std::cout << s;
+    std::cout << ' ' << made << '\n';
+    for (int x : gen() | std::views::cache_latest | std::views::take(3)) std::cout << x;
+    std::cout << '\n';
+    calls = 0;
+    auto twice = std::vector<int>{3, 4} | std::views::transform(square) | std::views::cache_latest;
+    for (auto it = twice.begin(); it != twice.end(); ++it) std::cout << *it + *it << ' ';  // read twice
+    std::cout << calls << '\n';
+}
+)cpp",
+             "", true, "c++26");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

@@ -1,4 +1,5 @@
-// <ranges> of cpp2c, part 4: `std::views::repeat` (included by <bits/ranges_views2> at its end).
+// <ranges> of cpp2c, part 4: `std::views::repeat` and `cache_latest` (C++26) (included by
+// <bits/ranges_views2> at its end).
 #pragma once
 
 namespace ranges {
@@ -91,6 +92,124 @@ repeat_view<T, true> repeat(T value, long n) {
 }
 }  // namespace views
 
+// ----- cache_latest_view (C++26) ----------------------------------------------------
+
+/// the element read last: a pointer to it if the range gives references, else the value
+/// (which must be default-constructible in cpp2c). The primary template has no fields, so that
+/// a reference may be a template argument (`__latest_cache<int&>`), as cpp2c requires.
+template <typename R, bool IsRef = __is_reference(R)>
+struct __latest_cache {};
+template <typename R>
+struct __latest_cache<R, false> {
+    R value{};
+    bool has = false;
+    template <typename It>
+    R& get(const It& it) {
+        if (!has) {
+            value = *it;
+            has = true;
+        }
+        return value;
+    }
+    void forget() { has = false; }
+};
+template <typename T>
+struct __latest_cache<T&, true> {
+    T* ptr = nullptr;
+    template <typename It>
+    T& get(const It& it) {
+        if (!ptr) ptr = &*it;
+        return *ptr;
+    }
+    void forget() { ptr = nullptr; }
+};
+
+/// `*it` is the element, computed once (`R&` of the range's `R`, as libstdc++: `int&` to the
+/// cached value of a `transform`, `int&` into a vector); `++it` forgets it
+template <typename V>
+class __cache_latest_iterator {
+public:
+    using base_reference = typename __iter_reference<typename V::iterator>::type;
+    using reference = base_reference&;
+    using value_type = remove_cvref_t<base_reference>;
+    using difference_type = long;
+
+    __cache_latest_iterator() : it_(), cache_(nullptr) {}
+    __cache_latest_iterator(typename V::iterator it, __latest_cache<base_reference>* cache)
+        : it_(it), cache_(cache) {}
+
+    reference operator*() const { return cache_->get(it_); }
+    __cache_latest_iterator& operator++() {
+        ++it_;
+        cache_->forget();
+        return *this;
+    }
+    void operator++(int) { ++*this; }
+    bool operator==(const __cache_latest_iterator& other) const { return it_ == other.it_; }
+    bool operator!=(const __cache_latest_iterator& other) const { return !(it_ == other.it_); }
+    template <typename S>
+    bool operator==(const __as_rvalue_sentinel<S>& s) const {
+        return it_ == s.end;
+    }
+    template <typename S>
+    bool operator!=(const __as_rvalue_sentinel<S>& s) const {
+        return !(it_ == s.end);
+    }
+
+private:
+    typename V::iterator it_;
+    __latest_cache<base_reference>* cache_;  // in the view: the iterator does not depend on it
+};
+/// read once, as a generator
+template <typename V>
+struct __multipass<__cache_latest_iterator<V>> {
+    static constexpr bool value = false;
+};
+
+/// `std::ranges::cache_latest_view` (C++26): the elements of `V` (a `ref_view` or an
+/// `owning_view`), each computed only once however often it is read (`transform` before a
+/// `filter`); an input range
+template <typename V>
+class cache_latest_view {
+public:
+    using iterator = __cache_latest_iterator<V>;
+    using sentinel = __as_rvalue_sentinel<typename V::sentinel>;
+
+    cache_latest_view(V base) : base_(move(base)), cache_() {}
+    iterator begin() const {
+        auto* cache =
+            const_cast<__latest_cache<typename __iter_reference<typename V::iterator>::type>*>(&cache_);
+        cache->forget();
+        return iterator(base_.begin(), cache);
+    }
+    sentinel end() const { return sentinel{base_.end()}; }
+
+private:
+    V base_;
+    __latest_cache<typename __iter_reference<typename V::iterator>::type> cache_;
+};
+template <typename V>
+struct __range_sentinel<cache_latest_view<V>> {
+    using type = __as_rvalue_sentinel<typename V::sentinel>;
+};
+
+/// `views::cache_latest`: an object, called as `views::cache_latest(r)` or applied with
+/// `r | views::cache_latest`
+template <typename D>
+struct __cache_latest_fn {
+    template <typename R>
+    cache_latest_view<ref_view<R>> operator()(R& r) const {
+        return cache_latest_view<ref_view<R>>(ref_view<R>(r));
+    }
+    template <typename R>
+    cache_latest_view<owning_view<R>> operator()(R&& r) const {
+        return cache_latest_view<owning_view<R>>(owning_view<R>(move(r)));
+    }
+};
+
+namespace views {
+inline constexpr __cache_latest_fn<void> cache_latest{};
+}  // namespace views
 }  // namespace ranges
 
 /// an endless `repeat` never ends
@@ -101,4 +220,14 @@ bool operator==(const ranges::__repeat_iterator<T>&, ranges::__repeat_unreachabl
 template <typename T>
 bool operator!=(const ranges::__repeat_iterator<T>&, ranges::__repeat_unreachable) {
     return true;
+}
+
+/// `r | std::views::cache_latest`
+template <typename R, typename D>
+ranges::cache_latest_view<ranges::ref_view<R>> operator|(R& r, const ranges::__cache_latest_fn<D>&) {
+    return ranges::cache_latest_view<ranges::ref_view<R>>(ranges::ref_view<R>(r));
+}
+template <typename R, typename D>
+ranges::cache_latest_view<ranges::owning_view<R>> operator|(R&& r, const ranges::__cache_latest_fn<D>&) {
+    return ranges::cache_latest_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)));
 }
