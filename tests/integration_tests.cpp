@@ -7426,6 +7426,64 @@ int main() {
 )cpp");
 }
 
+TEST(views_istream) {
+    like_gpp("views_istream",
+             R"cpp(#include <iostream>
+#include <print>
+#include <ranges>
+#include <sstream>
+#include <string>
+#include <vector>
+
+int main() {
+    std::istringstream nums("3 1 4 1 5 9");
+    int sum = 0;
+    for (int x : std::views::istream<int>(nums)) sum += x;
+    std::cout << sum << ' ' << nums.eof() << '\n';
+
+    std::istringstream words("the quick brown fox");
+    for (const std::string& w : std::views::istream<std::string>(words) | std::views::take(2)) std::cout << w << '|';
+    std::string rest;
+    words >> rest;  // take(2) read only two words
+    std::cout << rest << '\n';
+
+    std::istringstream mixed("1 2 x 3");
+    std::vector<int> got;
+    for (int x : std::views::istream<int>(mixed)) got.push_back(x);  // stops at "x"
+    std::cout << got.size() << mixed.fail() << '\n';
+
+    std::istringstream ds("0.5 1.5 2.5");
+    for (double d : std::views::istream<double>(ds) | std::views::transform([](double d) { return d * 2; }))
+        std::cout << d << ' ';
+    std::cout << '\n';
+
+    std::istringstream evens("1 2 3 4 5 6");
+    for (int x : std::views::istream<int>(evens) | std::views::filter([](int x) { return x % 2 == 0; }))
+        std::cout << x;
+    std::cout << '\n';
+
+    std::istringstream cs("a b c");
+    std::ranges::istream_view<char> chars(cs);
+    for (char& c : chars) c = static_cast<char>(c - 32);
+    std::istringstream cs2("x y");
+    for (char c : std::ranges::istream_view<char>(cs2)) std::cout << c;
+    std::cout << '\n';
+
+    std::istringstream empty("");
+    int n = 0;
+    for (int x : std::views::istream<int>(empty)) n += x + 1;
+    std::cout << n << '\n';
+    std::istringstream en("7 8 9");
+    for (auto [i, x] : std::views::istream<int>(en) | std::views::enumerate) std::cout << i << ':' << x << ' ';
+    std::cout << '\n';
+    std::istringstream line("10 20 30");
+    int total = 0;
+    for (int x : std::views::istream<int>(line) | std::views::take_while([](int x) { return x < 25; })) total += x;
+    std::cout << total << '\n';
+}
+)cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

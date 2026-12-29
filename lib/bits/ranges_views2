@@ -1,9 +1,9 @@
 // <ranges> of cpp2c, part 3: `std::views::cartesian_product`, `chunk_by`, `as_rvalue`,
-// `as_const`, `elements<N>`/`keys`/`values`, `common`, `take_while`, `drop_while`, `counted`
-// and `concat` (C++26)
-// (included by
-// <bits/ranges_views> at its end).
+// `as_const`, `elements<N>`/`keys`/`values`, `common`, `take_while`, `drop_while`, `counted`,
+// `istream<T>` and `concat` (C++26) (included by <bits/ranges_views> at its end).
 #pragma once
+
+class istream;  // of <istream>: `views::istream<T>(in)` reads from it (include <istream> for it)
 
 namespace ranges {
 
@@ -100,9 +100,10 @@ public:
     using iterator = __product_iterator<V, Rest...>;
     using sentinel = __product_sentinel;
 
-    static_assert((__multipass<typename Rest::iterator>::value && ...),
-                  "cpp2c: `std::views::cartesian_product` of a generator (an input range) is only "
-                  "supported as the first range");
+    static_assert(
+        (__multipass<typename Rest::iterator>::value && ...),
+        "cpp2c: `std::views::cartesian_product` of an input range (a generator, `views::istream`) is only "
+        "supported as the first range");
 
     cartesian_product_view(V&& v, Rest&&... rest) : views_(move(v), move(rest)...) {}
     iterator begin() const { return iterator(views_); }
@@ -251,8 +252,9 @@ public:
     using iterator = __chunk_by_iterator<typename V::iterator, typename V::sentinel, P>;
     using sentinel = __chunk_by_sentinel;
 
-    static_assert(__multipass<typename V::iterator>::value,
-                  "cpp2c: `std::views::chunk_by` of a generator (an input range) is not supported");
+    static_assert(
+        __multipass<typename V::iterator>::value,
+        "cpp2c: `std::views::chunk_by` of an input range (a generator, `views::istream`) is not supported");
 
     chunk_by_view(V base, P pred) : base_(move(base)), pred_(pred) {}
     iterator begin() const { return iterator(base_.begin(), base_.end(), &pred_); }
@@ -364,10 +366,10 @@ public:
                                        typename V2::sentinel>;
     using sentinel = __concat_sentinel;
 
-    static_assert(
-        __multipass<typename V2::iterator>::value,
-        "cpp2c: `std::views::concat` of a generator (an input range) is only supported as the first "
-        "range");
+    static_assert(__multipass<typename V2::iterator>::value,
+                  "cpp2c: `std::views::concat` of an input range (a generator, `views::istream`) is only "
+                  "supported as the first "
+                  "range");
 
     concat_view(V1 v1, V2 v2) : v1_(move(v1)), v2_(move(v2)) {}
     iterator begin() const { return iterator(v1_.begin(), v1_.end(), v2_.begin(), v2_.end()); }
@@ -848,7 +850,8 @@ public:
     using sentinel = iterator;
 
     static_assert(__multipass<typename V::iterator>::value,
-                  "cpp2c: `std::views::common` of a generator (an input range) is not supported, as in C++");
+                  "cpp2c: `std::views::common` of an input range (a generator, `views::istream`) is not "
+                  "supported, as in C++");
 
     common_view(V base) : base_(move(base)) {}
     iterator begin() const { return iterator(base_.begin(), base_.end()); }
@@ -1075,6 +1078,83 @@ template <typename It>
 __counted_view<It> counted(It it, long n) {
     return __counted_view<It>(it, n);
 }
+}  // namespace views
+// ----- basic_istream_view -----------------------------------------------------------
+
+template <typename T>
+class basic_istream_view;
+/// the end of a `basic_istream_view`: a read failed (the end of the input, or no `T` there)
+struct __istream_sentinel {};
+
+/// `*it` is the value read last; `++it` reads the next one
+template <typename T>
+class __istream_iterator {
+public:
+    using reference = T&;
+    using value_type = T;
+    using difference_type = long;
+
+    __istream_iterator() : view_(nullptr) {}
+    explicit __istream_iterator(const basic_istream_view<T>* view) : view_(view) {}
+
+    T& operator*() const { return view_->value(); }
+    __istream_iterator& operator++() {
+        view_->read();
+        return *this;
+    }
+    void operator++(int) { view_->read(); }
+    bool operator==(__istream_sentinel) const { return view_->failed(); }
+    bool operator!=(__istream_sentinel) const { return !view_->failed(); }
+
+private:
+    const basic_istream_view<T>* view_;
+};
+/// read once: not for `chunk`, `slide`, ... (as a generator)
+template <typename T>
+struct __multipass<__istream_iterator<T>> {
+    static constexpr bool value = false;
+};
+
+/// `std::ranges::basic_istream_view` (C++20), `std::ranges::istream_view<T>`: the values
+/// that `in >> value` reads, until a read fails; `begin()` reads the first one
+template <typename T>
+class basic_istream_view {
+public:
+    using iterator = __istream_iterator<T>;
+    using sentinel = __istream_sentinel;
+
+    explicit basic_istream_view(istream& in) : in_(&in), value_() {}
+    iterator begin() const {
+        read();
+        return iterator(this);
+    }
+    __istream_sentinel end() const { return __istream_sentinel(); }
+
+    // for the iterator
+    T& value() const { return const_cast<T&>(value_); }
+    void read() const { *in_ >> const_cast<T&>(value_); }
+    bool failed() const { return !*in_; }
+
+private:
+    istream* in_;
+    T value_;
+};
+template <typename T>
+struct __range_sentinel<basic_istream_view<T>> {
+    using type = __istream_sentinel;
+};
+template <typename T>
+using istream_view = basic_istream_view<T>;
+
+/// `views::istream<T>`: an object, called as `views::istream<T>(in)`
+template <typename T>
+struct __istream_fn {
+    basic_istream_view<T> operator()(istream& in) const { return basic_istream_view<T>(in); }
+};
+
+namespace views {
+template <typename T>
+inline constexpr __istream_fn<T> istream{};
 }  // namespace views
 }  // namespace ranges
 

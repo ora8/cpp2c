@@ -820,36 +820,39 @@ TEST(span) {
     expect(
         "#include <generator>\n#include <ranges>\nstd::generator<int> f() { co_yield 1; }\n"
         "int main() { for (auto c : f() | std::views::chunk(2)) (void)c; }",
-        "cpp2c: `std::views::chunk` of a generator (an input range) is not supported");
+        "cpp2c: `std::views::chunk` of an input range (a generator, `views::istream`) is not supported");
     expect(
         "#include <generator>\n#include <ranges>\nstd::generator<int> f() { co_yield 1; }\n"
         "int main() { for (auto w : f() | std::views::slide(2)) (void)w; }",
-        "cpp2c: `std::views::slide` of a generator (an input range) is not supported");
+        "cpp2c: `std::views::slide` of an input range (a generator, `views::istream`) is not supported");
     expect(
         "#include <generator>\n#include <ranges>\nstd::generator<int> f() { co_yield 1; }\n"
         "int main() { for (auto p : f() | std::views::split(0)) (void)p; }",
-        "cpp2c: `std::views::split` of a generator (an input range) is not supported");
+        "cpp2c: `std::views::split` of an input range (a generator, `views::istream`) is not supported");
     expect(
         "#include <generator>\n#include <ranges>\nstd::generator<int> f() { co_yield 1; }\n"
         "int main() { for (auto w : f() | std::views::pairwise) (void)w; }",
-        "cpp2c: `std::views::adjacent` of a generator (an input range) is not supported");
+        "cpp2c: `std::views::adjacent` of an input range (a generator, `views::istream`) is not supported");
     expect(
         "#include <generator>\n#include <ranges>\nstd::generator<int> f() { co_yield 1; }\n"
         "int main() { for (int d : f() | std::views::pairwise_transform([](int a, int b) { return a - b; })) (void)d; }",
-        "cpp2c: `std::views::adjacent_transform` of a generator (an input range) is not supported");
+        "cpp2c: `std::views::adjacent_transform` of an input range (a generator, `views::istream`) is not supported");
     expect(
         "#include <generator>\n#include <ranges>\n#include <vector>\nstd::generator<int> f() { co_yield 1; }\n"
         "int main() { std::vector<int> v{1}; for (auto t : std::views::cartesian_product(v, f())) (void)t; }",
-        "cpp2c: `std::views::cartesian_product` of a generator (an input range) is only supported as the first "
+        "cpp2c: `std::views::cartesian_product` of an input range (a generator, `views::istream`) is only supported as the first "
         "range");
     expect(
         "#include <generator>\n#include <ranges>\nstd::generator<int> f() { co_yield 1; }\n"
         "int main() { for (auto g : f() | std::views::chunk_by([](int a, int b) { return a < b; })) (void)g; }",
-        "cpp2c: `std::views::chunk_by` of a generator (an input range) is not supported");
+        "cpp2c: `std::views::chunk_by` of an input range (a generator, `views::istream`) is not supported");
+    expect("#include <ranges>\n#include <sstream>\nint main() { std::istringstream s(\"1 2\"); "
+           "for (auto c : std::views::istream<int>(s) | std::views::chunk(2)) (void)c; }",
+           "cpp2c: `std::views::chunk` of an input range (a generator, `views::istream`) is not supported");
     expect(
         "#include <generator>\n#include <ranges>\n#include <vector>\nstd::generator<int> f() { co_yield 1; }\n"
         "int main() { std::vector<int> v{1}; for (int x : std::views::concat(v, f())) (void)x; }",
-        "cpp2c: `std::views::concat` of a generator (an input range) is only supported as the first range");
+        "cpp2c: `std::views::concat` of an input range (a generator, `views::istream`) is only supported as the first range");
     expect("#include <ranges>\n#include <vector>\n"
            "int main() { std::vector<int> v{1}; for (auto&& x : v | std::views::as_const) x = 0; }",
            "assignment to a `const` value");
@@ -865,7 +868,7 @@ TEST(span) {
            "assignment to a `const` value (in the instantiation of `f<const int>`)");
     expect("#include <generator>\n#include <ranges>\nstd::generator<int> f() { co_yield 1; }\n"
            "int main() { auto c = f() | std::views::common; (void)c; }",
-           "cpp2c: `std::views::common` of a generator (an input range) is not supported, as in C++");
+           "cpp2c: `std::views::common` of an input range (a generator, `views::istream`) is not supported, as in C++");
     expect("#include <map>\nint main() { std::map<int, int> m{{1, 2}}; m.begin()->first = 5; }",
            "assignment to a `const` value");
     // <flat_set>: the elements cannot be changed

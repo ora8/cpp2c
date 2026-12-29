@@ -101,8 +101,9 @@ public:
     using iterator = __chunk_iterator<typename V::iterator, typename V::sentinel>;
     using sentinel = __chunk_sentinel;
 
-    static_assert(__multipass<typename V::iterator>::value,
-                  "cpp2c: `std::views::chunk` of a generator (an input range) is not supported");
+    static_assert(
+        __multipass<typename V::iterator>::value,
+        "cpp2c: `std::views::chunk` of an input range (a generator, `views::istream`) is not supported");
 
     chunk_view(V base, long n) : base_(move(base)), n_(n < 1 ? 1 : n) {}
     iterator begin() const { return iterator(base_.begin(), base_.end(), n_); }
@@ -188,8 +189,9 @@ public:
     using iterator = __slide_iterator<typename V::iterator, typename V::sentinel>;
     using sentinel = __slide_sentinel;
 
-    static_assert(__multipass<typename V::iterator>::value,
-                  "cpp2c: `std::views::slide` of a generator (an input range) is not supported");
+    static_assert(
+        __multipass<typename V::iterator>::value,
+        "cpp2c: `std::views::slide` of an input range (a generator, `views::istream`) is not supported");
 
     slide_view(V base, long n) : base_(move(base)), n_(n < 1 ? 1 : n) {}
     iterator begin() const { return iterator(base_.begin(), base_.end(), n_); }
@@ -463,8 +465,9 @@ public:
     using iterator = __split_iterator<typename V::iterator, typename V::sentinel, P>;
     using sentinel = __split_sentinel;
 
-    static_assert(__multipass<typename V::iterator>::value,
-                  "cpp2c: `std::views::split` of a generator (an input range) is not supported");
+    static_assert(
+        __multipass<typename V::iterator>::value,
+        "cpp2c: `std::views::split` of an input range (a generator, `views::istream`) is not supported");
 
     split_view(V base, P pattern) : base_(move(base)), pattern_(pattern) {}
     iterator begin() const { return iterator(base_.begin(), base_.end(), &pattern_); }
@@ -676,8 +679,9 @@ public:
     using sentinel = __adjacent_sentinel;
 
     static_assert(N > 0, "cpp2c: `std::views::adjacent<0>` is not supported");
-    static_assert(__multipass<typename V::iterator>::value,
-                  "cpp2c: `std::views::adjacent` of a generator (an input range) is not supported");
+    static_assert(
+        __multipass<typename V::iterator>::value,
+        "cpp2c: `std::views::adjacent` of an input range (a generator, `views::istream`) is not supported");
 
     adjacent_view(V base) : base_(move(base)) {}
     iterator begin() const { return iterator(base_.begin(), base_.end()); }
@@ -761,7 +765,8 @@ public:
 
     static_assert(N > 0, "cpp2c: `std::views::adjacent_transform<0>` is not supported");
     static_assert(__multipass<typename V::iterator>::value,
-                  "cpp2c: `std::views::adjacent_transform` of a generator (an input range) is not supported");
+                  "cpp2c: `std::views::adjacent_transform` of an input range (a generator, `views::istream`) "
+                  "is not supported");
 
     adjacent_transform_view(V base, F f) : base_(move(base)), f_(f) {}
     iterator begin() const { return iterator(base_.begin(), base_.end(), &f_); }
