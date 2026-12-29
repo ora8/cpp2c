@@ -427,12 +427,14 @@ bool Sema::constrained_template_converts(const TExprP& e, ClassId cls) {
             continue;
         std::string saved = constraint_failure_;
         bool ok = false;
+        size_t hard = failed_instances_;
         try {
             if (auto vals = deduce_args(c->params, tps, false, {}, {e}, c->span))
                 ok = constraint_ok(mt.ctor->constraint.get(), *mt.params, *vals,
                                    template_display(classes_[cls].name, *vals), c->span, &mt.ctor->params,
                                    cls);
         } catch (const CompileError&) {
+            rethrow_hard(hard);
             ok = false;
         }
         constraint_failure_ = saved;

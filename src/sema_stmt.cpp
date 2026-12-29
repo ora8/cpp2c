@@ -791,10 +791,12 @@ std::optional<size_t> Sema::tuple_like_size(const Type& ty, Span span) {
     e->set_type(tid);
     e->s2 = "value";
     size_t errors = diag_.size();
+    size_t hard = failed_instances_;
     try {
         int64_t n = const_value(*e);
         if (diag_.size() == errors && n >= 0) return static_cast<size_t>(n);
     } catch (const CompileError&) {
+        rethrow_hard(hard);
     }
     return std::nullopt;
 }

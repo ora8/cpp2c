@@ -191,6 +191,43 @@ TEST(templates) {
     CHECK(ok("struct K { static int n; }; int main() { return 0; }"));
 }
 
+TEST(failed_class_instantiation_is_not_a_substitution_failure) {
+    // `View<Vec>` has a field `Cache<int&>`: a reference is not allowed for a class with fields.
+    // The instance fails after it was registered; where it is only tried (a candidate's return
+    // type, a concept), this must not be swallowed, nor hidden behind follow-up errors.
+    const std::string decls =
+        "template <typename T> struct Cache { T v; };\n"
+        "template <typename V> struct View {\n"
+        "    Cache<typename V::reference> c;\n"
+        "    int* begin() { return nullptr; }\n"
+        "    int* end() { return nullptr; }\n"
+        "};\n"
+        "struct Vec { using reference = int&; };\n"
+        "template <typename R> View<R> view(R&) { return View<R>(); }\n";
+    const std::string msg = "`int&` is not allowed as a template argument (in the instantiation of `View<Vec>`)";
+    auto first_is = [&](const std::string& src) {
+        std::vector<std::string> es = all_errors(src);
+        if (es[0].find(msg) == std::string::npos) throw test::Failure{"  first error: " + es[0]};
+        if (es.size() != 1) throw test::Failure{"  follow-up error: " + es[1]};
+    };
+    // in a concept: used to be "the constraints of `count<Vec>` are not satisfied"
+    first_is(decls +
+             "template <typename R> concept viewable = requires(R& r) { view(r); };\n"
+             "template <typename R> requires viewable<R> int count(R& r) {\n"
+             "    int n = 0;\n"
+             "    for (int x : view(r)) n += x;\n"
+             "    return n;\n"
+             "}\n"
+             "int main() { Vec v; return count(v); }");
+    // the return type of a candidate
+    first_is(decls + "int main() { Vec v; for (int x : view(v)) {} }");
+    // from within another template's member function
+    first_is(decls +
+             "template <typename R> struct Holder { R r; int sum() { int n = 0; for (int x : view(r)) n += x; "
+             "return n; } };\n"
+             "int main() { Holder<Vec> h; return h.sum(); }");
+}
+
 TEST(specializations) {
     expect(
         "template <typename T> struct A {}; void f(A<int>* p) {} template <> struct A<int> {}; int main() {}",
@@ -851,6 +888,9 @@ TEST(span) {
            "cpp2c: `std::views::chunk` of an input range (a generator, `views::istream`) is not supported");
     expect("#include <ranges>\nint main() { return static_cast<int>(std::views::repeat(1).size()); }",
            "cpp2c: an endless `std::views::repeat(value)` has no `size()`");
+    expect("#include <ranges>\n#include <vector>\nint main() { std::vector<int> v{1, 2}; for (auto c : v | "
+           "std::views::to_input | std::views::chunk(2)) (void)c; }",
+           "cpp2c: `std::views::chunk` of an input range (a generator, `views::istream`) is not supported");
     expect(
         "#include <generator>\n#include <ranges>\n#include <vector>\nstd::generator<int> f() { co_yield 1; }\n"
         "int main() { std::vector<int> v{1}; for (int x : std::views::concat(v, f())) (void)x; }",

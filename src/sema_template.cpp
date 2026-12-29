@@ -1480,10 +1480,17 @@ ClassId Sema::instantiate_class(const std::string& name, const std::vector<Templ
     s.defer = [this, snapshot](Block* dst, const Block* src) {
         pending_bodies_[dst] = [snapshot, dst, src] { *dst = snapshot->block(*src); };
     };
+    // The instance is registered: if its definition fails, it stays half-built (see failed_instances_).
+    auto instance_failed = [&](const CompileError& e) {
+        ++failed_instances_;
+        failed_classes_.insert(classes_[id].name);
+        instance_failures_.push_back(e.msg());
+        return with_context(e, "in the instantiation of `" + classes_[id].name + "`");
+    };
     try {
         item->cls = s.cls(*chosen);
     } catch (const CompileError& e) {
-        throw with_context(e, "in the instantiation of `" + classes_[id].name + "`");
+        throw instance_failed(e);
     }
     item->cls.name = c_name;
     const ClassDecl& decl = item->cls;
@@ -1499,7 +1506,7 @@ ClassId Sema::instantiate_class(const std::string& name, const std::vector<Templ
                 if (k == key) apply_member_spec(*m, id);
         }
     } catch (const CompileError& e) {
-        throw with_context(e, ctx);
+        throw instance_failed(e);
     }
     // The instance and its nested classes (which were registered after it).
     std::vector<ClassId> family;
@@ -1983,9 +1990,11 @@ std::vector<FnId> Sema::template_candidates(const std::string& name, bool has_ta
         const FuncTemplate ft = it->second[k];
         // SFINAE: a failed substitution (e.g. `enable_if_t<false>`) drops the candidate
         std::optional<std::vector<TemplateValue>> vals;
+        size_t hard = failed_instances_;
         try {
             vals = deduce_args(ft.decl->params, *ft.params, has_targs, targs, args, span);
         } catch (const CompileError&) {
+            rethrow_hard(hard);
             vals.reset();
         }
         if (vals && !signature_ok(*ft.decl, *ft.params, *vals, template_display(name, *vals))) vals.reset();
@@ -2207,6 +2216,7 @@ Type Sema::type_op(const AType& t, Span span) {
 
 bool Sema::signature_ok(const FuncDecl& fd, const std::vector<TemplateParam>& params,
                         const std::vector<TemplateValue>& vals, const std::string& what) {
+    size_t hard = failed_instances_;
     try {
         Subst s = bind_params(params, vals);
         FuncDecl sig;
@@ -2217,6 +2227,7 @@ bool Sema::signature_ok(const FuncDecl& fd, const std::vector<TemplateParam>& pa
         if (auto_return(sig.ret) == 0) ret_type(sig, ps);
         return true;
     } catch (const CompileError& e) {
+        rethrow_hard(hard);
         constraint_failure_ = "`" + what + "` is not possible: " + e.msg();
         return false;
     }
@@ -2228,6 +2239,7 @@ bool Sema::constraint_ok(const Expr* c, const std::vector<TemplateParam>& params
     (void)span;
     if (!c) return true;
     bool ok = false;
+    size_t hard = failed_instances_;
     try {
         Subst s = bind_params(params, vals);
         SavedCtx saved(cx_);
@@ -2248,6 +2260,7 @@ bool Sema::constraint_ok(const Expr* c, const std::vector<TemplateParam>& params
         ExprP e = s.expr(*c);
         ok = eval_constraint(*e);
     } catch (const CompileError&) {
+        rethrow_hard(hard);
         ok = false;  // substitution failure: not satisfied
     }
     if (!ok) constraint_failure_ = "the constraints of `" + what + "` are not satisfied";
@@ -2261,15 +2274,18 @@ bool Sema::eval_constraint(const Expr& e) {
         return eval_constraint(*e.b);
     }
     if (e.kind == EK::ConceptId) return concept_satisfied(e.s1, e.targs, e.span);
+    size_t hard = failed_instances_;
     try {
         return const_value(e) != 0;
     } catch (const CompileError&) {
+        rethrow_hard(hard);
         return false;
     }
 }
 
 bool Sema::concept_satisfied(const std::string& name, const std::vector<TemplateArg>& targs, Span span) {
     std::vector<TemplateValue> vals;
+    size_t hard = failed_instances_;
     try {
         for (const auto& a : targs) {
             if (a.is_type)
@@ -2278,6 +2294,7 @@ bool Sema::concept_satisfied(const std::string& name, const std::vector<Template
                 vals.push_back(TemplateValue{false, Type::of(Prim::Long), const_value(*a.value), false, {}});
         }
     } catch (const CompileError&) {
+        rethrow_hard(hard);
         return false;  // e.g. `typename T::value_type` of a T without it
     }
     return concept_satisfied(name, vals, span);
@@ -2302,10 +2319,12 @@ bool Sema::concept_satisfied(const std::string& name, const std::vector<Template
     cx_ = Ctx{};
     enter_ns(ci.ns, ci.span);
     bool ok;
+    size_t hard = failed_instances_;
     try {
         ExprP e = bind_params(*ci.params, vals).expr(*ci.body);
         ok = eval_constraint(*e);
     } catch (const CompileError&) {
+        rethrow_hard(hard);
         ok = false;
     }
     concept_cache_[key] = ok;
@@ -2317,6 +2336,7 @@ bool Sema::requires_satisfied(const ast::RequiresExpr& r) {
     // function in its trailing `requires`)
     SavedCtx saved(cx_);
     cx_.scopes.emplace_back();
+    size_t hard = failed_instances_;
     try {
         for (const auto& p : resolve_params(r.params)) {
             if (!p.name) continue;
@@ -2327,6 +2347,7 @@ bool Sema::requires_satisfied(const ast::RequiresExpr& r) {
                               p.span);
         }
     } catch (const CompileError&) {
+        rethrow_hard(hard);
         return false;
     }
     for (const auto& q : r.reqs) {
@@ -2357,6 +2378,7 @@ bool Sema::requires_satisfied(const ast::RequiresExpr& r) {
                 }
             }
         } catch (const CompileError&) {
+            rethrow_hard(hard);
             return false;
         }
     }
@@ -2457,6 +2479,7 @@ void Sema::atoms_of(const Expr& e, const void* sub, const std::string& key, std:
         return;
     }
     if (e.kind == EK::ConceptId) {
+        size_t hard = failed_instances_;
         try {
             std::vector<TemplateValue> vals;
             for (const auto& a : s.targs(e.targs)) {
@@ -2468,6 +2491,7 @@ void Sema::atoms_of(const Expr& e, const void* sub, const std::string& key, std:
             atoms_of(*ci.body, &inner, e.s1 + "<" + template_key(vals) + ">", out);
             return;
         } catch (const CompileError&) {
+            rethrow_hard(hard);
         } catch (const std::out_of_range&) {
         }
     }
@@ -3111,6 +3135,7 @@ Type Sema::deduce_class(const AType& t, const std::vector<TExprP>& args, bool br
         size_t errors = diag_.size();
         std::optional<ClassId> out;
         score = 0;
+        size_t hard = failed_instances_;
         try {
             auto vals = deduce_args(fps, tps, false, {}, args, span);
             if (!vals) return std::nullopt;
@@ -3152,6 +3177,7 @@ Type Sema::deduce_class(const AType& t, const std::vector<TExprP>& args, bool br
                 out = instantiate_class(t.name, targs, span);
             }
         } catch (const CompileError&) {
+            rethrow_hard(hard);
             out.reset();
         }
         constraint_failure_ = saved;

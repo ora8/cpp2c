@@ -385,6 +385,20 @@ private:
     Diagnostics diag_;
     /// Names whose declaration failed: messages that mention them would be follow-up errors.
     std::set<std::string> poisoned_;
+    /// Class instances whose instantiation failed after they were registered (`X<int&>` with a
+    /// field `Cache<int&>`): they stay half-built. That is a hard error, even where a failed
+    /// substitution only drops a candidate (SFINAE): `failed_instances_` counts them, the
+    /// catchers of substitution failures rethrow when it changed (rethrow_hard).
+    size_t failed_instances_ = 0;
+    /// Their names: other messages that mention them are follow-up errors ...
+    std::set<std::string> failed_classes_;
+    /// ... unless they begin with the message of the failure.
+    std::vector<std::string> instance_failures_;
+    /// Called in the `catch` of a substitution failure: rethrows the error if a class
+    /// instantiation failed since `before` (`failed_instances_` at the `try`).
+    void rethrow_hard(size_t before) const {
+        if (failed_instances_ != before) throw;
+    }
     /// Suffix for messages from the function currently being checked, e.g. "in the instantiation of …".
     std::string err_context_;
     /// Record errors instead of aborting (follow-up errors are discarded).

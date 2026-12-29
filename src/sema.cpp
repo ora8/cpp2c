@@ -172,6 +172,12 @@ TProgram Sema::run(const ast::Program& program) {
 void Sema::report(const CompileError& e) {
     for (const auto& name : poisoned_)
         if (e.msg().find("`" + name + "`") != std::string::npos) return;
+    for (const auto& name : failed_classes_) {
+        if (e.msg().find("`" + name + "`") != std::string::npos &&
+            std::ranges::none_of(instance_failures_,
+                                 [&](const std::string& m) { return e.msg().starts_with(m); }))
+            return;
+    }
     if (!err_context_.empty() && e.msg().find(err_context_) == std::string::npos) {
         diag_.add(CompileError(e.msg() + " (" + err_context_ + ")", e.span()));
     } else {
