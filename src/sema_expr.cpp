@@ -125,49 +125,75 @@ TExprP Sema::this_obj() const {
     return deref(mk_text(TKind::Var, "this", Type::ptr(ct, cx_.this_const)), ct, cx_.this_const);
 }
 
-bool Sema::find_field(ClassId cls, const std::string& name, ClassId& owner, FieldInfo& f, std::string& path) const {
-    ClassId c = cls;
-    std::string prefix;
-    for (;;) {
-        for (const auto& x : classes_[c].fields) {
-            if (x.name == name) {
-                owner = c;
-                f = x;
-                path = prefix + x.c_name;
-                return true;
-            }
-        }
-        if (!classes_[c].base) return false;
-        c = *classes_[c].base;
-        prefix += "_base.";
-    }
+void Sema::ambiguous_member(ClassId cls, const std::string& name,
+                            const std::vector<std::pair<ClassId, std::string>>& found, Span span) const {
+    fail("`" + name + "` is ambiguous in `" + classes_[cls].name + "`: it is a member of `" +
+             classes_[found[0].first].name + "` and of `" + classes_[found[1].first].name + "` (name one: `" +
+             classes_[found[0].first].name + "::" + name + "`)",
+         span);
 }
 
-bool Sema::find_static(ClassId cls, const std::string& name, ClassId& owner, StaticInfo& s) const {
-    ClassId c = cls;
-    for (;;) {
-        for (const auto& x : classes_[c].statics) {
-            if (x.name == name) {
-                owner = c;
-                s = x;
-                return true;
-            }
-        }
-        if (!classes_[c].base) return false;
-        c = *classes_[c].base;
-    }
+bool Sema::find_field(ClassId cls, const std::string& name, ClassId& owner, FieldInfo& f, std::string& path,
+                      Span span) const {
+    auto own = [&](ClassId c) -> const FieldInfo* {
+        for (const auto& x : classes_[c].fields)
+            if (x.name == name) return &x;
+        return nullptr;
+    };
+    std::vector<std::pair<ClassId, std::string>> found;
+    find_in_bases(cls, "", [&](ClassId c) { return own(c) != nullptr; }, found);
+    if (found.empty()) return false;
+    if (found.size() > 1) ambiguous_member(cls, name, found, span);
+    owner = found[0].first;
+    f = *own(owner);
+    path = found[0].second.empty() ? f.c_name : found[0].second + "." + f.c_name;
+    return true;
 }
 
-std::optional<std::vector<FnId>> Sema::find_methods(ClassId cls, const std::string& name) const {
-    ClassId c = cls;
-    for (;;) {
+bool Sema::find_static(ClassId cls, const std::string& name, ClassId& owner, StaticInfo& s, Span span) const {
+    auto own = [&](ClassId c) -> const StaticInfo* {
+        for (const auto& x : classes_[c].statics)
+            if (x.name == name) return &x;
+        return nullptr;
+    };
+    std::vector<std::pair<ClassId, std::string>> found;
+    find_in_bases(cls, "", [&](ClassId c) { return own(c) != nullptr; }, found);
+    if (found.empty()) return false;
+    // the same static member through two paths is one entity (not ambiguous)
+    for (const auto& x : found)
+        if (x.first != found[0].first) ambiguous_member(cls, name, {found[0], x}, span);
+    owner = found[0].first;
+    s = *own(owner);
+    return true;
+}
+
+std::optional<std::vector<FnId>> Sema::find_methods(ClassId cls, const std::string& name, Span span) const {
+    auto own = [&](ClassId c) {
         std::vector<FnId> ms;
         for (FnId m : classes_[c].methods)
             if (funcs_[m].name == name) ms.push_back(m);
-        if (!ms.empty()) return ms;  // name hiding as in C++
-        if (!classes_[c].base) return std::nullopt;
-        c = *classes_[c].base;
+        // `using Base::name;`: the base's methods as well (unless hidden by one of the class)
+        if (auto u = classes_[c].using_members.find(name); u != classes_[c].using_members.end())
+            for (ClassId b : u->second)
+                if (auto bm = find_methods(b, name, span))
+                    for (FnId m : *bm)
+                        if (std::ranges::none_of(ms, [&](FnId x) {
+                                return funcs_[x].param_types() == funcs_[m].param_types() &&
+                                       funcs_[x].is_const == funcs_[m].is_const;
+                            }))
+                            ms.push_back(m);
+        return ms;
+    };
+    std::vector<std::pair<ClassId, std::string>> found;
+    find_in_bases(cls, "", [&](ClassId c) { return !own(c).empty(); }, found);  // name hiding as in C++
+    if (found.empty()) return std::nullopt;
+    if (found.size() > 1) {
+        // static methods found through two paths to the same class are not ambiguous
+        bool same = std::ranges::all_of(found, [&](const auto& x) { return x.first == found[0].first; });
+        if (!same || !std::ranges::all_of(own(found[0].first), [&](FnId m) { return funcs_[m].is_static; }))
+            ambiguous_member(cls, name, found, span);
     }
+    return own(found[0].first);
 }
 
 bool Sema::is_friend(ClassId owner) const {
@@ -571,6 +597,10 @@ std::pair<uint64_t, uint64_t> Sema::size_align(const Type& t) const {
                 add(n, a);
             }
             if (c.owns_vptr) add(8, 8);
+            for (ClassId b : c.more_bases) {
+                auto [n, a] = size_align(Type::class_(b));
+                add(n, a);
+            }
             for (size_t i = 0; i < c.fields.size();) {
                 auto [n, a] = size_align(c.fields[i].ty);
                 a = std::max(a, c.fields[i].align);
@@ -799,11 +829,8 @@ TExprP Sema::convert(const TExprP& e, const Type& to, Span span) {
             fail("`" + type_name(et) + "` → `" + type_name(to) + "`: `const` would be lost", span);
         }
         if (to.elem() == et.elem() || to.elem().is_void()) return e;
-        if (to.elem().is_class() && et.elem().is_class() && is_derived(et.elem().cls, to.elem().cls)) {
-            auto c = mk(TKind::Cast, to);
-            c->a = e;
-            return c;
-        }
+        if (to.elem().is_class() && et.elem().is_class() && is_derived(et.elem().cls, to.elem().cls))
+            return base_cast(e, et.elem().cls, to.elem().cls, to, true, span);
         return bad();
     }
     if (to.is(TypeKind::Ptr) && et.is(TypeKind::Array) && to.elem() == et.elem()) return e;
@@ -814,13 +841,27 @@ TExprP Sema::class_value(const TExprP& e, ClassId to, Span span) const {
     if (!e->ty.is_class()) {
         fail("`" + type_name(e->ty) + "` cannot be converted to `" + classes_[to].name + "`", span);
     }
-    auto path = base_path(e->ty.cls, to);
-    if (!path) fail("`" + classes_[e->ty.cls].name + "` is not derived from `" + classes_[to].name + "`", span);
-    if (path->empty()) return e;
+    std::string path = base_path_or_fail(e->ty.cls, to, span);
+    if (path.empty()) return e;
     auto f = mk_lv(TKind::Field, Type::class_(to), e->konst);
     f->a = e;
-    f->s = *path;
+    f->s = path;
+    f->xvalue = e->xvalue;
+    if (!e->lvalue) {  // a temporary: its base is a temporary as well (`B2(D())`)
+        f->lvalue = false;
+    }
     return f;
+}
+
+TExprP Sema::base_cast(const TExprP& p, ClassId from, ClassId to, const Type& ty, bool up, Span span) const {
+    std::string path = up ? base_path_or_fail(from, to, span) : base_path_or_fail(to, from, span);
+    auto c = mk(TKind::Cast, ty);
+    c->a = p;
+    if (!at_start(path)) {
+        c->s = (up ? "" : "-") + path;
+        c->cls = up ? from : to;
+    }
+    return c;
 }
 
 TArg Sema::convert_arg(const TExprP& e, const Type& to, Span span) {
@@ -1121,6 +1162,12 @@ TExprP Sema::make_call(FnId f, TExprP obj, const std::vector<TExprP>& args, bool
     bool sret = func.ret.is_class();
     TExprP this_ptr;
     ClassId oc = 0;
+    // a method of a further base class: `this` is the address of that base in the object
+    if (obj && !func.is_static && func.cls && obj->ty.is_class() && obj->ty.cls != *func.cls &&
+        is_derived(obj->ty.cls, *func.cls)) {
+        if (!at_start(base_path_or_fail(obj->ty.cls, *func.cls, span)))
+            obj = class_value(obj, *func.cls, span);
+    }
     if (obj && !func.is_static) {
         oc = obj->ty.cls;
         this_ptr = mk(TKind::AddrOf, Type::ptr(obj->ty, false));
@@ -1414,6 +1461,22 @@ VarInitP Sema::aggregate_from(ClassId c, const std::vector<TExprP>& args, size_t
         if (fields.size() > 1) fields.resize(1);
     }
     auto out = vi(VIK::Aggregate);
+    // C++17: the base classes first, each from one value (`overloaded{lambda1, lambda2}`)
+    for (const auto& [seg, b] : direct_bases(c)) {
+        Type bt = Type::class_(b);
+        VarInitP init;
+        if (k >= args.size()) {
+            init = ctor_init(b, {}, true, span);
+        } else if (elided_aggregate(bt, args[k])) {
+            init = element_init(bt, args, k, span);
+        } else {
+            const TExprP& a = args[k++];
+            init = a->kind == TKind::BraceArgs                   ? brace_member(bt, a, span)
+                   : a->ty.is_class() && base_path(a->ty.cls, b) ? copy_or_move(a, b, span)
+                                                                 : ctor_init(b, {a}, false, span);
+        }
+        out->fields.push_back(AggField{seg, bt, init});
+    }
     for (size_t i = 0; i < fields.size(); ++i) {
         const FieldInfo& f = fields[i];
         VarInitP init;
@@ -1687,9 +1750,8 @@ TExprP Sema::expr_name(const ast::Expr& e) { return name_expr(e.s1, e.span); }
 TExprP Sema::expr_scoped(const ast::Expr& e) {
     Span span = e.span;
     ClassId cid = scoped_class(e);
-    for (std::optional<ClassId> c = cid; c;
-         c = classes_[*c].base)  // `Shape::Circle` (unscoped enum in a class)
-        if (auto it = enum_consts_.find(classes_[*c].key + "::" + e.s2); it != enum_consts_.end())
+    for (ClassId c : self_and_bases(cid))  // `Shape::Circle` (unscoped enum in a class)
+        if (auto it = enum_consts_.find(classes_[c].key + "::" + e.s2); it != enum_consts_.end())
             return mk_text(TKind::Lit, std::to_string(it->second.value), it->second.ty);
     ClassId owner;
     StaticInfo st;
@@ -1764,7 +1826,20 @@ TExprP Sema::expr_construct(const ast::Expr& e) {
 
 TExprP Sema::expr_call(const ast::Expr& e) { return call_expr(*e.a, e.args, e.span); }
 
-TExprP Sema::expr_member(const ast::Expr& e) { return field_access(object_of(*e.a, e.flag, e.span), e.s1, e.span); }
+TExprP Sema::expr_member(const ast::Expr& e) {
+    return field_access(qualified_object(e, object_of(*e.a, e.flag, e.span)), e.s1, e.span);
+}
+
+TExprP Sema::qualified_object(const ast::Expr& m, TExprP obj) {
+    if (m.s2 != "::") return obj;
+    Type q = resolve_type(m.type(), m.span);
+    if (!q.is_class()) fail("`" + type_name(q) + "` is not a class", m.span);
+    if (q.cls == obj->ty.cls) return obj;
+    if (!is_derived(obj->ty.cls, q.cls))
+        fail("`" + classes_[q.cls].name + "` is not a base class of `" + classes_[obj->ty.cls].name + "`",
+             m.span);
+    return class_value(obj, q.cls, m.span);
+}
 
 TExprP Sema::expr_index(const ast::Expr& e) {
     Span span = e.span;
@@ -1898,9 +1973,23 @@ TExprP Sema::expr_cast(const ast::Expr& e) {
         if (v->konst && !ty.konst && e.ival != 2 && e.ival != 0)
             fail("`" + what + "` cannot remove `const` (use `const_cast`)", span);
         TExprP addr = unary_node(TKind::AddrOf, "", v, Type::ptr(v->ty, v->konst));
+        if (e.ival != 3 && target.is_class() && v->ty.is_class() && target.cls != v->ty.cls &&
+            (is_derived(v->ty.cls, target.cls) || is_derived(target.cls, v->ty.cls)))
+            return deref(base_cast(addr, v->ty.cls, target.cls, Type::ptr(target, ty.konst),
+                                   is_derived(v->ty.cls, target.cls), span),
+                         target, ty.konst);
         auto c = mk(TKind::Cast, Type::ptr(target, ty.konst));
         c->a = addr;
         return deref(c, target, ty.konst);
+    }
+    // `static_cast<D*>(b)` / `(B2*)d`: up or down the class hierarchy (the address may change)
+    if (e.ival != 3 && ty.is(TypeKind::Ptr) && ty.elem().is_class() && v->ty.is(TypeKind::Ptr) &&
+        v->ty.elem().is_class() && ty.elem().cls != v->ty.elem().cls &&
+        (is_derived(v->ty.elem().cls, ty.elem().cls) || is_derived(ty.elem().cls, v->ty.elem().cls))) {
+        if (v->ty.konst && !ty.konst && e.ival != 2 && e.ival != 0)
+            fail("`" + what + "` cannot remove `const` (use `const_cast`)", span);
+        return base_cast(v, v->ty.elem().cls, ty.elem().cls, ty, is_derived(v->ty.elem().cls, ty.elem().cls),
+                         span);
     }
     if (e.ival == 2 && !ty.is(TypeKind::Ptr)) fail("`const_cast` needs a pointer or reference type", span);
     if (e.ival == 2 && !(v->ty.is_pointer() || v->ty.is(TypeKind::Array))) {
@@ -1941,10 +2030,7 @@ TExprP Sema::dynamic_cast_expr(const Type& ty, const TExprP& v, Span span) {
         if (v->konst && !ty.konst) fail("`dynamic_cast` cannot remove `const`", span);
         if (target.cls == v->ty.cls || is_derived(v->ty.cls, target.cls)) {  // to a base: always succeeds
             if (!v->lvalue) fail("`dynamic_cast` to a reference needs an object (an lvalue)", span);
-            TExprP addr = unary_node(TKind::AddrOf, "", v, Type::ptr(v->ty, v->konst));
-            auto c = mk(TKind::Cast, Type::ptr(target, ty.konst));
-            c->a = addr;
-            return deref(c, target, ty.konst);
+            return class_value(v, target.cls, span);
         }
         std::string helper = ty.konst ? "__dynamic_cast_cref" : "__dynamic_cast_ref";
         if (!fn_templates_.count(helper)) {
@@ -2349,7 +2435,7 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
                 d->cls = t.cls;
                 return d;
             }
-            TExprP obj = object_of(*callee.a, callee.flag, span);
+            TExprP obj = qualified_object(callee, object_of(*callee.a, callee.flag, span));
             ClassId oc = obj->ty.cls;
             std::vector<TExprP> margs = exprs(args_ast);
             auto ms = method_candidates(oc, callee.s1, margs, callee.has_targs, callee.targs, span);
@@ -2365,7 +2451,7 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
                 fail("`" + classes_[oc].name + "` has no method `" + callee.s1 + "`", span);
             }
             FnId f = resolve(*ms, &obj, margs, callee.s1, span);
-            return make_call(f, obj, margs, false, span);
+            return make_call(f, obj, margs, callee.s2 == "::", span);  // `p->Base::f()`: not virtual
         }
         default: {
             TExprP v = expr(callee);

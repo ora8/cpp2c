@@ -399,7 +399,7 @@ struct Lambda {
     Span span;
 };
 
-enum class MK { Field, Method, Ctor, Dtor, FriendFunction, FriendClass, Nested, Enum, StaticAssert };
+enum class MK { Field, Method, Ctor, Dtor, FriendFunction, FriendClass, Nested, Enum, StaticAssert, Using };
 
 struct ClassDecl;
 
@@ -426,14 +426,17 @@ struct Member {
     ref_count_ptr<ClassDecl> nested;  // Nested: nested class
     ref_count_ptr<const EnumDecl> enm;  // Enum
     ref_count_ptr<const Expr> cond;     // StaticAssert (message: name)
+    AType using_base;          // Using: `using Base::name;` (name: the member; `Base::Base`: constructors)
+    bool pack_expand = false;  // Using: `using Ts::operator()...;`
     int union_group = 0;  // Field: > 0 for the members of an anonymous union (same number = same union)
     Span span;
 };
 
 struct BaseSpec {
     std::string name;  // class or template name
-    AType type;        // Class or TemplateId
+    AType type;        // Class, TemplateId or TParam (`struct overloaded : Ts...`)
     Access access;
+    bool pack_expand = false;  // `Ts...`: one base per element of the pack
     Span span;
 };
 
@@ -445,7 +448,7 @@ struct ClassDecl {
     bool is_union = false;  // `union U { ... }`: all fields share their storage
     bool is_final = false;  // `class K final`: cannot be a base class
     bool forward = false;
-    std::optional<BaseSpec> base;
+    std::vector<BaseSpec> bases;  // in declaration order (the first one is at the start of the object)
     std::vector<Member> members;
     ExprP constraint;  // class template: its constraints
     std::vector<ref_count_ptr<const Expr>> aligns;  // `struct alignas(16) S`

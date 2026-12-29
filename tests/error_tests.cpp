@@ -233,6 +233,34 @@ TEST(function_pointers) {
            "the lambda cannot be converted to `int (*)(int)`: its parameters or its result are different");
 }
 
+TEST(multiple_inheritance) {
+    const std::string s =
+        "struct A { int x = 1; void f() {} virtual ~A() = default; };\n"
+        "struct B { int x = 2; void f() {} };\n"
+        "struct C : A, B {};\nstruct D : A {};\nstruct E : C, D {};\n";
+    expect(s + "int main() { C c; return c.x; }",
+           "`x` is ambiguous in `C`: it is a member of `A` and of `B` (name one: `A::x`)");
+    expect(s + "int main() { C c; c.f(); }", "`f` is ambiguous in `C`: it is a member of `A` and of `B` (name one: `A::f`)");
+    expect(s + "int main() { E e; A* a = &e; (void)a; }", "`A` is an ambiguous base of `E` (it occurs more than once)");
+    expect(s + "int main() { C c; return c.D::x; }", "`D` is not a base class of `C`");
+    expect(s + "struct X : A, A {};\nint main() {}", "`A` is a direct base class more than once");
+    expect(s + "struct X : virtual A {};\nint main() {}", "virtual inheritance is not supported");
+    expect(s + "struct X : A { using B::f; };\nint main() {}", "`using B::f;` needs a base class of `X`");
+    expect(s + "struct X : A { using A::x; };\nint main() {}", "`using` of the field `x` is not supported (only of methods)");
+    expect(s + "struct X : A { using A::nope; };\nint main() {}", "`A` has no member `nope`");
+    expect("struct P { virtual void g() final {} };\nstruct Q { virtual void g() {} };\n"
+           "struct R : Q, P { void g() override {} };\nint main() {}",
+           "`g` overrides a `final` method");
+    expect("struct P { virtual int g() { return 0; } };\nstruct Q { int q; };\n"
+           "struct R : Q, P { double g() { return 1; } };\nint main() {}",
+           "`g` overrides a virtual method with a different return type");
+    expect("struct P { virtual void g() = 0; };\nstruct Q { int q; };\nstruct R : Q, P {};\nint main() { R r; }",
+           "cannot create an object of the abstract class `R`");
+    expect("struct P { int p; void g() {} };\nstruct Q { virtual ~Q() = default; };\nstruct R : Q, P {};\n"
+           "int main() { void (R::*m)() = &P::g; }",
+           "a pointer to a method of `P` cannot become one of `R` (the base class is not at the start of the object)");
+}
+
 TEST(pointers_to_members) {
     const std::string s = "struct S { int x = 1; int f() { return 2; } int g(int); int g(double); };\n";
     expect(s + "int main() { const S s; int (S::*p)() = &S::f; return (s.*p)(); }",
@@ -859,7 +887,7 @@ TEST(variant) {
            "the constraints of `variant<double, string><int>` are not satisfied");
     expect(h + "struct ND { ND(int) {} };\nint main() { std::variant<ND, int> v; }",
            "`ND` has no default constructor");
-    expect(h + "int main() { std::variant<int, std::string> a, b; std::visit([](auto, auto) {}, a, b); }",
+    expect(h + "int main() { std::variant<int> a, b, c, d; std::visit([](auto, auto, auto, auto) {}, a, b, c, d); }",
            "no matching overload of `visit`");
     expect("auto& f() { return 1; }\nint main() { return f(); }",
            "`auto&` cannot bind to a temporary: the function would return a dangling reference");

@@ -594,8 +594,8 @@ const Sema::EnumConst* Sema::find_enum_const(const std::string& n) const {
     std::optional<ClassId> cls = cx_.cls;
     if (cls && *cls < classes_.size() && classes_[*cls].is_closure) cls = classes_[*cls].lambda_scope;
     for (auto o = cls; o; o = classes_[*o].outer) {
-        for (std::optional<ClassId> c = o; c; c = classes_[*c].base)
-            if (const EnumConst* e = get(classes_[*c].key + "::" + n)) return e;
+        for (ClassId c : self_and_bases(*o))
+            if (const EnumConst* e = get(classes_[c].key + "::" + n)) return e;
     }
     return get(find_in_ns(n, [&](const std::string& q) { return enum_consts_.count(q) > 0; }));
 }
@@ -641,18 +641,85 @@ void Sema::require_complete(const Type& t, Span span) const {
     }
 }
 
-std::optional<std::string> Sema::base_path(ClassId d, ClassId b) const {
-    std::string path;
-    ClassId c = d;
-    for (;;) {
-        if (c == b) {
-            if (!path.empty()) path.pop_back();  // last dot
-            return path;
-        }
-        if (!classes_[c].base) return std::nullopt;
-        c = *classes_[c].base;
-        path += "_base.";
+std::vector<std::pair<std::string, ClassId>> Sema::direct_bases(ClassId c) const {
+    std::vector<std::pair<std::string, ClassId>> out;
+    const Class& k = classes_[c];
+    if (k.decl_bases.empty()) {
+        if (k.base) out.emplace_back("_base", *k.base);
+        return out;
     }
+    for (ClassId b : k.decl_bases) {
+        if (k.base == b) {
+            out.emplace_back("_base", b);
+            continue;
+        }
+        auto it = std::ranges::find(k.more_bases, b);
+        out.emplace_back("_base" + std::to_string(it - k.more_bases.begin() + 1), b);
+    }
+    return out;
+}
+
+void Sema::vtable_groups(ClassId c, const std::string& prefix,
+                         std::vector<std::pair<std::string, ClassId>>& out) const {
+    for (const auto& [seg, b] : direct_bases(c)) {
+        std::string p = prefix.empty() ? seg : prefix + "." + seg;
+        if (seg != "_base" && classes_[b].polymorphic) out.emplace_back(p, b);
+        vtable_groups(b, p, out);
+    }
+}
+
+void Sema::all_base_paths(ClassId d, ClassId b, const std::string& prefix,
+                          std::vector<std::string>& out) const {
+    if (d == b) {
+        out.push_back(prefix);
+        return;
+    }
+    for (const auto& [seg, k] : direct_bases(d))
+        all_base_paths(k, b, prefix.empty() ? seg : prefix + "." + seg, out);
+}
+
+std::optional<std::string> Sema::base_path(ClassId d, ClassId b, bool* ambiguous) const {
+    // single inheritance (the common case): along the first bases
+    if (classes_[d].more_bases.empty()) {
+        std::string path;
+        ClassId c = d;
+        for (;;) {
+            if (c == b) {
+                if (!path.empty()) path.pop_back();  // last dot
+                return path;
+            }
+            if (!classes_[c].base) break;
+            c = *classes_[c].base;
+            path += "_base.";
+            if (!classes_[c].more_bases.empty()) {
+                // further bases deeper down: search all paths
+                std::vector<std::string> all;
+                all_base_paths(d, b, "", all);
+                if (all.size() == 1) return all[0];
+                if (ambiguous) *ambiguous = all.size() > 1;
+                return std::nullopt;
+            }
+        }
+        return std::nullopt;
+    }
+    std::vector<std::string> all;
+    all_base_paths(d, b, "", all);
+    if (all.size() == 1) return all[0];
+    if (ambiguous) *ambiguous = all.size() > 1;
+    return std::nullopt;
+}
+
+std::string Sema::base_path_or_fail(ClassId d, ClassId b, Span span) const {
+    bool amb = false;
+    auto p = base_path(d, b, &amb);
+    if (!p) {
+        if (amb)
+            fail("`" + classes_[b].name + "` is an ambiguous base of `" + classes_[d].name +
+                     "` (it occurs more than once)",
+                 span);
+        fail("`" + classes_[d].name + "` is not derived from `" + classes_[b].name + "`", span);
+    }
+    return *p;
 }
 
 std::vector<Param> Sema::resolve_params(const std::vector<ast::ParamDecl>& params) {
@@ -913,19 +980,32 @@ void Sema::declare_class(const ast::ClassDecl& decl) {
     cx_ = Ctx{};
     enter_ns(classes_[id].ns, classes_[id].span);
     if (classes_[id].defined) fail("class `" + decl.name + "` is defined more than once", decl.span);
-    if (decl.base) {
-        if (decl.base->access != Access::Public) {
-            fail("only `public` inheritance is supported (`class B : public A`)", decl.base->span);
+    for (const ast::BaseSpec& b : decl.bases) {
+        if (b.access != Access::Public) {
+            fail("only `public` inheritance is supported (`class B : public A`)", b.span);
         }
-        ClassId bid = resolve_type(decl.base->type, decl.base->span).cls;
+        Type bt = resolve_type(b.type, b.span);
+        if (!bt.is_class()) fail("`" + type_name(bt) + "` is not a class and cannot be a base class", b.span);
+        ClassId bid = bt.cls;
         if (bid == id || !classes_[bid].defined) {
-            fail("base class `" + decl.base->name + "` is incomplete at this point", decl.base->span);
+            fail("base class `" + classes_[bid].name + "` is incomplete at this point", b.span);
         }
         if (classes_[bid].is_final) {
-            fail("`" + classes_[bid].name + "` is `final` and cannot be a base class", decl.base->span);
+            fail("`" + classes_[bid].name + "` is `final` and cannot be a base class", b.span);
         }
-        if (classes_[bid].is_union) fail("a union cannot be a base class", decl.base->span);
-        classes_[id].base = bid;
+        if (classes_[bid].is_union) fail("a union cannot be a base class", b.span);
+        if (std::ranges::contains(classes_[id].decl_bases, bid))
+            fail("`" + classes_[bid].name + "` is a direct base class more than once", b.span);
+        classes_[id].decl_bases.push_back(bid);
+    }
+    if (!classes_[id].decl_bases.empty()) {
+        // the first polymorphic base is at the start of the object (its vtable pointer is the
+        // class's own, as in g++); the others follow in declaration order
+        Class& k = classes_[id];
+        auto prim = std::ranges::find_if(k.decl_bases, [&](ClassId b) { return classes_[b].polymorphic; });
+        k.base = prim != k.decl_bases.end() ? *prim : k.decl_bases[0];
+        for (ClassId b : k.decl_bases)
+            if (b != *k.base) k.more_bases.push_back(b);
     }
     classes_[id].span = decl.span;
     classes_[id].is_final = decl.is_final;
@@ -987,8 +1067,11 @@ void Sema::declare_class(const ast::ClassDecl& decl) {
                 declare_free(m.func);
                 break;
             case ast::MK::FriendClass: classes_[id].friend_classes.push_back(m.name); break;
+            case ast::MK::Using: break;  // below: the class's own constructors hide inherited ones
         }
     }
+    for (const auto& m : decl.members)
+        if (m.kind == ast::MK::Using) using_member(id, m);
     add_implicit_members(id);
     build_vtable(id);
     classes_[id].align = explicit_align(decl.aligns, size_align(Type::class_(id)).second, decl.span);
@@ -1191,7 +1274,8 @@ void Sema::add_implicit_members(ClassId id) {
     // field is deleted (e.g. `ostringstream` cannot be copied because `stringstream` cannot).
     auto parts_deleted = [&](bool assign) {
         const Class& c = classes_[id];
-        if (c.base && copy_deleted(*c.base, assign)) return true;
+        for (const auto& [seg, b] : direct_bases(id))
+            if (copy_deleted(b, assign)) return true;
         for (const FieldInfo& f : c.fields) {
             Type t = f.ty;
             while (t.is(TypeKind::Array)) t = t.elem();
@@ -1243,7 +1327,7 @@ void Sema::add_implicit_members(ClassId id) {
                            (x.union_group && x.ty.is_class() && !classes_[x.ty.cls].trivial_default) ||
                            (!x.union_group && !x.init && t.is_class() && no_default(t.cls));
                 }) ||
-            (classes_[id].base && no_default(*classes_[id].base));
+            std::ranges::any_of(direct_bases(id), [&](const auto& b) { return no_default(b.second); });
         FnId fid = add_func(std::move(f));
         classes_[id].ctors.push_back(fid);
         classes_[id].default_ctor = fid;
@@ -1297,7 +1381,7 @@ void Sema::add_implicit_members(ClassId id) {
     if (std::ranges::any_of(c.fields, [](const FieldInfo& f) { return f.union_group > 0 || f.is_ref; }))
         return;
     std::vector<ClassId> parts;
-    if (c.base) parts.push_back(*c.base);
+    for (const auto& [seg, b] : direct_bases(id)) parts.push_back(b);
     for (const FieldInfo& f : c.fields) {
         Type t = f.ty;
         while (t.is(TypeKind::Array)) t = t.elem();
@@ -1354,6 +1438,16 @@ std::string slot_field_name(const std::vector<Slot>& vt, const std::string& base
 void Sema::build_vtable(ClassId id) {
     std::vector<Slot> vt;
     if (classes_[id].base) vt = classes_[*classes_[id].base].vtable;
+    std::vector<std::pair<std::string, ClassId>> groups;
+    vtable_groups(id, "", groups);
+    // a slot of a further base that `f` overrides (then `f` gets a slot of the class's own as well)
+    auto in_groups = [&](const Func& f, std::vector<Type>& types) -> const Slot* {
+        for (const auto& [p, g] : groups)
+            for (const Slot& s : classes_[g].vtable)
+                if (!s.is_dtor && s.name == f.name && s.params == types && s.is_const == f.is_const)
+                    return &s;
+        return nullptr;
+    };
     for (FnId fid : std::vector<FnId>(classes_[id].methods)) {
         Func f = funcs_[fid];
         if (f.is_static || f.implicit) continue;
@@ -1364,6 +1458,20 @@ void Sema::build_vtable(ClassId id) {
                 found = i;
                 break;
             }
+        }
+        // the slots of the further bases that `f` overrides as well
+        for (const auto& [p, g] : groups)
+            for (const Slot& s : classes_[g].vtable)
+                if (!s.is_dtor && s.name == f.name && s.params == types && s.is_const == f.is_const) {
+                    if (!(s.ret == f.ret))
+                        fail("`" + f.name + "` overrides a virtual method with a different return type",
+                             f.span);
+                    if (s.is_final) fail("`" + f.name + "` overrides a `final` method", f.span);
+                }
+        const Slot* other = found ? nullptr : in_groups(f, types);
+        if (other) {
+            funcs_[fid].is_virtual = true;
+            f.is_virtual = true;
         }
         if (found) {
             size_t i = *found;
@@ -1400,6 +1508,11 @@ void Sema::build_vtable(ClassId id) {
     }
     FnId dtor = *classes_[id].dtor;
     auto dslot = std::ranges::find_if(vt, [](const Slot& s) { return s.is_dtor; });
+    // a virtual destructor of a further base: the class's destructor is virtual as well
+    if (dslot == vt.end() && std::ranges::any_of(groups, [&](const auto& g) {
+            return std::ranges::any_of(classes_[g.second].vtable, [](const Slot& s) { return s.is_dtor; });
+        }))
+        funcs_[dtor].is_virtual = true;
     if (dslot != vt.end()) {
         dslot->imp = dtor;
         Func& d = funcs_[dtor];
@@ -1424,12 +1537,152 @@ void Sema::build_vtable(ClassId id) {
     c.polymorphic = polymorphic;
     c.owns_vptr = polymorphic && !base_poly;
     c.vtable = std::move(vt);
+    // the vtables of the further polymorphic bases, with the final overriders: along the path
+    // to the base, the class nearest to the object that declares the method
+    c.vgroups.clear();
+    for (const auto& [path, g] : groups) {
+        VGroup vg;
+        vg.path = path;
+        vg.cls = g;
+        std::vector<std::pair<std::string, ClassId>> on_path{{"", id}};
+        for (size_t i = 0; (i = path.find('.', i)) != std::string::npos; ++i) {
+            std::string pre = path.substr(0, i);
+            on_path.emplace_back(pre, class_at(id, pre));
+        }
+        for (const Slot& s : classes_[g].vtable) {
+            VGroup::Entry e{s.imp, path};
+            for (const auto& [pre, k] : on_path) {
+                std::optional<FnId> hit;
+                if (s.is_dtor) {
+                    if (funcs_[*classes_[k].dtor].is_virtual) hit = *classes_[k].dtor;
+                } else {
+                    for (FnId m : classes_[k].methods) {
+                        const Func& f = funcs_[m];
+                        if (f.is_virtual && !f.is_static && f.name == s.name && f.param_types() == s.params &&
+                            f.is_const == s.is_const)
+                            hit = m;
+                    }
+                }
+                if (hit) {
+                    e.imp = funcs_[*hit].is_pure ? std::nullopt : hit;
+                    e.at = pre;
+                    break;
+                }
+            }
+            vg.entries.push_back(std::move(e));
+        }
+        classes_[id].vgroups.push_back(std::move(vg));
+    }
+    if (std::ranges::any_of(classes_[id].vgroups, [](const VGroup& g) {
+            return std::ranges::any_of(g.entries, [](const auto& e) { return !e.imp; });
+        }))
+        classes_[id].is_abstract = true;
+}
+
+void Sema::using_member(ClassId id, const ast::Member& m) {
+    Type bt = resolve_type(m.using_base, m.span);
+    if (!bt.is_class() || !is_derived(id, bt.cls) || bt.cls == id)
+        fail("`using " + type_name(bt) + "::" + m.name + ";` needs a base class of `" + classes_[id].name +
+                 "`",
+             m.span);
+    ClassId b = bt.cls;
+    if (m.name == short_name(b)) {  // `using Base::Base;`: the constructors of the base
+        inherit_ctors(id, b, m.access, m.span);
+        return;
+    }
+    bool has = find_methods(b, m.name).has_value() || std::ranges::any_of(self_and_bases(b), [&](ClassId k) {
+                   return std::ranges::any_of(classes_[k].member_templates, [&](const MemberTemplate& t) {
+                       return !t.is_ctor && t.name == m.name;
+                   });
+               });
+    if (!has) {
+        ClassId owner;
+        FieldInfo f;
+        std::string path;
+        if (find_field(b, m.name, owner, f, path, m.span))
+            fail("`using` of the field `" + m.name + "` is not supported (only of methods)", m.span);
+        fail("`" + classes_[b].name + "` has no member `" + m.name + "`", m.span);
+    }
+    classes_[id].using_members[m.name].push_back(b);
+}
+
+/// `using Base::Base;`: a constructor of the class for each one of the base (with default
+/// arguments: one for each number of arguments), which passes its arguments on to the base.
+void Sema::inherit_ctors(ClassId id, ClassId base, Access access, Span span) {
+    bool had_user_ctor = classes_[id].has_user_ctor;
+    for (FnId bc : std::vector<FnId>(classes_[base].ctors)) {
+        const Func f = funcs_[bc];
+        if (f.is_deleted || f.implicit) continue;
+        bool copy_or_move = f.params.size() == 1 && f.params[0].ty.is(TypeKind::Ref) &&
+                            f.params[0].ty.elem() == Type::class_(base);
+        if (copy_or_move) continue;  // not inherited, as in C++
+        size_t required = 0;
+        while (required < f.params.size() && !f.params[required].def) ++required;
+        for (size_t n = std::max<size_t>(required, 1); n <= f.params.size(); ++n) {
+            ast::CtorDecl& d = inherited_ctors_.emplace_back();
+            d.span = span;
+            d.is_explicit = f.is_explicit;
+            ast::MemInit mi;
+            mi.name = short_name(base);
+            mi.span = span;
+            for (size_t i = 0; i < n; ++i) {
+                ast::ParamDecl p;
+                p.name = "__arg" + std::to_string(i);
+                p.ty = ast::AType::simple(ast::AType::Resolved);
+                p.ty.resolved = make_ref_count_ptr<const Type>(f.params[i].ty);
+                p.konst = f.params[i].konst;
+                p.span = span;
+                d.params.push_back(std::move(p));
+                auto a = make_arena_unique<ast::Expr>();
+                a->kind = ast::EK::Name;
+                a->span = span;
+                a->s1 = "__arg" + std::to_string(i);
+                if (f.params[i].ty.is(TypeKind::Ref) &&
+                    f.params[i].ty.rvalue) {  // `T&&`: passed on as an rvalue
+                    auto mv = make_arena_unique<ast::Expr>();
+                    mv->kind = ast::EK::Call;
+                    mv->span = span;
+                    auto callee = make_arena_unique<ast::Expr>();
+                    callee->kind = ast::EK::Name;
+                    callee->span = span;
+                    callee->s1 = "std::move";
+                    mv->a = std::move(callee);
+                    mv->args.push_back(std::move(a));
+                    a = std::move(mv);
+                }
+                mi.args.push_back(std::move(a));
+            }
+            d.inits.push_back(std::move(mi));
+            d.body = std::make_unique<ast::Block>();
+            // a constructor of the class itself with the same parameters hides the inherited one
+            std::vector<Type> types;
+            for (size_t i = 0; i < n; ++i) types.push_back(f.params[i].ty);
+            if (std::ranges::any_of(classes_[id].ctors,
+                                    [&](FnId c) { return funcs_[c].param_types() == types; }))
+                continue;
+            declare_ctor(id, d, access == Access::Private ? f.access : f.access);
+        }
+    }
+    classes_[id].has_user_ctor = had_user_ctor;  // the implicit default constructor stays
+}
+
+ClassId Sema::class_at(ClassId c, const std::string& path) const {
+    size_t i = 0;
+    while (i < path.size()) {
+        size_t e = path.find('.', i);
+        std::string seg = path.substr(i, e == std::string::npos ? std::string::npos : e - i);
+        for (const auto& [s, b] : direct_bases(c))
+            if (s == seg) c = b;
+        if (e == std::string::npos) break;
+        i = e + 1;
+    }
+    return c;
 }
 
 void Sema::compute_traits(ClassId id) {
     const Class& c = classes_[id];
     std::vector<ClassId> parts;
-    if (c.base) parts.push_back(*c.base);
+    for (const auto& [seg, b] : direct_bases(id)) parts.push_back(b);
     for (const auto& f : c.fields) {
         if (f.union_group) continue;  // never constructed, copied or destroyed automatically
         if (f.ty.is_class()) parts.push_back(f.ty.cls);
@@ -1449,7 +1702,7 @@ void Sema::compute_traits(ClassId id) {
                            all(&Class::trivial_default);
     bool trivial_assign = c.assign.has_value() && !c.polymorphic && all(&Class::trivial_assign);
     bool aggregate =
-        !c.has_user_ctor && !c.base && !c.polymorphic && all_public &&
+        !c.has_user_ctor && !c.polymorphic && all_public &&
         (c.is_union || std::ranges::none_of(c.fields, [](const FieldInfo& f) { return f.union_group > 0; }));
     Class& m = classes_[id];
     m.trivial_dtor = trivial_dtor;
@@ -1726,6 +1979,7 @@ TProgram Sema::check_all() {
     if (auto t = free_fns_.find("__thread_run"); t != free_fns_.end() && !t->second.empty())
         prog.thread_entry = funcs_[t->second[0]].c_name;
     prog.dyncasts = dyncasts_;
+    for (const Class& c : classes_) prog.multi = prog.multi || !c.vgroups.empty();
     prog.exc_types = exc_types_;
     if (type_info_class_) {
         prog.type_info_class = type_info_class_;
@@ -1810,6 +2064,22 @@ ClassLayout Sema::layout(ClassId id) const {
     ClassLayout l;
     l.name = c.c_name;
     l.base = c.base;
+    l.more_bases = c.more_bases;
+    for (const VGroup& g : c.vgroups) {
+        ClassLayout::VGroup lg;
+        lg.path = g.path;
+        lg.cls = g.cls;
+        for (const auto& e : g.entries) {
+            ClassLayout::VGroup::Entry le;
+            if (e.imp) {
+                le.imp = funcs_[*e.imp].c_name;
+                le.self = funcs_[*e.imp].self_class.value_or(class_at(id, e.at));
+            }
+            le.at = e.at;
+            lg.entries.push_back(std::move(le));
+        }
+        l.vgroups.push_back(std::move(lg));
+    }
     l.owns_vptr = c.owns_vptr;
     for (const auto& f : c.fields) {
         l.fields.emplace_back(f.vol ? "volatile " + f.c_name : f.c_name, f.ty);

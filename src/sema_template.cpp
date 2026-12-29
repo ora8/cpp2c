@@ -660,12 +660,48 @@ struct Subst {
         r.is_final = c.is_final;
         r.forward = c.forward;
         for (const auto& a : c.aligns) r.aligns.push_back(share(expr(*a)));
-        if (c.base) {
-            BaseSpec bs = *c.base;
-            bs.type = type(c.base->type);
-            r.base = bs;
+        for (const BaseSpec& b : c.bases) {
+            if (!b.pack_expand) {
+                BaseSpec bs = b;
+                bs.type = type(b.type);
+                r.bases.push_back(std::move(bs));
+                continue;
+            }
+            TemplateArg a;  // `Ts...`: one base per element
+            a.is_type = true;
+            a.type = b.type;
+            a.pack_expand = true;
+            for (TemplateArg& x : targs({a})) {
+                BaseSpec bs = b;
+                bs.type = x.type;
+                bs.pack_expand = false;
+                r.bases.push_back(std::move(bs));
+            }
         }
         for (const auto& m : c.members) {
+            if (m.kind == ast::MK::Using) {  // `using Ts::operator()...;`: one per element of the pack
+                std::vector<AType> bases;
+                if (m.pack_expand) {
+                    TemplateArg a;
+                    a.is_type = true;
+                    a.type = m.using_base;
+                    a.pack_expand = true;
+                    for (TemplateArg& x : targs({a})) bases.push_back(x.type);
+                } else {
+                    bases.push_back(type(m.using_base));
+                }
+                for (AType& b : bases) {
+                    Member n;
+                    n.kind = m.kind;
+                    n.access = m.access;
+                    n.using_base = std::move(b);
+                    // `using Base<T>::Base;`: the name is the one of the base
+                    n.name = m.name;
+                    n.span = m.span;
+                    r.members.push_back(std::move(n));
+                }
+                continue;
+            }
             Member n;
             n.kind = m.kind;
             n.tparams = m.tparams;
@@ -748,8 +784,8 @@ public:
     ConstNum expr_scoped(const Expr& e) {
         if (e.type().kind != AType::TemplateId)
             if (auto c = s_.class_ids_.find(e.s1); c != s_.class_ids_.end())
-                for (std::optional<ClassId> k = c->second; k; k = s_.classes_[*k].base)
-                    if (auto it = s_.enum_consts_.find(s_.classes_[*k].key + "::" + e.s2);
+                for (ClassId k : s_.self_and_bases(c->second))
+                    if (auto it = s_.enum_consts_.find(s_.classes_[k].key + "::" + e.s2);
                         it != s_.enum_consts_.end())
                         return it->second.value;
         if (s_.const_depth_ > 400) fail("template instantiation is nested too deeply (endless recursion?)", e.span);
@@ -2142,11 +2178,16 @@ Type Sema::member_type(ClassId c, const std::string& name, Span span) {
     auto it = member_types_ ? member_types_->find(owner + "::" + name) : decltype(member_types_->end()){};
     if (!member_types_ || it == member_types_->end()) {
         // inherited: `flat_map<K, V>::mapped_type` of its base class
-        if (k.base) {
-            ClassId b = *k.base;
+        const auto bases = direct_bases(c);
+        for (size_t i = 0; i < bases.size(); ++i) {
+            ClassId b = bases[i].second;
             if (auto n = class_ids_.find(classes_[b].key + "::" + name); n != class_ids_.end())
                 return Type::class_(n->second);
-            return member_type(b, name, span);
+            if (i + 1 == bases.size()) return member_type(b, name, span);
+            try {  // a further base may have it
+                return member_type(b, name, span);
+            } catch (const CompileError&) {
+            }
         }
         fail("`" + k.name + "` has no member type `" + name + "`", span);
     }
@@ -2491,9 +2532,7 @@ bool Sema::trait_value(const Expr& e) {
     if (n == "__is_base_of") {
         want(2);
         if (!ts[0].is_class() || !ts[1].is_class()) return false;
-        for (std::optional<ClassId> c = ts[1].cls; c; c = classes_[*c].base)
-            if (*c == ts[0].cls) return true;
-        return false;
+        return ts[1].cls == ts[0].cls || is_derived(ts[1].cls, ts[0].cls);
     }
     if (n == "__is_convertible") {
         want(2);
@@ -2687,10 +2726,29 @@ FnId Sema::instantiate_member_template(ClassId c, size_t k, const std::vector<Te
 std::optional<std::vector<FnId>> Sema::method_candidates(ClassId cls, const std::string& name,
                                                          const std::vector<TExprP>& args, bool has_targs,
                                                          const std::vector<TemplateArg>& targs, Span span) {
-    ClassId c = cls;
-    for (;;) {
+    // the class that declares `name` (name hiding: its bases are not looked at), along each path
+    auto declares = [&](ClassId k) {
+        const Class& x = classes_[k];
+        return x.using_members.count(name) ||
+               std::ranges::any_of(x.methods, [&](FnId m) { return funcs_[m].name == name; }) ||
+               std::ranges::any_of(x.member_templates,
+                                   [&](const MemberTemplate& t) { return !t.is_ctor && t.name == name; });
+    };
+    std::vector<std::pair<ClassId, std::string>> where;
+    find_in_bases(cls, "", declares, where);
+    if (where.empty()) return std::nullopt;
+    if (where.size() > 1) ambiguous_member(cls, name, where, span);
+    ClassId c = where[0].first;
+    {
         std::vector<FnId> out;
         bool found = false;
+        // `using Base::name;`: the base's candidates as well
+        if (auto u = classes_[c].using_members.find(name); u != classes_[c].using_members.end()) {
+            found = true;
+            for (ClassId b : std::vector<ClassId>(u->second))
+                if (auto bm = method_candidates(b, name, args, has_targs, targs, span))
+                    out.insert(out.end(), bm->begin(), bm->end());
+        }
         for (FnId m : classes_[c].methods) {
             if (funcs_[m].name != name) continue;
             found = true;
@@ -2713,9 +2771,8 @@ std::optional<std::vector<FnId>> Sema::method_candidates(ClassId cls, const std:
                 out.push_back(*f);
             }
         }
-        if (found) return out;  // name hiding: do not look at base classes anymore
-        if (!classes_[c].base) return std::nullopt;
-        c = *classes_[c].base;
+        (void)found;
+        return out;
     }
 }
 
@@ -3329,13 +3386,21 @@ Type Sema::deduce_class(const AType& t, const std::vector<TExprP>& args, bool br
     if (auto r = pick(found)) return *r;
     if (ctors.empty() && brace) {  // aggregate: `Point p{1, 2};` with fields `T x, y;`
         std::vector<ParamDecl> fields;
+        bool pack = false;
+        for (const BaseSpec& b : ct.decl->bases) {  // the bases first (`overloaded{f, g}` of `: Ts...`)
+            ParamDecl p;
+            p.ty = b.type;
+            p.is_pack = b.pack_expand;
+            pack = pack || b.pack_expand;
+            fields.push_back(std::move(p));
+        }
         for (const Member& m : ct.decl->members) {
             if (m.kind != MK::Field || m.is_static) continue;
             ParamDecl p;
             p.ty = m.decl.ty;
             fields.push_back(std::move(p));
         }
-        if (args.size() == fields.size())
+        if (args.size() == fields.size() || (pack && fields.size() == 1))
             if (auto c = candidate(fields, *ct.params, nullptr)) found.push_back(*c);
         if (auto r = pick(found)) return *r;
     }

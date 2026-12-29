@@ -224,8 +224,11 @@ std::string Sema::exc_type(const Type& t) {
     ExcType x;
     x.c_name = name;
     x.display = gpp_name(t);
-    if (t.is_class() && classes_[t.cls].base) x.base = exc_type(Type::class_(*classes_[t.cls].base));
     exc_type_names_.insert(name);
+    if (t.is_class()) {
+        x.cls = t.cls;
+        for (const auto& [seg, b] : direct_bases(t.cls)) x.bases.emplace_back(exc_type(Type::class_(b)), seg);
+    }
     exc_types_.push_back(x);
     return name;
 }
@@ -1265,17 +1268,19 @@ TExprP Sema::this_part(const std::string& path, const Type& ty) const {
 /// declaration order, as C++ requires.
 std::vector<TStmt> Sema::ctor_prologue(ClassId c, const std::vector<ast::MemInit>& inits, Span span) {
     const Class cls = classes_[c];
-    std::optional<std::string> base_name;
-    if (cls.base) base_name = short_name(*cls.base);
+    const auto bases = direct_bases(c);
+    auto is_base_name = [&](const std::string& n) {
+        return std::ranges::any_of(bases, [&](const auto& b) { return short_name(b.second) == n; });
+    };
     for (size_t i = 0; i < inits.size(); ++i) {
         const ast::MemInit& mi = inits[i];
         // `Tuple<Rest...>(r...)` in `Tuple<T, Rest...>`: same template name, but the base
-        if (mi.name == short_name(c) && mi.name != base_name) {
+        if (mi.name == short_name(c) && !is_base_name(mi.name)) {
             fail("delegating constructors are not supported", mi.span);
         }
         bool is_field =
             std::ranges::any_of(cls.fields, [&](const FieldInfo& f) { return f.name == mi.name; });
-        if (mi.name != base_name && !is_field) {
+        if (!is_base_name(mi.name) && !is_field) {
             fail("`" + mi.name + "` is neither a base class nor a field of `" + cls.name + "`", mi.span);
         }
         for (size_t j = 0; j < i; ++j)
@@ -1287,12 +1292,12 @@ std::vector<TStmt> Sema::ctor_prologue(ClassId c, const std::vector<ast::MemInit
         return nullptr;
     };
     std::vector<TStmt> out;
-    if (cls.base) {
-        ClassId b = *cls.base;
+    for (const auto& [seg, b] : bases) {  // the bases in declaration order
         VarInitP init;
-        if (const ast::MemInit* mi = find(*base_name)) init = ctor_init(b, exprs(mi->args), false, mi->span);
+        if (const ast::MemInit* mi = find(short_name(b)))
+            init = ctor_init(b, exprs(mi->args), false, mi->span);
         else init = default_init(b, span);
-        out.push_back(init_stmt(this_part("_base", Type::class_(b)), Type::class_(b), init));
+        out.push_back(init_stmt(this_part(seg, Type::class_(b)), Type::class_(b), init));
         out.back().name = "@part";  // with exceptions: destroyed if the constructor throws
     }
     if (cls.polymorphic) {
@@ -1374,7 +1379,7 @@ std::vector<TStmt> Sema::implicit_copy(ClassId c, bool move) {
         out.push_back(init_stmt(this_part(path, ty), ty, init));
         out.back().name = "@part";
     };
-    if (cls.base) part("_base", Type::class_(*cls.base));
+    for (const auto& [seg, b] : direct_bases(c)) part(seg, Type::class_(b));
     if (cls.polymorphic) {
         TStmt s = stmt_of(TSK::SetVptr);
         s.e = this_obj();
@@ -1389,7 +1394,7 @@ std::vector<TStmt> Sema::implicit_copy(ClassId c, bool move) {
 std::vector<TStmt> Sema::implicit_assign(ClassId c, Span span, bool move) {
     const Class cls = classes_[c];
     std::vector<std::pair<std::string, Type>> parts;
-    if (cls.base) parts.emplace_back("_base", Type::class_(*cls.base));
+    for (const auto& [seg, b] : direct_bases(c)) parts.emplace_back(seg, Type::class_(b));
     for (const auto& f : cls.fields) parts.emplace_back(f.c_name, f.ty);
     std::vector<TStmt> out;
     for (const auto& [path, ty] : parts) {
@@ -1469,10 +1474,12 @@ std::vector<TStmt> Sema::dtor_epilogue(ClassId c) const {
             out.push_back(s);
         }
     }
-    if (cls.base && !classes_[*cls.base].trivial_dtor) {
+    auto bases = direct_bases(c);
+    for (auto it = bases.rbegin(); it != bases.rend(); ++it) {  // in reverse order of construction
+        if (classes_[it->second].trivial_dtor) continue;
         TStmt s = stmt_of(TSK::Destroy);
-        s.e = this_part("_base", Type::class_(*cls.base));
-        s.cls = *cls.base;
+        s.e = this_part(it->first, Type::class_(it->second));
+        s.cls = it->second;
         out.push_back(s);
     }
     return out;

@@ -6987,6 +6987,349 @@ int main() {
 )cpp");
 }
 
+TEST(multiple_inheritance) {
+    like_gpp("multiple_inheritance", R"cpp(#include <iostream>
+#include <string>
+#include <vector>
+
+struct Named {
+    std::string name;
+    Named(std::string n) : name(std::move(n)) { std::cout << "Named(" << name << ")\n"; }
+    ~Named() { std::cout << "~Named(" << name << ")\n"; }
+    void greet() const { std::cout << "I am " << name << "\n"; }
+};
+
+struct Counted {
+    int count = 0;
+    Counted() { std::cout << "Counted()\n"; }
+    ~Counted() { std::cout << "~Counted\n"; }
+    void bump() { ++count; }
+    int value() const { return count; }
+};
+
+struct Widget : Named, Counted {
+    double size;
+    Widget(std::string n, double s) : Named(n), size(s) { std::cout << "Widget\n"; }
+    ~Widget() { std::cout << "~Widget\n"; }
+};
+
+void show(const Counted& c) { std::cout << "count " << c.value() << "\n"; }
+void show_ptr(const Counted* c) { std::cout << "ptr count " << (c ? c->value() : -1) << "\n"; }
+
+struct A { int a = 1; };
+struct B { int b = 2; };
+struct C : A, B { int c = 3; };
+struct D : C { int d = 4; int b = 20; };
+
+int main() {
+    {
+        Widget w("w1", 2.5);
+        w.greet();
+        w.bump();
+        w.bump();
+        show(w);
+        Counted* cp = &w;
+        cp->bump();
+        show_ptr(cp);
+        Widget* back = static_cast<Widget*>(cp);
+        std::cout << back->name << " " << back->size << "\n";
+        Counted* none = nullptr;
+        show_ptr(none);
+        Widget* wn = nullptr;
+        Counted* cn = wn;
+        show_ptr(cn);
+        Named& nr = w;
+        nr.greet();
+        Widget copy = w;
+        copy.bump();
+        std::cout << copy.name << " " << copy.value() << " " << w.value() << "\n";
+    }
+    D d;
+    std::cout << d.a << d.B::b << d.c << d.d << d.b << "\n";
+    B* bp = &d;
+    std::cout << bp->b << "\n";
+    A* ap = &d;
+    std::cout << ap->a << "\n";
+    C& cr = d;
+    B& br = cr;
+    br.b = 7;
+    std::cout << d.C::b << " " << static_cast<D&>(br).d << "\n";
+    std::vector<B*> v{&d, new C};
+    for (B* p : v) std::cout << p->b << " ";
+    std::cout << "\n";
+    delete static_cast<C*>(v[1]);
+    std::cout << sizeof(C) << " " << sizeof(D) << "\n";
+}
+)cpp");
+}
+
+TEST(multiple_inheritance_virtual_methods) {
+    like_gpp("multiple_inheritance_virtual_methods", R"cpp(#include <iostream>
+#include <memory>
+#include <string>
+#include <vector>
+
+struct Drawable {
+    virtual ~Drawable() { std::cout << "~Drawable\n"; }
+    virtual void draw() const = 0;
+    virtual int layer() const { return 0; }
+};
+
+struct Clickable {
+    int clicks = 0;
+    virtual ~Clickable() { std::cout << "~Clickable\n"; }
+    virtual void click() { ++clicks; std::cout << "click " << clicks << "\n"; }
+    virtual std::string label() const { return "clickable"; }
+};
+
+struct Button : Drawable, Clickable {
+    std::string text;
+    explicit Button(std::string t) : text(std::move(t)) {}
+    ~Button() override { std::cout << "~Button " << text << "\n"; }
+    void draw() const override { std::cout << "[" << text << "]\n"; }
+    void click() override {
+        Clickable::click();
+        std::cout << text << " pressed\n";
+    }
+    std::string label() const override { return "button " + text; }
+};
+
+struct IconButton : Button {
+    explicit IconButton(std::string t) : Button(std::move(t)) {}
+    int layer() const override { return 2; }
+    std::string label() const override { return "icon " + Button::label(); }
+};
+
+struct Logger {
+    virtual void log(const std::string& s) { std::cout << "log: " << s << "\n"; }
+    virtual ~Logger() = default;
+};
+
+struct Plain { int x = 5; };
+
+struct Service : Plain, Logger {
+    void log(const std::string& s) override { std::cout << "service(" << x << "): " << s << "\n"; }
+};
+
+void press(Clickable& c) {
+    c.click();
+    std::cout << c.label() << "\n";
+}
+
+int main() {
+    Button b("OK");
+    b.draw();
+    press(b);
+    std::cout << b.clicks << "\n";
+    IconButton ib("Save");
+    press(ib);
+    Drawable& d = ib;
+    std::cout << d.layer() << "\n";
+    d.draw();
+    {
+        std::vector<std::unique_ptr<Clickable>> cs;
+        cs.push_back(std::make_unique<Button>("A"));
+        cs.push_back(std::make_unique<IconButton>("B"));
+        cs.push_back(std::make_unique<Clickable>());
+        for (auto& c : cs) press(*c);
+    }
+    std::cout << "--\n";
+    Clickable* cp = new IconButton("C");
+    cp->click();
+    delete cp;
+    Drawable* dp = new Button("D");
+    delete dp;
+    Service s;
+    Logger& l = s;
+    l.log("hello");
+    Logger* lp = new Service;
+    lp->log("x");
+    delete lp;
+    std::cout << "end\n";
+}
+)cpp");
+}
+
+TEST(multiple_inheritance_casts_typeid_and_exceptions) {
+    like_gpp("multiple_inheritance_casts_typeid_and_exceptions", R"cpp(#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <typeinfo>
+
+struct Shape {
+    virtual ~Shape() = default;
+    virtual double area() const = 0;
+};
+struct Named {
+    virtual ~Named() = default;
+    virtual std::string name() const = 0;
+};
+struct Square : Shape, Named {
+    double s;
+    explicit Square(double s) : s(s) {}
+    double area() const override { return s * s; }
+    std::string name() const override { return "square"; }
+};
+struct Circle : Shape {
+    double r = 1;
+    double area() const override { return 3 * r * r; }
+};
+struct Label : Named {
+    std::string name() const override { return "label"; }
+};
+
+void describe(Named* n) {
+    if (auto* sq = dynamic_cast<Square*>(n)) std::cout << "a square of side " << sq->s << "\n";
+    if (auto* sh = dynamic_cast<Shape*>(n))  // cross cast
+        std::cout << n->name() << " has area " << sh->area() << "\n";
+    else
+        std::cout << n->name() << " is no shape\n";
+}
+
+struct AppError : std::runtime_error {
+    explicit AppError(const std::string& m) : std::runtime_error(m) {}
+};
+struct Retryable {
+    virtual ~Retryable() = default;
+    int attempts = 3;
+};
+struct NetError : AppError, Retryable {
+    NetError() : AppError("network down") { attempts = 5; }
+};
+
+int main() {
+    Square sq(3);
+    Label lb;
+    describe(&sq);
+    describe(&lb);
+    Shape* s = &sq;
+    Named* n = dynamic_cast<Named*>(s);
+    std::cout << (n ? n->name() : std::string("null")) << "\n";
+    Circle c;
+    Shape* sc = &c;
+    std::cout << (dynamic_cast<Named*>(sc) == nullptr) << "\n";
+    Named& nr = sq;
+    std::cout << typeid(nr).name() << " " << typeid(*s).name() << " " << (typeid(nr) == typeid(Square)) << "\n";
+    try {
+        Square& back = dynamic_cast<Square&>(nr);
+        std::cout << back.area() << "\n";
+        dynamic_cast<Square&>(static_cast<Named&>(lb));
+    } catch (const std::bad_cast&) {
+        std::cout << "bad_cast\n";
+    }
+    try {
+        throw NetError();
+    } catch (const Retryable& r) {
+        std::cout << "retry " << r.attempts << "\n";
+    }
+    try {
+        throw NetError();
+    } catch (const std::exception& e) {
+        std::cout << "error: " << e.what() << "\n";
+    }
+    try {
+        throw NetError();
+    } catch (const NetError& e) {
+        std::cout << e.what() << " " << e.attempts << "\n";
+    }
+    double (Shape::*area)() const = &Shape::area;
+    std::string (Named::*nm)() const = &Named::name;
+    std::cout << (sq.*area)() << " " << (sq.*nm)() << "\n";
+    std::string (Square::*nm2)() const = &Square::name;
+    std::cout << (sq.*nm2)() << "\n";
+    int Retryable::*att = &Retryable::attempts;
+    NetError ne;
+    std::cout << ne.*att << "\n";
+}
+)cpp");
+}
+
+TEST(using_declarations_and_overloaded) {
+    like_gpp("using_declarations_and_overloaded", R"cpp(#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <variant>
+#include <vector>
+
+template <class... Ts>
+struct overloaded : Ts... {
+    using Ts::operator()...;
+};
+template <class... Ts>
+overloaded(Ts...) -> overloaded<Ts...>;
+
+struct AppError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+struct Base {
+    int x;
+    Base(int a, int b = 10) : x(a + b) {}
+    explicit Base(const std::string& s) : x(static_cast<int>(s.size())) {}
+    void hello() const { std::cout << "Base::hello " << x << "\n"; }
+    void hello(int n) const { std::cout << "Base::hello(int) " << n << "\n"; }
+};
+struct Derived : Base {
+    using Base::Base;
+    using Base::hello;
+    void hello(const std::string& s) const { std::cout << "Derived::hello " << s << "\n"; }
+};
+
+int main() {
+    std::vector<std::variant<int, double, std::string>> vs{1, 2.5, std::string("hi")};
+    for (const auto& v : vs)
+        std::visit(overloaded{[](int i) { std::cout << "int " << i << "\n"; },
+                              [](double d) { std::cout << "double " << d << "\n"; },
+                              [](const std::string& s) { std::cout << "string " << s << "\n"; }},
+                   v);
+    auto o = overloaded{[](int i) { return i * 2; }, [](const char* s) { return static_cast<int>(std::string(s).size()); }};
+    std::cout << o(21) << " " << o("four") << "\n";
+    try {
+        throw AppError("bad things");
+    } catch (const std::exception& e) {
+        std::cout << e.what() << "\n";
+    }
+    Derived d1(5);
+    Derived d2(1, 2);
+    Derived d3(std::string("abcd"));
+    d1.hello();
+    d2.hello(7);
+    d3.hello(std::string("x"));
+    std::cout << d1.x << d2.x << d3.x << "\n";
+}
+)cpp");
+}
+
+TEST(overloaded_without_guide_and_visit_of_several_variants) {
+    like_gpp("overloaded_without_guide_and_visit_of_several_variants", R"cpp(#include <iostream>
+#include <string>
+#include <variant>
+
+template <class... Ts>
+struct overloaded : Ts... {
+    using Ts::operator()...;
+};
+
+struct Pair {
+    int a, b;
+};
+struct Tagged : Pair {
+    std::string tag;
+};
+
+int main() {
+    std::variant<int, std::string> a = 3, b = std::string("x");
+    auto f = overloaded{[](int x, int y) { return x + y; },
+                        [](int x, const std::string& s) { return x + static_cast<int>(s.size()) * 100; },
+                        [](const std::string& s, auto) { return static_cast<int>(s.size()) * 1000; }};
+    std::cout << std::visit(f, a, b) << " " << std::visit(f, a, a) << " " << std::visit(f, b, a) << "\n";
+    Tagged t{{1, 2}, "t"};
+    Tagged u{3, 4, "u"};
+    std::cout << t.a << t.b << t.tag << u.a << u.b << u.tag << "\n";
+}
+)cpp");
+}
+
 TEST(views_filter) {
     like_gpp("views_filter",
              R"cpp(#include <generator>

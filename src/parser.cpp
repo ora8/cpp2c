@@ -2237,28 +2237,38 @@ private:
         Access default_access = c.is_struct || c.is_union ? Access::Public : Access::Private;
         if (c.is_union && at(P::Colon)) error("a union cannot have a base class");
         if (eat(P::Colon)) {
-            BaseSpec b;
-            b.access = default_access;
-            if (eat_kw(Kw::Public)) b.access = Access::Public;
-            else if (eat_kw(Kw::Protected)) b.access = Access::Protected;
-            else if (eat_kw(Kw::Private)) b.access = Access::Private;
-            if (peek().is_kw(Kw::Virtual)) error("virtual inheritance is not supported");
-            b.span = span();
-            if (is_class_template(peek()) && peek(1).is_p(P::Lt)) {
-                b.type = AType::simple(AType::TemplateId);
-                b.name = template_name();
-                b.type.name = b.name;
-                b.type.targs = template_args();
-            } else {
-                if (is_type_param(peek())) error("a template parameter cannot be a base class");
-                if (!is_class(peek())) fail("unknown base class `" + std::string(peek().text) + "`", b.span);
-                b.name = qualified_class();
-                b.type = AType::simple(AType::Class);
-                b.type.name = b.name;
-            }
-            if (at(P::Comma)) error("multiple inheritance is not supported");
-            class_base_[c.name] = b.name;
-            c.base = b;
+            do {
+                BaseSpec b;
+                b.access = default_access;
+                if (peek().is_kw(Kw::Virtual)) error("virtual inheritance is not supported");
+                if (eat_kw(Kw::Public))
+                    b.access = Access::Public;
+                else if (eat_kw(Kw::Protected))
+                    b.access = Access::Protected;
+                else if (eat_kw(Kw::Private))
+                    b.access = Access::Private;
+                if (peek().is_kw(Kw::Virtual)) error("virtual inheritance is not supported");
+                b.span = span();
+                if (is_class_template(peek()) && peek(1).is_p(P::Lt)) {
+                    b.type = AType::simple(AType::TemplateId);
+                    b.name = template_name();
+                    b.type.name = b.name;
+                    b.type.targs = template_args();
+                } else if (is_type_param(peek())) {  // `struct overloaded : Ts...`
+                    b.name = std::string(bump().text);
+                    b.type = AType::simple(AType::TParam);
+                    b.type.name = b.name;
+                } else {
+                    if (!is_class(peek()))
+                        fail("unknown base class `" + std::string(peek().text) + "`", b.span);
+                    b.name = qualified_class();
+                    b.type = AType::simple(AType::Class);
+                    b.type.name = b.name;
+                }
+                b.pack_expand = eat(P::Ellipsis);
+                if (c.bases.empty()) class_base_[c.name] = b.name;
+                c.bases.push_back(std::move(b));
+            } while (eat(P::Comma));
         }
         expect(P::LBrace);
         ScopeGuard scope(class_scope_, c.name);
@@ -2356,6 +2366,32 @@ private:
             std::string n = ident();
             bump();
             return using_alias(n, {}, sp);
+        }
+        if (eat_kw(Kw::Using)) {  // `using Base::name;`, `using Base::Base;`, `using Ts::operator()...;`
+            eat_kw(Kw::Typename);
+            Member m;
+            m.kind = MK::Using;
+            m.access = access;
+            m.span = sp;
+            if (is_type_param(peek())) {
+                m.using_base = AType::simple(AType::TParam);
+                m.using_base.name = std::string(bump().text);
+            } else if (is_class_template(peek()) && peek(1).is_p(P::Lt)) {
+                m.using_base = AType::simple(AType::TemplateId);
+                m.using_base.name = template_name();
+                m.using_base.targs = template_args();
+            } else if (is_class(peek())) {
+                m.using_base = AType::simple(AType::Class);
+                m.using_base.name = qualified_class();
+            } else {
+                error("`using` in a class needs a base class: `using Base::name;`");
+            }
+            expect(P::ColonColon);
+            m.name = fn_name().display();
+            m.pack_expand = eat(P::Ellipsis);
+            expect(P::Semi);
+            out.push_back(std::move(m));
+            return;
         }
         if (peek().is_ident("union") && peek(1).is_p(P::LBrace)) {
             // anonymous union: its fields share their storage
@@ -3369,6 +3405,25 @@ private:
                     continue;
                 }
                 bool forced = eat_kw(Kw::Template);  // `obj.template f<T>()`
+                // `d.Base::x`, `p->Base::f()`: the member of that base class
+                if (!forced && is_class_template(peek()) && peek(1).is_p(P::Lt)) {
+                    size_t save = pos_;
+                    AType q = AType::simple(AType::TemplateId);
+                    q.name = template_name();
+                    q.targs = template_args();
+                    if (eat(P::ColonColon)) {
+                        n->set_type(std::move(q));
+                        n->s2 = "::";
+                    } else {
+                        pos_ = save;
+                    }
+                } else if (!forced && is_class(peek()) && peek(1).is_p(P::ColonColon)) {
+                    AType q = AType::simple(AType::Class);
+                    q.name = qualified_class();
+                    expect(P::ColonColon);
+                    n->set_type(std::move(q));
+                    n->s2 = "::";
+                }
                 n->s1 = ident();
                 if ((forced && at(P::Lt)) || (member_templates_.count(n->s1) && targs_follow())) {
                     n->has_targs = true;

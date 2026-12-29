@@ -72,6 +72,18 @@ struct StaticInfo {
     size_t order = 0;  // an object: position of its definition (order of construction)
 };
 
+/// Multiple inheritance: the vtable of a polymorphic base that is not at the start of the
+/// object (`path`, class `cls`), with the final overriders of the class for its slots
+struct VGroup {
+    std::string path;
+    ClassId cls = 0;
+    struct Entry {
+        std::optional<FnId> imp;
+        std::string at;  // path of the class whose method `imp` is (`this` is adjusted from `path` to it)
+    };
+    std::vector<Entry> entries;  // per slot of `cls`'s vtable
+};
+
 struct Slot {
     std::string name;
     std::vector<Type> params;
@@ -180,7 +192,12 @@ struct Class {
     // size and alignment, computed once the class is defined (deep hierarchies: not quadratic)
     mutable std::optional<std::pair<uint64_t, uint64_t>> layout;
     Span span;
-    std::optional<ClassId> base;
+    std::optional<ClassId> base;      // the first base class: at the start of the object (`_base`)
+    std::vector<ClassId> more_bases;  // further base classes (`_base1`, `_base2`, …)
+    std::vector<ClassId> decl_bases;  // all direct bases in declaration order (construction order)
+    std::vector<VGroup> vgroups;      // vtables of the polymorphic bases not at the start
+    // `using Base::name;` in the class: the methods `name` of these bases are its own as well
+    std::map<std::string, std::vector<ClassId>> using_members;
     std::vector<FieldInfo> fields;
     std::vector<StaticInfo> statics;
     std::vector<FnId> methods, ctors;
@@ -596,8 +613,42 @@ private:
     Type resolve_type(const ast::AType& t, Span span);
     Type object_type(Type t, Span span) const;
     void require_complete(const Type& t, Span span) const;
-    std::optional<std::string> base_path(ClassId d, ClassId b) const;
-    bool is_derived(ClassId d, ClassId b) const { return base_path(d, b).has_value(); }
+    /// The C path from an object of class `d` to its base `b` (`_base._base1`; empty: `d` itself);
+    /// nullopt if `b` is no base of `d` or occurs more than once (then `ambiguous` is set)
+    std::optional<std::string> base_path(ClassId d, ClassId b, bool* ambiguous = nullptr) const;
+    void all_base_paths(ClassId d, ClassId b, const std::string& prefix, std::vector<std::string>& out) const;
+    bool is_derived(ClassId d, ClassId b) const {
+        bool amb = false;
+        return base_path(d, b, &amb).has_value() || amb;
+    }
+    /// `c` and all its (direct and indirect) bases, `c` first
+    std::vector<ClassId> self_and_bases(ClassId c) const {
+        std::vector<ClassId> out{c};
+        for (size_t i = 0; i < out.size(); ++i)
+            for (const auto& [seg, b] : direct_bases(out[i])) out.push_back(b);
+        return out;
+    }
+    /// The polymorphic bases of `c` that are not at the start of the object (each has a vtable
+    /// pointer of its own), with their paths
+    void vtable_groups(ClassId c, const std::string& prefix,
+                       std::vector<std::pair<std::string, ClassId>>& out) const;
+    /// The class of the base at `path` in an object of class `c`
+    ClassId class_at(ClassId c, const std::string& path) const;
+    /// The direct bases of `c` with the names of their fields in C (`_base`, `_base1`, …), in
+    /// declaration order
+    std::vector<std::pair<std::string, ClassId>> direct_bases(ClassId c) const;
+    /// Is the path only through first bases (`_base._base`), so that the base is at offset 0?
+    static bool at_start(const std::string& path) {
+        for (size_t i = 0; i < path.size();) {
+            size_t e = path.find('.', i);
+            if (path.substr(i, e == std::string::npos ? std::string::npos : e - i) != "_base") return false;
+            if (e == std::string::npos) break;
+            i = e + 1;
+        }
+        return true;
+    }
+    /// The unique path to the base `b` (an error if it is ambiguous)
+    std::string base_path_or_fail(ClassId d, ClassId b, Span span) const;
     std::vector<Param> resolve_params(const std::vector<ast::ParamDecl>& params);
     FnId add_func(Func f);
     void declare_item(const ast::Item& item);
@@ -672,9 +723,27 @@ private:
     const Local* lookup_local(const std::string& name) const;
     static TExprP local_expr(const Local& l);
     TExprP this_obj() const;
-    bool find_field(ClassId cls, const std::string& name, ClassId& owner, FieldInfo& f, std::string& path) const;
-    bool find_static(ClassId cls, const std::string& name, ClassId& owner, StaticInfo& s) const;
-    std::optional<std::vector<FnId>> find_methods(ClassId cls, const std::string& name) const;
+    // Lookup of a member in a class and its bases: along each path the first class that has
+    // it; found in more than one base, the name is ambiguous (an error, as in C++)
+    bool find_field(ClassId cls, const std::string& name, ClassId& owner, FieldInfo& f, std::string& path,
+                    Span span = {}) const;
+    bool find_static(ClassId cls, const std::string& name, ClassId& owner, StaticInfo& s,
+                     Span span = {}) const;
+    std::optional<std::vector<FnId>> find_methods(ClassId cls, const std::string& name, Span span = {}) const;
+    /// The topmost classes (with their paths) in `c` and its bases for which `has` holds
+    template <typename Has>
+    void find_in_bases(ClassId c, const std::string& prefix, const Has& has,
+                       std::vector<std::pair<ClassId, std::string>>& out) const {
+        if (has(c)) {
+            out.emplace_back(c, prefix);
+            return;
+        }
+        for (const auto& [seg, b] : direct_bases(c))
+            find_in_bases(b, prefix.empty() ? seg : prefix + "." + seg, has, out);
+    }
+    [[noreturn]] void ambiguous_member(ClassId cls, const std::string& name,
+                                       const std::vector<std::pair<ClassId, std::string>>& found,
+                                       Span span) const;
     bool is_friend(ClassId owner) const;
     void check_access(ClassId owner, Access access, const std::string& what, Span span) const;
     void require_defined(ClassId owner, const StaticInfo& st, Span span) const;
@@ -683,6 +752,12 @@ private:
     std::optional<int> brace_rank(const TExprP& e, const Type& to) const;
     TExprP convert(const TExprP& e, const Type& to, Span span);
     TExprP class_value(const TExprP& e, ClassId to, Span span) const;
+    /// `d.Base::x`: the object as its base `Base` (else `obj` itself)
+    TExprP qualified_object(const ast::Expr& m, TExprP obj);
+    /// Pointer `p` to an object of class `from` → a pointer to its base `to` (`up`), or the
+    /// pointer `p` to the base `from` → a pointer to the derived class `to` (`!up`); the
+    /// address changes for a base that is not at the start of the object
+    TExprP base_cast(const TExprP& p, ClassId from, ClassId to, const Type& ty, bool up, Span span) const;
     TExprP as_xvalue(const TExprP& e);
     TArg convert_arg(const TExprP& e, const Type& to, Span span);
     std::optional<std::vector<int>> score(FnId f, const TExprP* obj, const std::vector<TExprP>& args) const;
@@ -924,6 +999,9 @@ private:
     TExprP null_member(const Type& t) const;
     std::optional<int> member_rank(const TExprP& e, const Type& to) const;
     TExprP member_convert(const TExprP& e, const Type& to, Span span);
+    std::deque<ast::CtorDecl> inherited_ctors_;  // `using Base::Base;`: the constructors' AST
+    void using_member(ClassId id, const ast::Member& m);
+    void inherit_ctors(ClassId id, ClassId base, Access access, Span span);
     std::deque<std::unique_ptr<ast::FuncDecl>> thunk_decls_;  // `__mptr_f` of virtual methods (their AST)
     std::map<FnId, FnId> method_thunks_;                      // a method → its `__mptr_…`
     /// A lambda without captures as a function pointer (through its static member `_FUN`)

@@ -1143,8 +1143,9 @@ try {
   else the first one it converts to without narrowing (`variant<int, string> v = 2.5;` is an
   error, `bool` only from a `bool`). `index`, `emplace<I>`/`emplace<T>`, `swap`,
   `holds_alternative`, `get<I>`/`get<T>` (`bad_variant_access` with libstdc++'s messages),
-  `get_if`, `visit` with one variant (a lambda, also a generic one with `if constexpr`, or a
-  class with overloaded `operator()`), `monostate`, comparisons, `variant_size_v`,
+  `get_if`, `visit` with one, two or three variants (a lambda, also a generic one with
+  `if constexpr`, or a class with overloaded `operator()`, as the `overloaded` pattern
+  `overloaded{[](int) {…}, [](const std::string&) {…}}`), `monostate`, comparisons, `variant_size_v`,
   `variant_alternative_t`, `variant_npos`. As in libstdc++, `emplace` of a trivially copyable
   alternative builds a temporary first; for other types a constructor that throws leaves the
   variant `valueless_by_exception()`.
@@ -1459,13 +1460,15 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
   static members of its class, not the local variables of the caller); `Style s = {}` makes a
   value-initialized object
 - destructors: in reverse order at the end of a block, on `return`, `break` and `continue`;
-  fields and base class after the destructor body
+  fields and base classes after the destructor body
 - temporary objects, destroyed at the end of the full expression;
   lifetime extension for `const T& r = f();`
 - copy constructor and assignment operator: user-defined or implicit (member-wise)
 - implicit default constructors and `= default`
 - aggregates: `Vector v{1, 2};`, `Vector w = {3, 4};`; members that are arrays or aggregates take
-  their own `{...}` or, without inner braces, the next values (`Line l{1, 2, 3, 4};`)
+  their own `{...}` or, without inner braces, the next values (`Line l{1, 2, 3, 4};`); as in
+  C++17 an aggregate may have base classes, initialized first (`Tagged t{{1, 2}, "t"};`), and
+  class template arguments are deduced from them as well (`overloaded{f, g}` without a guide)
 - arrays of objects (`Point p[3];`, `Point q[2] = {Point(1, 2)};`, also as fields):
   elements are constructed, copied and assigned in order and destroyed in reverse
 - `new`/`delete`
@@ -1474,12 +1477,19 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
   (there `double`), used as `5_km` and `2.5_km`; also `std::chrono`'s `10ms`, `2h`, `1.5s`
 
 **Inheritance and polymorphism**
-- single inheritance (`public`), arbitrarily deep
-- `virtual`, `override`, pure virtual methods (`= 0`), abstract classes
-- virtual destructors, `delete` through a base pointer
+- single and multiple inheritance (`public`), arbitrarily deep: `class Button : public Drawable,
+  public Clickable`, also from a pack (`struct overloaded : Ts...`); bases are constructed in
+  declaration order and destroyed in reverse
+- `virtual`, `override`, `final`, pure virtual methods (`= 0`), abstract classes; a method
+  overrides the virtual methods of all its bases
+- virtual destructors, `delete` through a pointer to any base (also one not at the start)
 - correct behavior of virtual calls in constructors and destructors
-- qualified base calls `Base::method()`
-- conversion derived → base for pointers and references; slicing when passed by value
+- qualified base calls `Base::method()`, `obj.Base::x`, `p->Base::f()` (not virtual)
+- a member found in more than one base is ambiguous (an error, as in C++); `using Base::f;`
+  makes the methods `f` of a base overloads in the class (`using Ts::operator()...;`), `using
+  Base::Base;` inherits the constructors (one per number of arguments with default arguments)
+- conversion derived → base for pointers and references, `static_cast` back, `dynamic_cast`
+  down and across (`dynamic_cast<Shape*>(named)`); slicing when passed by value
 - `typeid` (`<typeinfo>`): `typeid(T)` and `typeid(x)` give a `std::type_info` with the name g++
   gives the type (`name()` is `i`, `PKc`, `3Dog`, `N3zoo4CageI3DogEE`); `==`, `!=`, `before`
   and `hash_code` as in libstdc++. Of an lvalue of a polymorphic class `typeid` gives the
@@ -1522,6 +1532,9 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
 | C++                           | C                                                              |
 |-------------------------------|----------------------------------------------------------------|
 | `class K : public B { ... }`  | `struct _Z1K { struct _Z1B _base; ... }`                       |
+| `class K : A, B { ... }`      | `struct _Z1K { struct _Z1A _base; struct _Z1B _base1; ... }` (the first polymorphic base first, as in g++) |
+| `B* b = &k;` (`B` at an offset) | `cpp_adjust(&k, offsetof(struct _Z1K, _base1))`: null stays null |
+| virtual method of a further base | its own vtable in the class (`_ZTV1K_1`), entries that move `this` (thunks); every vtable has `_top`, the offset of its part in the object (for `delete` and `dynamic_cast`) |
 | method `K::f(int)`            | `_ZN1K1fEi(struct _Z1K *this, int)`; `f(double)`: `_ZN1K1fEd`  |
 | virtual method                | entry in the vtable `struct _ZTV1K`; call `obj->_vptr->f(obj, ...)` |
 | constructor/destructor        | `_ZN1KC1E...(...)`, `_ZN1KD1Ev(...)`                           |
@@ -1667,7 +1680,9 @@ static local objects are not initialized thread-safely,
 `long double` (only as the parameter of a literal operator, where it is `double`),
 string literals with a suffix (`"abc"s`),
 `forward_as_tuple`, deduction from constructor templates (`std::tuple t;` for `tuple<>`),
-`visit` with more than one variant, the `overloaded` pattern (multiple inheritance),
+`visit` with more than three variants, `using` of a field of a base, inherited constructor
+templates, a pointer to a method of a base that is not at the start converted to one of the
+derived class,
 `auto C::*` parameters of generic lambdas, methods with `&`/`&&` qualifiers (also as pointers to
 members), pointers to members of anonymous unions, a function returning a function pointer
 declared without an alias (`int (*pick(char))(int)`), typedefs of function types
@@ -1677,7 +1692,7 @@ specializations, several packs in one function template, the general comma opera
 (only in fold expressions), member class templates (`layout_right::mapping` of `<mdspan>` is
 replaced by the compiler), specializations of member templates,
 methods of nested classes of a class template outside the class,
-multiple and virtual inheritance,
+virtual inheritance (a base shared by several paths),
 `decltype(auto)`, enums inside functions or
 class templates, forward-declared enums, the limits of exceptions and move semantics listed above,
 several conversion operators in one class (apart from `operator bool`), conversion operators to

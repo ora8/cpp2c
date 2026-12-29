@@ -185,7 +185,9 @@ struct TCatch {
 struct ExcType {
     std::string c_name;   // `cpp_exc_3Dog`
     std::string display;  // as g++ names it in "terminate called after throwing an instance of '...'"
-    std::string base;     // c_name of the descriptor of the base class (or empty)
+    // the descriptors of the direct base classes, with the C field of each base (`_base1`)
+    std::vector<std::pair<std::string, std::string>> bases;
+    std::optional<ClassId> cls;  // a class: its layout (for the offsets of the bases)
 };
 
 struct VSlot {
@@ -199,6 +201,18 @@ struct VSlot {
 struct ClassLayout {
     std::string name;
     std::optional<ClassId> base;
+    std::vector<ClassId> more_bases;  // further bases: `_base1`, `_base2`, … after the vptr
+    struct VGroup {                   // vtable of a polymorphic base not at the start (`path`)
+        std::string path;
+        ClassId cls = 0;
+        struct Entry {
+            std::optional<std::string> imp;
+            std::string at;    // `this` is adjusted from `path` to `at` (equal: no thunk)
+            ClassId self = 0;  // `imp` takes a `struct self *`
+        };
+        std::vector<Entry> entries;  // per slot of `cls`'s vtable
+    };
+    std::vector<VGroup> vgroups;
     bool owns_vptr = false;
     std::vector<std::pair<std::string, Type>> fields;
     std::vector<int> union_groups;  // per field: > 0 = member of an anonymous union
@@ -253,6 +267,8 @@ struct TProgram {
     // `typeid`: the `std::type_info` objects (C name `_ZTI…`, `name()`), all before they are used
     std::vector<std::pair<std::string, std::string>> type_infos;
     std::optional<ClassId> type_info_class;  // `std::type_info`, if `typeid` is used
+    bool multi =
+        false;  // a vtable of a base not at the start: every vtable has `_top` (offset to the object)
     bool rtti = false;          // the dynamic type is asked: every vtable points to its `type_info` (`_ti`)
     std::set<ClassId> typeids;  // static classes of a dynamic `typeid`: a function `cpp_typeid_K` each
     std::string bad_typeid;     // C name of the function that throws `std::bad_typeid`

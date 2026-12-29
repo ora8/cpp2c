@@ -384,6 +384,15 @@ auto visit(F f, const variant<Ts...>& v) {
     if (v.valueless_by_exception()) throw bad_variant_access("std::visit: variant is valueless");
     return v.store_.visit(v.index(), f);
 }
+/// several variants: `f` with the alternatives of all of them
+template <typename F, typename V, typename W>
+auto visit(F f, V&& v, W&& w) {
+    return std::visit([&](auto&& a) { return std::visit([&](auto&& b) { return f(a, b); }, w); }, v);
+}
+template <typename F, typename V, typename W, typename X>
+auto visit(F f, V&& v, W&& w, X&& x) {
+    return std::visit([&](auto&& a) { return std::visit([&](auto&& b, auto&& c) { return f(a, b, c); }, w, x); }, v);
+}
 
 // as in C++: first the index (valueless before everything), then the values
 template <typename... Ts>

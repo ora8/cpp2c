@@ -591,6 +591,27 @@ TExprP Sema::member_convert(const TExprP& e, const Type& to, Span span) {
     if (!member_rank(e, to))
         fail("`" + type_name(e->ty) + "` cannot be converted to `" + type_name(to) + "`", span);
     if (e->ty == to) return e;
+    if (e->ty.cls != to.cls) {  // `int Base::*` → `int Derived::*`: the base may be at an offset
+        std::string path = base_path_or_fail(to.cls, e->ty.cls, span);
+        if (!at_start(path)) {
+            if (to.is_method_ptr())
+                fail("a pointer to a method of `" + classes_[e->ty.cls].name + "` cannot become one of `" +
+                         classes_[to.cls].name + "` (the base class is not at the start of the object)",
+                     span);
+            // `pm ? pm + offsetof(struct Derived, _base1) : 0` (0 stays the null pointer)
+            auto off = mk_text(TKind::Lit,
+                               "(intptr_t)offsetof(struct " + classes_[to.cls].c_name + ", " + path + ")",
+                               Type::of(Prim::Long));
+            auto sum = mk_text(TKind::Binary, "+", to);
+            sum->a = e;
+            sum->b = off;
+            auto c = mk(TKind::Cond, to);
+            c->a = e;
+            c->b = sum;
+            c->c = mk_text(TKind::Lit, "0", to);
+            return c;
+        }
+    }
     auto c = mk(TKind::Cast, to);
     c->a = e;
     return c;
@@ -627,6 +648,9 @@ std::pair<TExprP, TExprP> Sema::member_operands(ast::BinOp op, const ast::Expr& 
         fail("`" + type_name(pm->ty) + "` points to a member of `" + classes_[pm->ty.cls].name +
                  "`, not of `" + type_name(obj->ty) + "`",
              span);
+    // the member is one of the base class: of its part of the object (perhaps at an offset)
+    if (obj->ty.cls != pm->ty.cls && !at_start(base_path_or_fail(obj->ty.cls, pm->ty.cls, span)))
+        obj = class_value(obj, pm->ty.cls, span);
     return {obj, pm};
 }
 
