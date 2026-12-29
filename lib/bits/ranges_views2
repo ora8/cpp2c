@@ -1,6 +1,7 @@
 // <ranges> of cpp2c, part 3: `std::views::cartesian_product`, `chunk_by`, `as_rvalue`,
 // `as_const`, `elements<N>`/`keys`/`values`, `common`, `take_while`, `drop_while`, `counted`,
-// `istream<T>` and `concat` (C++26) (included by <bits/ranges_views> at its end).
+// `istream<T>`, `zip_transform` and `concat` (C++26) (included by <bits/ranges_views> at its
+// end).
 #pragma once
 
 class istream;  // of <istream>: `views::istream<T>(in)` reads from it (include <istream> for it)
@@ -1155,6 +1156,153 @@ struct __istream_fn {
 namespace views {
 template <typename T>
 inline constexpr __istream_fn<T> istream{};
+}  // namespace views
+// ----- zip_transform_view -----------------------------------------------------------
+
+template <typename F, typename... Vs>
+class zip_transform_view;
+template <typename F, typename... Vs>
+struct __range_sentinel<zip_transform_view<F, Vs...>> {
+    using type = __zip_sentinel;  // the end of the shortest view, as `zip`
+};
+
+/// `*it` is `f(x, y, ...)` of an element of each view
+template <typename F, typename... Vs>
+class __zip_transform_iterator {
+public:
+    using store = decltype(__declval<__zip_state<Vs...>>().deref());
+    using reference = decltype(__declval<store&>().call_ref(*__declval<const F*>()));
+    using value_type = remove_cvref_t<reference>;
+    using difference_type = long;
+
+    __zip_transform_iterator() : s_(), f_(nullptr) {}
+    __zip_transform_iterator(const __zip_views<Vs...>& vs, const F* f) : s_(vs), f_(f) {}
+
+    reference operator*() const {
+        store elems = s_.deref();
+        return elems.call_ref(*f_);
+    }
+    __zip_transform_iterator& operator++() {
+        s_.next();
+        return *this;
+    }
+    void operator++(int) { s_.next(); }
+    __zip_transform_iterator& operator--() {
+        s_.prev();
+        return *this;
+    }
+    bool operator==(const __zip_transform_iterator& other) const { return s_.equal(other.s_); }
+    bool operator!=(const __zip_transform_iterator& other) const { return !s_.equal(other.s_); }
+    bool operator==(__zip_sentinel) const { return s_.done(); }
+    bool operator!=(__zip_sentinel) const { return !s_.done(); }
+
+private:
+    __zip_state<Vs...> s_;
+    const F* f_;
+};
+
+/// `std::ranges::zip_transform_view` (C++23): `f(a[i], b[i], ...)` of the views `Vs` (each a
+/// `ref_view` or an `owning_view`), as long as the shortest
+template <typename F, typename... Vs>
+class zip_transform_view {
+public:
+    using iterator = __zip_transform_iterator<F, Vs...>;
+    using sentinel = __zip_sentinel;
+
+    zip_transform_view(F f, Vs&&... vs) : f_(f), views_(move(vs)...) {}
+    iterator begin() const { return iterator(views_, &f_); }
+    __zip_sentinel end() const { return __zip_sentinel(); }
+    bool empty() const { return begin() == end(); }
+    explicit operator bool() const { return !empty(); }
+    /// the number of elements: that of the shortest view (counted)
+    unsigned long size() const {
+        unsigned long k = 0;
+        for (iterator it = begin(); it != end(); ++it) ++k;
+        return k;
+    }
+
+private:
+    F f_;
+    __zip_views<Vs...> views_;
+};
+
+/// `views::zip_transform(f, a)`, `(f, a, b)`, `(f, a, b, c)`: as `views::zip`, a variable is
+/// referred to, a temporary moved into the view
+namespace views {
+template <typename F, typename R1>
+zip_transform_view<F, ref_view<R1>> zip_transform(F f, R1& r1) {
+    return zip_transform_view<F, ref_view<R1>>(f, ref_view<R1>(r1));
+}
+template <typename F, typename R1>
+zip_transform_view<F, owning_view<R1>> zip_transform(F f, R1&& r1) {
+    return zip_transform_view<F, owning_view<R1>>(f, owning_view<R1>(move(r1)));
+}
+template <typename F, typename R1, typename R2>
+zip_transform_view<F, ref_view<R1>, ref_view<R2>> zip_transform(F f, R1& r1, R2& r2) {
+    return zip_transform_view<F, ref_view<R1>, ref_view<R2>>(f, ref_view<R1>(r1), ref_view<R2>(r2));
+}
+template <typename F, typename R1, typename R2>
+zip_transform_view<F, ref_view<R1>, owning_view<R2>> zip_transform(F f, R1& r1, R2&& r2) {
+    return zip_transform_view<F, ref_view<R1>, owning_view<R2>>(f, ref_view<R1>(r1),
+                                                                owning_view<R2>(move(r2)));
+}
+template <typename F, typename R1, typename R2>
+zip_transform_view<F, owning_view<R1>, ref_view<R2>> zip_transform(F f, R1&& r1, R2& r2) {
+    return zip_transform_view<F, owning_view<R1>, ref_view<R2>>(f, owning_view<R1>(move(r1)),
+                                                                ref_view<R2>(r2));
+}
+template <typename F, typename R1, typename R2>
+zip_transform_view<F, owning_view<R1>, owning_view<R2>> zip_transform(F f, R1&& r1, R2&& r2) {
+    return zip_transform_view<F, owning_view<R1>, owning_view<R2>>(f, owning_view<R1>(move(r1)),
+                                                                   owning_view<R2>(move(r2)));
+}
+template <typename F, typename R1, typename R2, typename R3>
+zip_transform_view<F, ref_view<R1>, ref_view<R2>, ref_view<R3>> zip_transform(F f, R1& r1, R2& r2, R3& r3) {
+    return zip_transform_view<F, ref_view<R1>, ref_view<R2>, ref_view<R3>>(
+        f, ref_view<R1>(r1), ref_view<R2>(r2), ref_view<R3>(r3));
+}
+template <typename F, typename R1, typename R2, typename R3>
+zip_transform_view<F, ref_view<R1>, ref_view<R2>, owning_view<R3>> zip_transform(F f, R1& r1, R2& r2,
+                                                                                 R3&& r3) {
+    return zip_transform_view<F, ref_view<R1>, ref_view<R2>, owning_view<R3>>(
+        f, ref_view<R1>(r1), ref_view<R2>(r2), owning_view<R3>(move(r3)));
+}
+template <typename F, typename R1, typename R2, typename R3>
+zip_transform_view<F, ref_view<R1>, owning_view<R2>, ref_view<R3>> zip_transform(F f, R1& r1, R2&& r2,
+                                                                                 R3& r3) {
+    return zip_transform_view<F, ref_view<R1>, owning_view<R2>, ref_view<R3>>(
+        f, ref_view<R1>(r1), owning_view<R2>(move(r2)), ref_view<R3>(r3));
+}
+template <typename F, typename R1, typename R2, typename R3>
+zip_transform_view<F, ref_view<R1>, owning_view<R2>, owning_view<R3>> zip_transform(F f, R1& r1, R2&& r2,
+                                                                                    R3&& r3) {
+    return zip_transform_view<F, ref_view<R1>, owning_view<R2>, owning_view<R3>>(
+        f, ref_view<R1>(r1), owning_view<R2>(move(r2)), owning_view<R3>(move(r3)));
+}
+template <typename F, typename R1, typename R2, typename R3>
+zip_transform_view<F, owning_view<R1>, ref_view<R2>, ref_view<R3>> zip_transform(F f, R1&& r1, R2& r2,
+                                                                                 R3& r3) {
+    return zip_transform_view<F, owning_view<R1>, ref_view<R2>, ref_view<R3>>(
+        f, owning_view<R1>(move(r1)), ref_view<R2>(r2), ref_view<R3>(r3));
+}
+template <typename F, typename R1, typename R2, typename R3>
+zip_transform_view<F, owning_view<R1>, ref_view<R2>, owning_view<R3>> zip_transform(F f, R1&& r1, R2& r2,
+                                                                                    R3&& r3) {
+    return zip_transform_view<F, owning_view<R1>, ref_view<R2>, owning_view<R3>>(
+        f, owning_view<R1>(move(r1)), ref_view<R2>(r2), owning_view<R3>(move(r3)));
+}
+template <typename F, typename R1, typename R2, typename R3>
+zip_transform_view<F, owning_view<R1>, owning_view<R2>, ref_view<R3>> zip_transform(F f, R1&& r1, R2&& r2,
+                                                                                    R3& r3) {
+    return zip_transform_view<F, owning_view<R1>, owning_view<R2>, ref_view<R3>>(
+        f, owning_view<R1>(move(r1)), owning_view<R2>(move(r2)), ref_view<R3>(r3));
+}
+template <typename F, typename R1, typename R2, typename R3>
+zip_transform_view<F, owning_view<R1>, owning_view<R2>, owning_view<R3>> zip_transform(F f, R1&& r1, R2&& r2,
+                                                                                       R3&& r3) {
+    return zip_transform_view<F, owning_view<R1>, owning_view<R2>, owning_view<R3>>(
+        f, owning_view<R1>(move(r1)), owning_view<R2>(move(r2)), owning_view<R3>(move(r3)));
+}
 }  // namespace views
 }  // namespace ranges
 

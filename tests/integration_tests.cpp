@@ -7484,6 +7484,86 @@ int main() {
 )cpp");
 }
 
+TEST(views_zip_transform) {
+    like_gpp("views_zip_transform",
+             R"cpp(#include <functional>
+#include <generator>
+#include <iostream>
+#include <list>
+#include <print>
+#include <ranges>
+#include <string>
+#include <vector>
+
+std::generator<int> ones() {
+    for (;;) co_yield 1;
+}
+
+int main() {
+    std::vector<int> a{1, 2, 3, 4};
+    std::list<int> b{10, 20, 30};
+    for (int s : std::views::zip_transform(std::plus<int>(), a, b)) std::cout << s << ' ';  // shortest: 3
+    std::cout << '\n';
+    std::vector<double> price{2.5, 4.0}, qty{3, 2};
+    double total = 0;
+    for (double t : std::views::zip_transform([](double p, double q) { return p * q; }, price, qty)) total += t;
+    std::cout << total << '\n';
+    std::vector<std::string> names{"ann", "bob"};
+    std::vector<int> ages{31, 27};
+    for (const std::string& line :
+         std::views::zip_transform([](const std::string& n, int age) { return n + "=" + std::to_string(age); }, names,
+                                   ages))
+        std::cout << line << ' ';
+    std::cout << '\n';
+    for (int x : std::views::zip_transform([](int x, int y, int z) { return x * 100 + y * 10 + z; }, a,
+                                           std::vector<int>{5, 6}, std::views::iota(7)))
+        std::cout << x << ' ';
+    std::cout << '\n';
+    for (int& x : std::views::zip_transform([](int& x, int) -> int& { return x; }, a, b)) x = 0;  // references into a
+    std::cout << a[0] << a[2] << a[3] << '\n';
+    for (int x : std::views::zip_transform([](int x) { return -x; }, b)) std::cout << x;  // one range
+    std::cout << '\n';
+    int offset = 100;
+    for (int x : std::views::zip_transform([offset](int x, int one) { return x + one + offset; }, b, ones()))
+        std::cout << x << ' ';
+    std::cout << '\n';
+    auto zt = std::views::zip_transform(std::multiplies<int>(), b, b);
+    std::cout << zt.size() << zt.empty() << *zt.begin() << '\n';
+    for (int x : zt | std::views::filter([](int x) { return x > 150; }) | std::views::take(1)) std::cout << x;
+    std::cout << '\n';
+    std::println("{}", std::views::zip_transform(std::plus<int>(), std::views::iota(0, 3), std::vector<int>{5, 5, 5}));
+}
+)cpp",
+             "", true);  // g++'s std::generator needs copy elision
+}
+
+TEST(apply_and_transform_returning_references) {
+    like_gpp("apply_and_transform_returning_references",
+             R"cpp(#include <iostream>
+#include <ranges>
+#include <string>
+#include <tuple>
+#include <vector>
+int main() {
+    std::tuple<int, std::string> t{1, "a"};
+    std::apply([](int& n, std::string& s) { s += "!"; n = 4; }, t);
+    const std::tuple<int, int> ct{2, 3};
+    int sum = std::apply([](const int& a, const int& b) { return a + b; }, ct);
+    int x = 7, y = 8;
+    auto refs = std::tie(x, y);
+    std::apply([](int& a, int& b) { a += 10; b += 10; }, refs);
+    auto f = [](int a, int b) { return std::to_string(a) + std::to_string(b); };
+    std::cout << std::get<0>(t) << std::get<1>(t) << sum << x << y << std::apply(f, ct)
+              << std::apply([](int n) { return n * 2; }, std::tuple<int>{21}) << '\n';
+    std::vector<int> v{1, 5, 3, 8};
+    // the larger of each pair, as a reference into v
+    for (int& m : v | std::views::pairwise_transform([](int& a, int& b) -> int& { return a > b ? a : b; })) m = 0;
+    for (int e : v) std::cout << e;
+    std::cout << '\n';
+}
+)cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

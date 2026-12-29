@@ -724,7 +724,7 @@ template <typename It, typename S, typename F, size_t N>
 class __adjacent_transform_iterator {
 public:
     using store = decltype(__declval<__adjacent_state<It, S, N>>().deref());
-    using reference = decltype(__declval<store>().call(*__declval<const F*>()));
+    using reference = decltype(__declval<store&>().call_ref(*__declval<const F*>()));
     using value_type = remove_cvref_t<reference>;
     using difference_type = long;
 
@@ -733,7 +733,7 @@ public:
 
     reference operator*() const {
         store elems = s_.deref();
-        return elems.call(*f_);
+        return elems.call_ref(*f_);
     }
     __adjacent_transform_iterator& operator++() {
         s_.next();

@@ -36,6 +36,12 @@ struct __tstore {
     auto call(F& f, Done&... done) {
         return f(done...);
     }
+    /// as `call`, but returns what `f` returns, also a reference (`[](int& x) -> int& { ... }`):
+    /// for `views::zip_transform` and `views::adjacent_transform`
+    template <typename F, typename... Done>
+    auto call_ref(F& f, Done&... done) -> decltype(f(done...)) {
+        return f(done...);
+    }
     template <typename F, typename... Done>
     auto call(F& f, Done&... done) const {
         return f(done...);
@@ -96,6 +102,10 @@ struct __tstore<T, Rest...> {
     template <typename F, typename... Done>
     auto call(F& f, Done&... done) {
         return tail.call(f, done..., head);
+    }
+    template <typename F, typename... Done>
+    auto call_ref(F& f, Done&... done) -> decltype(f(done..., __declval<T&>(), __declval<Rest&>()...)) {
+        return tail.call_ref(f, done..., head);
     }
     template <typename F, typename... Done>
     auto call(F& f, Done&... done) const {

@@ -258,3 +258,10 @@ struct enable_if {
 };
 template <bool B, typename T = void>
 using enable_if_t = __enable_if(B, T);
+
+/// a value of type `T` for `decltype` (`std::declval`; never called); `T` may be an lvalue
+/// reference (`__declval<int&>()` is an lvalue)
+template <typename T>
+T __declval() {
+    return *static_cast<remove_reference_t<T>*>(nullptr);
+}
