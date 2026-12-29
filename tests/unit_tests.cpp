@@ -1,10 +1,13 @@
 // Unit tests for lexer, parser, types and code generation.
 
+#include <stdexcept>
+
 #include "codegen.hpp"
 #include "compiler.hpp"
 #include "lexer.hpp"
 #include "parser.hpp"
 #include "preprocessor.hpp"
+#include "ref_count_ptr.hpp"
 #include "safety.hpp"
 #include "test.hpp"
 #include "types.hpp"
@@ -350,6 +353,154 @@ TEST(safety_big_stack) {
     }
     CHECK(msg.find("nested too deeply") != std::string::npos);
     check_stack(Span{});  // outside of run_on_big_stack: no check
+}
+
+// ----- ref_count_ptr ------------------------------------------------------------------
+
+namespace {
+/// counts its destructions
+struct Tracked {
+    int* destroyed;
+    int value;
+    ~Tracked() { ++*destroyed; }
+};
+int freed_by_function = 0;
+void free_int(int* p) {
+    ++freed_by_function;
+    delete p;
+}
+/// a deleter whose copy throws (moving does not): the control block cannot be made
+struct CopyThrows {
+    int* calls;
+    CopyThrows(int* c) : calls(c) {}
+    CopyThrows(CopyThrows&& o) noexcept : calls(o.calls) {}
+    CopyThrows(const CopyThrows&) { throw std::runtime_error("copy"); }
+    void operator()(int* p) const {
+        ++*calls;
+        delete p;
+    }
+};
+struct ListNode {
+    int value;
+    ref_count_ptr<ListNode> next;
+};
+}  // namespace
+
+TEST(ref_count_ptr_make_one_pointer) {
+    CHECK_EQ(sizeof(ref_count_ptr<int>), sizeof(void*));
+    int destroyed = 0;
+    {
+        auto a = make_ref_count_ptr<Tracked>(Tracked{&destroyed, 7});
+        destroyed = 0;  // the temporary moved from
+        auto b = a;
+        CHECK_EQ(a.use_count(), 2L);
+        CHECK_EQ(b->value, 7);
+        CHECK(a == b);
+        a.reset();
+        CHECK_EQ(destroyed, 0);
+        CHECK_EQ(b.use_count(), 1L);
+    }
+    CHECK_EQ(destroyed, 1);
+}
+
+TEST(ref_count_ptr_custom_deleter_once_at_last_copy) {
+    int calls = 0;
+    int* seen = nullptr;
+    int* raw = new int(42);
+    {
+        ref_count_ptr<int> a(raw, [&calls, &seen](int* p) {
+            ++calls;
+            seen = p;
+            delete p;
+        });
+        CHECK_EQ(*a, 42);
+        CHECK_EQ(a.get(), raw);
+        ref_count_ptr<int> b = a;
+        ref_count_ptr<int> c = std::move(b);
+        CHECK(!b);
+        CHECK_EQ(a.use_count(), 2L);
+        a = nullptr;
+        CHECK_EQ(calls, 0);
+    }
+    CHECK_EQ(calls, 1);
+    CHECK_EQ(seen, raw);
+}
+
+TEST(ref_count_ptr_function_pointer_and_default_delete) {
+    freed_by_function = 0;
+    { ref_count_ptr<int> p(new int(1), &free_int); }
+    CHECK_EQ(freed_by_function, 1);
+    int destroyed = 0;
+    {
+        ref_count_ptr<Tracked> t(new Tracked{&destroyed, 3});  // `delete p`
+        CHECK_EQ(t->value, 3);
+    }
+    CHECK_EQ(destroyed, 1);
+}
+
+TEST(ref_count_ptr_null_with_deleter) {
+    int calls = 0;
+    int* seen = reinterpret_cast<int*>(1);
+    {
+        ref_count_ptr<int> p(static_cast<int*>(nullptr), [&](int* q) {
+            ++calls;
+            seen = q;
+        });
+        CHECK(!p);
+        CHECK(p == nullptr);
+        CHECK_EQ(p.use_count(), 1L);  // a control block all the same, as std::shared_ptr
+    }
+    CHECK_EQ(calls, 1);  // also called for a null pointer
+    CHECK(seen == nullptr);
+}
+
+TEST(ref_count_ptr_reset_with_deleter) {
+    int first = 0, second = 0;
+    ref_count_ptr<int> p(new int(1), [&](int* q) {
+        ++first;
+        delete q;
+    });
+    p.reset(new int(2), [&](int* q) {
+        ++second;
+        delete q;
+    });
+    CHECK_EQ(first, 1);
+    CHECK_EQ(second, 0);
+    CHECK_EQ(*p, 2);
+    p.reset(new int(3));
+    CHECK_EQ(second, 1);
+    CHECK_EQ(*p, 3);
+}
+
+TEST(ref_count_ptr_block_failure_calls_deleter) {
+    int calls = 0;
+    bool thrown = false;
+    try {
+        ref_count_ptr<int> p(new int(5), CopyThrows(&calls));
+    } catch (const std::runtime_error&) {
+        thrown = true;
+    }
+    CHECK(thrown);
+    CHECK_EQ(calls, 1);  // the object was not leaked
+}
+
+TEST(ref_count_ptr_list_mixed_blocks) {
+    int freed = 0;
+    auto del = [&freed](ListNode* n) {
+        ++freed;
+        delete n;
+    };
+    // a list of nodes from both kinds of control block; `p = p->next` releases the old head
+    ref_count_ptr<ListNode> head(new ListNode{1, make_ref_count_ptr<ListNode>(ListNode{2, nullptr})}, del);
+    head->next->next = ref_count_ptr<ListNode>(new ListNode{3, nullptr}, del);
+    int sum = 0;
+    for (ref_count_ptr<ListNode> p = head; p; p = p->next) sum += p->value;
+    CHECK_EQ(sum, 6);
+    head = head->next;  // frees node 1
+    CHECK_EQ(freed, 1);
+    CHECK_EQ(head->value, 2);
+    head = nullptr;  // frees nodes 2 (inline) and 3
+    CHECK_EQ(freed, 2);
 }
 
 TEST_MAIN
