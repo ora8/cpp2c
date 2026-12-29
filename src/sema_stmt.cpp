@@ -218,7 +218,7 @@ std::string Sema::gpp_name(const Type& t) const {
 }
 
 std::string Sema::exc_type(const Type& t) {
-    std::string name = "cpp_type_" + type_code(t);
+    std::string name = mangled_typeinfo(t);
     if (exc_type_names_.count(name)) return name;
     ExcType x;
     x.c_name = name;
@@ -726,9 +726,12 @@ void Sema::static_local(const ast::VarDecl& d, std::vector<TStmt>& out) {
     if (d.konst && d.init.kind == ast::Init::None && !ty.is_class()) {
         fail("`const` variable `" + d.name + "` must be initialized", span);
     }
-    std::string base = (cx_.fid ? funcs_[*cx_.fid].c_name : std::string("f")) + "__" + d.name;
+    // `_ZZ<function>E1x`, as g++ names it; a second `x` in the function: `_ZZ<function>E1x_0`
+    std::string fn = cx_.fid ? funcs_[*cx_.fid].c_name : std::string("f");
+    std::string base = "_ZZ" + (fn.starts_with("_Z") ? fn.substr(2) : std::to_string(fn.size()) + fn) + "E" +
+                       std::to_string(d.name.size()) + d.name;
     std::string c = base;
-    for (int k = 2; !static_names_.insert(c).second; ++k) c = base + "_" + std::to_string(k);
+    for (int k = 0; !static_names_.insert(c).second; ++k) c = base + "_" + std::to_string(k);
     // the name refers to the object from here on (also in its own initializer, as in C++)
     auto& scope = cx_.scopes.back();
     if (scope.count(d.name)) fail("`" + d.name + "` is already declared in this block", span);

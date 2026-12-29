@@ -503,4 +503,49 @@ TEST(ref_count_ptr_list_mixed_blocks) {
     CHECK_EQ(freed, 2);
 }
 
+// ----- Names in C: as g++ mangles them (Itanium C++ ABI) -----------------------------
+
+TEST(codegen_itanium_names) {
+    // all of them checked against `nm` of the object file g++ 15 makes from the program
+    const std::string c = compile(R"(#include <vector>
+extern "C" { int plain_c(int x) { return x; } }
+namespace ns { int g(int a, double b) { return a + (int)b; } struct P { int x; int get() const { return x; }
+    static int count; }; int P::count = 3; int var = 4; }
+struct Shape { virtual ~Shape() {} virtual int area() const { return 0; } };
+template <typename T> struct Cache { T v{}; void put(const T& x) { v = x; }
+    bool operator==(const Cache& o) const { return v == o.v; } };
+template <typename T> T twice(T x) { return x + x; }
+template <typename T> void ptrs(T* a, const T* b, Cache<T>& c) {}
+template <typename... Ts> int count(Ts... xs) { return sizeof...(xs); }
+template <typename T> auto deduced(T x) { return x; }
+template <int N> int nval() { return N; }
+template <typename T> T* first(T (&a)[3]) { return a; }
+template <typename F> int apply(F f) { return f(2); }
+struct V { int a; V(int x) : a(x) {} V& operator=(const V& o) { a = o.a; return *this; }
+    V operator+(const V& o) const { return V(a + o.a); } explicit operator bool() const { return a != 0; } };
+int sum(const std::vector<int>& v) { return (int)v.size(); }
+int statics() { static int n = 0; return ++n; }
+int main() {
+    ns::P p{1}; int r = p.get() + ns::g(1, 2.0) + ns::P::count + ns::var + plain_c(1);
+    Shape s; r += s.area();
+    Cache<int> c; c.put(3); r += (c == c); r += twice(2); int i = 0; ptrs(&i, &i, c);
+    r += count(1, 2.0, 'c') + deduced(3) + nval<-2>() + statics();
+    int arr[3] = {1, 2, 3}; r += *first(arr);
+    V v(1), w(2); V x = v + w; x = v; r += (bool)x;
+    std::vector<int> vec{1}; r += sum(vec);
+    r += apply([](int y) { return y * y; });
+    auto gen = [](auto y) { return y + 1; }; r += gen(1);
+    return r;
+})");
+    for (const char* name :
+         {"plain_c(", "int main(", "_ZN2ns1gEid", "_ZNK2ns1P3getEv", "_ZN2ns1P5countE", "_ZN2ns3varE",
+          "_ZNK5Shape4areaEv", "_ZN5ShapeD1Ev", "_ZTV5Shape", "_ZN5CacheIiE3putERKi", "_ZNK5CacheIiEeqERKS0_",
+          "_Z5twiceIiET_S0_", "_Z4ptrsIiEvPT_PKS0_R5CacheIS0_E", "_Z5countIJidcEEiDpT_", "_Z7deducedIiEDaT_",
+          "_Z4nvalILin2EEiv", "_Z5firstIiEPT_RA3_S0_", "_ZN1VC1Ei", "_ZN1VaSERKS_", "_ZNK1VplERKS_",
+          "_ZNK1VcvbEv", "_Z3sumRKSt6vectorIiE", "_ZZ7staticsvE1n", "_Z5applyIZ4mainEUliE_EiT_",
+          "_ZZ4mainENKUliE_clEi", "_ZZ4mainENKUlT_E_clIiEEDaS_", "struct _Z5CacheIiE"}) {
+        if (c.find(name) == std::string::npos) throw test::Failure{std::string("  missing: ") + name};
+    }
+}
+
 TEST_MAIN

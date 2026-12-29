@@ -148,11 +148,11 @@ TProgram Sema::run(const ast::Program& program) {
             class_ids_[n] = classes_.size();
             Class c;
             c.name = n;
-            c.c_name = c_flat(n);
             c.key = n;
             c.ns = ns_of(n);
             c.span = item.cls.span;
             classes_.push_back(std::move(c));
+            classes_.back().c_name = mangled_class(classes_.size() - 1);
         }
     }
     TProgram prog;
@@ -531,7 +531,7 @@ void Sema::declare_enum(const ast::EnumDecl& d) {
     bool fixed = d.scoped || d.underlying;
     Prim u = d.underlying ? resolve_type(*d.underlying, d.span).prim : Prim::Int;
     auto id = static_cast<uint32_t>(enums_.size() + 1);
-    enums_.push_back(EnumInfo{d.name.empty() ? "(anonymous enum)" : d.name, u, d.scoped, fixed});
+    enums_.push_back(EnumInfo{d.name.empty() ? "(anonymous enum)" : d.name, u, d.scoped, fixed, d.span});
     if (!d.name.empty()) enum_ids_[d.name] = id;
     std::string saved = enum_scope_;
     enum_scope_ = d.scoped ? d.name : d.scope;
@@ -737,8 +737,12 @@ void Sema::declare_item(const ast::Item& item) {
                         d.span);
                 }
                 if (globals_.count(d.name)) fail("`" + d.name + "` is defined more than once", d.span);
-                globals_[d.name] =
-                    GlobalVar{c_safe(d.name), ty, d.konst, &d.init, d.span, global_order_.size()};
+                globals_[d.name] = GlobalVar{mangled_data(d.name, std::nullopt, d.span),
+                                             ty,
+                                             d.konst,
+                                             &d.init,
+                                             d.span,
+                                             global_order_.size()};
                 // as in C++, every object is constructed, even an unused one, but not those of the library
                 auto file = static_cast<size_t>(d.span.file);
                 globals_[d.name].used = !(file < library_files.size() && library_files[file]);
@@ -791,6 +795,7 @@ FnId Sema::declare_free(const ast::FuncDecl& f) {
     for (FnId existing : entry) {
         Func& e = funcs_[existing];
         if (e.param_types() != types) continue;
+        e.extern_c = e.extern_c || f.extern_c;
         if (!(e.ret == ret)) fail("`" + name + "` was declared with a different return type", f.span);
         if (f.body) {
             if (e.body) fail("`" + name + "` is defined more than once", f.span);
@@ -821,6 +826,7 @@ FnId Sema::declare_free(const ast::FuncDecl& f) {
     func.auto_ret = auto_ret;
     func.auto_ref = static_cast<uint8_t>(ar > 1 ? ar - 1 : 0);
     func.ns = f.ns;
+    func.extern_c = f.extern_c;
     if (f.body) func.body = Body{nullptr, f.body.get()};
     FnId id = add_func(std::move(func));
     free_fns_[name].push_back(id);
@@ -834,7 +840,6 @@ ClassId Sema::register_nested(ClassId outer, const ast::ClassDecl& decl, Access 
     const std::string simple = decl.name.substr(decl.name.rfind("::") + 2);
     Class c;
     c.name = classes_[outer].name + "::" + simple;
-    c.c_name = classes_[outer].c_name + "_" + simple;
     c.key = decl.name;
     c.outer = outer;
     c.ns = classes_[outer].ns;
@@ -842,6 +847,7 @@ ClassId Sema::register_nested(ClassId outer, const ast::ClassDecl& decl, Access 
     c.span = decl.span;
     ClassId id = classes_.size();
     classes_.push_back(std::move(c));
+    classes_[id].c_name = mangled_class(id);
     class_ids_[decl.name] = id;
     return id;
 }
@@ -1009,7 +1015,7 @@ void Sema::declare_field(ClassId id, const ast::VarDecl& v, bool is_static, Acce
         }
         StaticInfo s;
         s.name = v.name;
-        s.c_name = c.c_name + "_" + v.name;
+        s.c_name = mangled_data(v.name, id, v.span);
         s.ty = ty;
         s.konst = v.konst;
         s.access = access;
@@ -1521,25 +1527,6 @@ std::string Sema::type_code(const Type& t) const {
     return "?";
 }
 
-void Sema::assign_names(const std::vector<FnId>& ids, const std::function<std::string(const Func&)>& base) {
-    std::map<std::string, std::vector<FnId>> groups;
-    for (FnId id : ids) groups[base(funcs_[id])].push_back(id);
-    for (const auto& [b, group] : groups) {
-        for (FnId id : group) {
-            if (group.size() == 1) {
-                funcs_[id].c_name = b;
-                continue;
-            }
-            const Func& f = funcs_[id];
-            std::string n = b + "_";
-            if (f.params.empty()) n += "v";
-            for (size_t i = 0; i < f.params.size(); ++i) n += (i ? "_" : "") + type_code(f.params[i].ty);
-            if (f.is_const) n += "_c";
-            funcs_[id].c_name = n;
-        }
-    }
-}
-
 void Sema::finish_declarations() {
     for (ClassId id = 0; id < classes_.size(); ++id) {
         if (!classes_[id].defined) continue;
@@ -1552,11 +1539,7 @@ void Sema::finish_declarations() {
     for (const auto& [n, ids] : free_fns_)
         for (FnId f : ids)
             if (!funcs_[f].builtin) free.push_back(f);
-    assign_names(free, [](const Func& f) -> std::string {
-        if (starts_with(f.name, "operator")) return "op_" + op_word(f.name.substr(8), f.params.size() == 1);
-        if (f.name == "main") return "main";
-        return c_safe(f.name);
-    });
+    for (FnId f : free) name_function(f);
     // A missing `main` is left to the C linker: files without one (a library) can be translated, too.
     declarations_done_ = true;
 }

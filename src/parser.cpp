@@ -253,6 +253,15 @@ private:
             peek(1).kind == TokKind::Str) {  // `extern "C"`: linkage is irrelevant here
             bump();
             bump();
+            // its functions keep their names in C (not mangled)
+            struct MarkC {
+                Program& prog;
+                size_t from;
+                ~MarkC() {
+                    for (size_t i = from; i < prog.items.size(); ++i)
+                        if (prog.items[i].kind == IK::Function) prog.items[i].func.extern_c = true;
+                }
+            } mark{prog, prog.items.size()};
             if (!at(P::LBrace)) return top_item(prog);
             Span sp = span();
             bump();

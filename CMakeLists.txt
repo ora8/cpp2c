@@ -45,6 +45,7 @@ add_library(cpp2c_lib STATIC
     src/sema_stmt.cpp
     src/sema_template.cpp
     src/sema_lambda.cpp
+    src/sema_mangle.cpp
     src/codegen.cpp
     src/compiler.cpp)
 target_include_directories(cpp2c_lib PUBLIC src)

@@ -4,8 +4,11 @@
 //
 //     [x, &y](int a) { return x + y + a; }
 //
-//     struct lambda__1 { int x; int& y; int operator()(int a) const { ... } };
-//     lambda__1{x, y}
+//     struct __lambda_1 { int x; int& y; int operator()(int a) const { ... } };
+//     __lambda_1{x, y}
+//
+// In C, the closure class of the first lambda in `main` with an `int` parameter is
+// `_ZZ4mainEUliE_`, its `operator()` `_ZZ4mainENKUliE_clEi`, as g++ names them.
 //
 // Captures by value are fields of the same type, captures by reference are reference
 // fields (pointers in C). `[=]` and `[&]` capture exactly the variables that the body

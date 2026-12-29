@@ -6,8 +6,8 @@
 // (`Subst`). The result is an ordinary class or function,
 // which is checked and translated like any other.
 //
-//  * Class instances are named e.g. `Stack_i` in C (`Stack<int>`),
-//    function instances e.g. `largest_d` (`largest<double>`).
+//  * Instances get the names g++ gives them (sema_mangle.cpp): `Stack<int>` is
+//    `struct _Z5StackIiE` in C, `largest<double>(double, double)` is `_Z7largestIdET_S0_S0_`.
 //  * Methods of class templates are – as in C++ – only translated
 //    when they are used (`Func::lazy`).
 //  * For function templates, missing arguments are deduced from the call
@@ -1408,18 +1408,18 @@ ClassId Sema::instantiate_class(const std::string& name, const std::vector<Templ
         int& d;
         ~Leave() { --d; }
     } leave{class_inst_depth_};
-    std::string c_name = c_flat(name) + "_" + key;
-    while (class_ids_.count(c_name)) c_name += "_";
     ClassId id = classes_.size();
     Class c;
     c.name = template_display(name, vals, ct.params);
     c.ns = ns_of(name);
-    c.c_name = c_name;
-    c.key = c_name;
     c.tmpl = name;
     c.targs = vals;
     c.span = ct.decl->span;
     classes_.push_back(std::move(c));
+    std::string c_name = mangled_class(id);
+    while (class_ids_.count(c_name)) c_name += "_";
+    classes_[id].c_name = c_name;
+    classes_[id].key = c_name;
     class_ids_[c_name] = id;
     ct.instances[key] = id;
 
@@ -1605,7 +1605,7 @@ ClassId Sema::closure_class(const ast::Lambda& l, const std::vector<ClosureField
     ClassId id = classes_.size();
     Class c;
     c.name = "lambda";
-    c.c_name = "lambda__" + std::to_string(n);
+    c.c_name = key;  // mangled once its `operator()` is declared
     c.key = key;
     c.span = l.span;
     c.is_closure = true;
@@ -1670,6 +1670,7 @@ ClassId Sema::closure_class(const ast::Lambda& l, const std::vector<ClosureField
     const ClassDecl& d = item->cls;
     owned_.push_back(std::move(item));
     declare_class(d);
+    name_closure(id);
     if (declarations_done_) {
         name_class(id);
         check_class_complete(id);
@@ -1711,7 +1712,6 @@ FnId Sema::instantiate_function(const std::string& name, size_t index, const std
     if (auto f = ft.instances.find(key); f != ft.instances.end()) return f->second;
     const std::vector<TemplateParam>& tparams = *ft.params;
     const FuncDecl& tdecl = *ft.decl;
-    bool several = fn_templates_.at(name).size() > 1;
 
     const FuncDecl* fdp;
     std::string ctx;
@@ -1755,9 +1755,12 @@ FnId Sema::instantiate_function(const std::string& name, size_t index, const std
     f.inst_depth = instance_depth(span);
     f.context = ctx;
     f.ns = fd.ns;
-    std::string base = fd.name.is_operator ? "op_" + op_word(fd.name.name, f.params.size() == 1) : c_safe(name);
-    f.c_name = base + (several ? "_t" + std::to_string(index) : "") + "_" + key;
+    f.tmpl_params = &tdecl.params;
+    f.tmpl_ret = &tdecl.ret;
+    f.tparams = &tparams;
+    f.targs = vals;
     FnId id = add_func(std::move(f));
+    name_function(id);
     fn_templates_.at(name)[index].instances[key] = id;
     return id;
 }
@@ -2103,7 +2106,7 @@ TExprP Sema::var_template_object(const std::string& name, const std::vector<Temp
         // in the namespace of the template (`ns_of` of the name), without `::` in the arguments
         std::string gname = name + "<" + std::to_string(var_template_objects_.size()) + ">";
         const ast::Init& init = var_template_inits_.emplace_back(s.init(item.init));
-        GlobalVar g{c_safe(name) + "_v" + std::to_string(var_template_objects_.size()),
+        GlobalVar g{mangled_data(name, std::nullopt, item.span, &vals),
                     ty,
                     item.ty.konst,
                     &init,
@@ -2588,11 +2591,13 @@ FnId Sema::instantiate_member_template(ClassId c, size_t k, const std::vector<Te
     f.lazy = true;
     f.inst_depth = instance_depth(span);
     f.context = ctx;
-    std::string word = mt.is_ctor ? "ctor"
-                       : mt.name.rfind("operator", 0) == 0 ? "op_" + op_word(mt.name.substr(8), f.params.empty())
-                                                            : mt.name;
-    f.c_name = classes_[c].c_name + "_" + word + "_t" + std::to_string(k) + (key.empty() ? "" : "_" + key);
+    // for the mangled name: the parameters as declared in the class (`mt.params` name them)
+    f.tmpl_params = mt.is_ctor ? &mt.ctor->params : &mt.func->params;
+    f.tmpl_ret = mt.is_ctor ? nullptr : &mt.func->ret;
+    f.tparams = mt.params;
+    f.targs = vals;
     FnId id = add_func(std::move(f));
+    name_function(id);
     classes_[c].member_templates[k].instances[key] = id;
     return id;
 }
@@ -3050,38 +3055,16 @@ void Sema::declare_function_spec(const Item& item) {
 // ----- Names and final checks ------------------------------------------------------
 
 void Sema::name_class(ClassId id) {
-    const std::string cname = classes_[id].c_name;
-    std::vector<FnId> methods, ctors;
-    for (FnId m : classes_[id].methods)
-        if (funcs_[m].implicit != Implicit::Assign && funcs_[m].implicit != Implicit::MoveAssign)
-            methods.push_back(m);
-    assign_names(methods, [&](const Func& f) {
-        if (f.name.rfind("operator", 0) == 0) return cname + "_op_" + op_word(f.name.substr(8), f.params.empty());
-        return cname + "_" + f.name;
-    });
-    for (FnId c : classes_[id].ctors)
-        if (funcs_[c].implicit != Implicit::CopyCtor && funcs_[c].implicit != Implicit::MoveCtor)
-            ctors.push_back(c);
-    assign_names(ctors, [&](const Func&) { return cname + "_ctor"; });
-    std::pair<std::optional<FnId>, std::string> named[] = {
-        {classes_[id].copy_ctor, cname + "_copy"},
-        {classes_[id].assign, cname + "_assign"},
-        {classes_[id].dtor, cname + "_dtor"},
-        {classes_[id].move_ctor, cname + "_move"},
-        {classes_[id].move_assign, cname + "_move_assign"},
-    };
-    for (auto& [fid, n] : named)
-        if (fid && funcs_[*fid].c_name.empty()) funcs_[*fid].c_name = n;
+    std::vector<FnId> all = classes_[id].methods;
+    all.insert(all.end(), classes_[id].ctors.begin(), classes_[id].ctors.end());
+    for (auto f : {classes_[id].copy_ctor, classes_[id].assign, classes_[id].dtor, classes_[id].move_ctor,
+                   classes_[id].move_assign})
+        if (f) all.push_back(*f);
+    for (FnId f : all) name_function(f);
 }
 
 void Sema::name_late_free(FnId f) {
-    Func& fn = funcs_[f];
-    std::string base = fn.name.rfind("operator", 0) == 0 ? "op_" + op_word(fn.name.substr(8), fn.params.size() == 1)
-                                                         : c_safe(fn.name);
-    std::string n = base + "_";
-    if (fn.params.empty()) n += "v";
-    for (size_t i = 0; i < fn.params.size(); ++i) n += (i ? "_" : "") + type_code(fn.params[i].ty);
-    fn.c_name = n;
+    name_function(f);
 }
 
 void Sema::check_class_complete(ClassId id) const {

@@ -164,8 +164,8 @@ struct Local {
 
 struct Class {
     std::string name;    // for messages, for instances e.g. `Stack<int>`
-    std::string c_name;  // name in C, e.g. `Stack_i`
-    std::string key;     // key in `class_ids_`, e.g. `Outer::Inner` or `List_i::Node`
+    std::string c_name;  // name in C, mangled: `_Z5StackIiE` (sema_mangle.cpp)
+    std::string key;     // key in `class_ids_`, e.g. `Outer::Inner` or `_Z4ListIiE::Node`
     std::optional<ClassId> outer;       // nested in this class
     Access member_access = Access::Public;
     std::optional<std::string> tmpl;   // instance of this class template
@@ -199,6 +199,8 @@ struct Class {
     std::map<std::string, Local> static_locals;  // closure: static locals of the enclosing function it uses
     std::optional<ClassId> lambda_scope;  // class whose method contains the lambda (for access rights)
     std::optional<ClassId> lambda_this;   // captured `this` (field `__this`): its class
+    std::optional<FnId> lambda_fn;        // the function whose body contains the lambda (mangled name)
+    int lambda_index = 0;                 // ... and its number there among those with the same parameters
     bool lambda_this_const = false;
 };
 
@@ -256,6 +258,13 @@ struct Func {
     bool used = false;
     std::string context;         // suffix for error messages, e.g. "in the instantiation of ..."
     std::string ns;              // free function: the namespace it is declared in
+    bool extern_c = false;       // declared in `extern "C"`: not mangled
+    // An instance of a function or member template, for its mangled name: the parameters and the
+    // return type as declared (with `T`), the template's parameters and their values.
+    const std::vector<ast::ParamDecl>* tmpl_params = nullptr;
+    const ast::AType* tmpl_ret = nullptr;
+    const std::vector<ast::TemplateParam>* tparams = nullptr;
+    std::vector<TemplateValue> targs;
     std::optional<Span> def_span;  // defined outside the class: there (its source file's names are visible)
     Span span;
 
@@ -509,6 +518,30 @@ private:
     std::string short_name(ClassId c) const { return classes_[c].tmpl ? *classes_[c].tmpl : classes_[c].name; }
     void name_class(ClassId id);
     void name_late_free(FnId f);
+
+    // ----- sema_mangle.cpp: C names as in the Itanium C++ ABI, as g++ names its symbols ------
+    struct Mangler;
+    /// A declaration in one of cpp2c's library headers: in `std` (`St`).
+    bool in_library(Span sp) const {
+        auto file = static_cast<size_t>(sp.file);
+        return file < library_files.size() && library_files[file];
+    }
+    /// Gives a function its C name, if it has none yet: mangled (`_ZN5CacheIiE3getEv`), apart
+    /// from `main` and `extern "C"` functions.
+    void name_function(FnId f);
+    /// The struct tag of a class: `_Z` and the mangled type, `_Z5CacheIiE` (c++filt: `Cache<int>`).
+    std::string mangled_class(ClassId c);
+    /// A variable in a namespace or a static field: `_ZN2ns1xE`, `_ZN1K1nE`; `x` in the global
+    /// namespace stays `x`. A variable template's instance: `_Z2piIdE`.
+    std::string mangled_data(const std::string& name, std::optional<ClassId> cls, Span span,
+                             const std::vector<TemplateValue>* targs = nullptr);
+    /// The type descriptor of `typeid`: `_ZTIi`.
+    std::string mangled_typeinfo(const Type& t);
+    std::set<std::string> fn_c_names_;  // the C names of functions given so far (they must differ)
+    /// lambdas numbered per enclosing function and parameter types (`UliE_`, `UliE0_`, as g++ does)
+    std::map<std::pair<std::string, std::string>, int> lambda_numbers_;
+    /// Mangles a lambda's closure class, once its `operator()` is declared.
+    void name_closure(ClassId c);
     void check_class_complete(ClassId id) const;
     ClassId scoped_class(const ast::Expr& e);
     int closure_counter_ = 0;
@@ -587,6 +620,7 @@ private:
         Prim underlying = Prim::Int;
         bool scoped = false;
         bool fixed = false;  // `enum E : T` or `enum class`: `E e{1};` is allowed (C++17)
+        Span span;           // of the declaration (in a library header: in `std`)
     };
     struct EnumConst {
         Type ty;
@@ -613,7 +647,6 @@ private:
     void compute_traits(ClassId id);
     void attach_out_of_line(const ast::Item& item, bool replace = false);
     std::string type_code(const Type& t) const;
-    void assign_names(const std::vector<FnId>& ids, const std::function<std::string(const Func&)>& base);
     void finish_declarations();
     TProgram check_all();
     TExprP constant_init(const Type& ty, const ast::Init* init, bool konst, Span span);

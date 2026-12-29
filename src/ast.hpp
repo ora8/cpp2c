@@ -324,6 +324,7 @@ struct FuncDecl {
     bool is_explicit = false;  // `explicit operator bool()`: only in conditions
     ExprP constraint;         // template: its constraints (`requires`, `template <C T>`, `C auto x`)
     std::string ns;           // free function: the namespace it is declared in (`a::b`; empty: global)
+    bool extern_c = false;    // declared in `extern "C"`: its C name is not mangled
     Span span;
 };
 
