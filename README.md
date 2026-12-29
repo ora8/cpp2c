@@ -1217,8 +1217,9 @@ in a cleanup stack while they exist, and the jump destroys everything registered
 changed before a `longjmp`. Programs without `throw` and `try` get none of this.
 
 **Other language features from this work**
-- global objects of class type, constructed before `main` (in the order of definition) and
-  destroyed after it, also on `return` from `main`; one with `operator()` is called like a
+- global objects of class type and global arrays of them (`const Command table[] = {{"add",
+  add}, …};`, the length from the list), constructed before `main` (in the order of definition)
+  and destroyed after it, in reverse order, also on `return` from `main`; one with `operator()` is called like a
   function, also from a namespace (`ns::shout("hi")`, as `std::views::reverse(v)`); global
   objects of the library (`std::cin`) exist only if they are used
 - placement `new (address) T(...)` and explicit destructor calls `x.~T()`
@@ -1616,7 +1617,7 @@ string literals with a suffix (`"abc"s`),
 pointers to members (`&S::method`, `int (S::*)()`), a function returning a function pointer
 declared without an alias (`int (*pick(char))(int)`), typedefs of function types
 (`typedef int Fn(int);`; `using Fn = int(int);` works), overloaded static methods as values,
-arrays of objects at namespace scope (`Command table[] = {…};` outside a function),
+static fields that are objects or arrays of objects,
 methods of partial specializations outside the class, forward declarations of
 specializations, several packs in one function template, the general comma operator
 (only in fold expressions), member class templates (`layout_right::mapping` of `<mdspan>` is

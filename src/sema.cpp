@@ -726,21 +726,28 @@ void Sema::declare_item(const ast::Item& item) {
                 // `extern int x;`: only a declaration; the definition follows (names in function bodies
                 // are resolved after all declarations)
                 if (d.is_extern) continue;
-                if (d.is_thread_local && ty.is_class())
+                // `Command table[] = {{…}, {…}};`: the length from the initializer list
+                if (ty.is(TypeKind::Array) && ty.len == 0) {
+                    if (d.init.kind != ast::Init::Brace || d.init.list.empty())
+                        fail("array without a length needs an initializer list", d.span);
+                    ty = Type::array(ty.elem(), d.init.list.size());
+                }
+                const bool object_array = ty.is(TypeKind::Array) && ty.elem().is_class();
+                if (d.is_thread_local && (ty.is_class() || object_array))
                     fail(
                         "`thread_local` is only supported for numbers, pointers and arrays of numbers, not "
                         "for `" +
                             type_name(ty) + "`",
                         d.span);
-                if (ty.is_class()) {
-                    // global object: constructed at the start of `main`, destroyed at its end
-                    require_complete(ty, d.span);
-                    require_concrete(ty.cls, d.span);
+                if (ty.is_class() || object_array) {
+                    // global object (or array of objects): constructed at the start of `main`,
+                    // destroyed at its end
+                    const Type& ct = object_array ? ty.elem() : ty;
+                    require_complete(ct, d.span);
+                    require_concrete(ct.cls, d.span);
                 } else if (!(ty.is_scalar() || (ty.is(TypeKind::Array) && ty.elem().is_scalar()))) {
-                    fail(
-                        "global variables are only allowed for numbers, pointers, objects and arrays of "
-                        "numbers",
-                        d.span);
+                    fail("global variables are only allowed for numbers, pointers, objects and arrays",
+                         d.span);
                 }
                 if (globals_.count(d.name)) fail("`" + d.name + "` is defined more than once", d.span);
                 globals_[d.name] = GlobalVar{mangled_data(d.name, std::nullopt, d.span),
@@ -1618,7 +1625,7 @@ TProgram Sema::check_all() {
             progress = true;
             for (const auto& name : global_order_) {
                 const GlobalVar g = globals_.at(name);
-                if (g.ty.is_class()) continue;  // objects: below, once they are used
+                if (g.is_object()) continue;  // objects: below, once they are used
                 enter_ns(ns_of(name), g.span);
                 guarded([&] {
                     prog.globals.push_back(TGlobal{
@@ -1642,7 +1649,7 @@ TProgram Sema::check_all() {
         // global objects that are used: their construction may use further functions
         for (const auto& name : global_order_) {
             GlobalVar& g = globals_.at(name);
-            if (!g.ty.is_class() || !g.used || g.prepared) continue;
+            if (!g.is_object() || !g.used || g.prepared) continue;
             g.prepared = true;
             progress = true;
             cx_ = Ctx{};

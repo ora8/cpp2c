@@ -6502,6 +6502,72 @@ int main() {
 )cpp");
 }
 
+TEST(global_arrays_of_objects) {
+    // at namespace scope: a dispatch table of function pointers, objects with a constructor and
+    // destructor (constructed in order before `main`, destroyed in reverse after it), default
+    // and value-initialized elements, and arrays in a namespace with `string` and `vector`
+    like_gpp("global_arrays_of_objects", R"cpp(#include <iostream>
+#include <string>
+#include <vector>
+
+int add(int a, int b) { return a + b; }
+int sub(int a, int b) { return a - b; }
+int mul(int a, int b) { return a * b; }
+
+struct Command {
+    const char* name;
+    int (*op)(int, int);
+};
+
+// a dispatch table at namespace scope, its length from the list
+const Command commands[] = {{"add", add}, {"sub", sub}, {"mul", &mul}, {"max", [](int a, int b) { return a > b ? a : b; }}};
+
+struct Tracer {
+    std::string name;
+    explicit Tracer(std::string n) : name(std::move(n)) { std::cout << "construct " << name << '\n'; }
+    ~Tracer() { std::cout << "destroy " << name << '\n'; }
+};
+
+Tracer first("first");
+Tracer pair[2] = {Tracer("left"), Tracer("right")};  // constructed in order, destroyed in reverse
+Tracer last("last");
+
+struct Point {
+    int x = 0;
+    int y = 0;
+};
+Point grid[3];                     // default constructed
+Point corners[4] = {{0, 0}, {1, 0}, {1, 1}};  // the last one value-initialized
+
+namespace config {
+struct Entry {
+    std::string key;
+    std::vector<int> values;
+};
+Entry entries[] = {{"primes", {2, 3, 5, 7}}, {"squares", {1, 4, 9}}, {"empty", {}}};
+}  // namespace config
+
+int total() {
+    int s = 0;
+    for (const auto& e : config::entries)
+        for (int v : e.values) s += v;
+    return s;
+}
+
+int main() {
+    std::cout << "main\n";
+    for (const auto& c : commands) std::cout << c.name << '=' << c.op(7, 3) << ' ';
+    std::cout << '\n' << sizeof(commands) / sizeof(commands[0]) << ' ' << pair[1].name << ' ' << grid[2].x
+              << corners[2].y << corners[3].x << '\n';
+    for (const auto& e : config::entries) std::cout << e.key << ':' << e.values.size() << ' ';
+    std::cout << total() << '\n';
+    grid[1].x = 5;
+    config::entries[2].values.push_back(42);
+    std::cout << grid[1].x << ' ' << config::entries[2].values[0] << '\n';
+}
+)cpp");
+}
+
 TEST(views_filter) {
     like_gpp("views_filter",
              R"cpp(#include <generator>

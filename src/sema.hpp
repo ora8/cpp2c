@@ -290,6 +290,8 @@ struct GlobalVar {
     bool used = false;      // objects: only used ones are created
     bool prepared = false;  // objects: initialization already translated
     bool tls = false;       // `thread_local`
+    /// an object or an array of objects: constructed at the start of `main`
+    bool is_object() const { return ty.is_class() || (ty.is(TypeKind::Array) && ty.elem().is_class()); }
 };
 
 /// A value computed at compile time: an integer or a floating point number.
