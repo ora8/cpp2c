@@ -18,23 +18,26 @@ jobs:
     name: ${{ matrix.compiler }} ${{ matrix.build_type }}
     # cpp2c is C++23 (deducing this, std::expected, std::print): GCC 14 / Clang 19 or newer
     # (with libstdc++, `<expected>` needs Clang 19).
-    # Clang uses libstdc++ from the newest installed GCC, so g++-14 is installed for it too.
+    # The integration tests compare with the output of `g++`, which must know the library
+    # features cpp2c supports (`<generator>`, `views::concat`, `views::cache_latest`, …):
+    # GCC 16, from the official image (`g++` there; Debian's GCC 14 is the libstdc++ of Clang).
     runs-on: ubuntu-24.04
+    container: gcc:16
     strategy:
       fail-fast: false
       matrix:
         include:
           - compiler: gcc
-            cc: gcc-14
-            cxx: g++-14
+            cc: gcc
+            cxx: g++
             build_type: Release
           - compiler: clang
             cc: clang-19
             cxx: clang++-19
             build_type: Release
           - compiler: gcc
-            cc: gcc-14
-            cxx: g++-14
+            cc: gcc
+            cxx: g++
             build_type: Debug
     env:
       # CC also selects the C compiler that the integration tests use for the generated C code.
@@ -43,8 +46,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Ninja
-        run: sudo apt-get update && sudo apt-get install -y ninja-build g++-14 clang-19
+      - name: Install CMake, Ninja and Clang
+        run: apt-get update && apt-get install -y cmake ninja-build clang-19
 
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
@@ -61,16 +64,17 @@ jobs:
   sanitizers:
     name: gcc ASan + UBSan
     runs-on: ubuntu-24.04
+    container: gcc:16
     env:
-      CC: gcc-14
-      CXX: g++-14
+      CC: gcc
+      CXX: g++
       ASAN_OPTIONS: detect_leaks=1
       UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Ninja
-        run: sudo apt-get update && sudo apt-get install -y ninja-build g++-14
+      - name: Install CMake and Ninja
+        run: apt-get update && apt-get install -y cmake ninja-build
 
       - name: Configure
         run: >
@@ -85,6 +89,6 @@ jobs:
 
       - name: ref_count_ptr experiment
         run: |
-          g++-14 -std=c++23 -Wall -Wextra -Werror -fsanitize=address,undefined -Isrc \
+          g++ -std=c++23 -Wall -Wextra -Werror -fsanitize=address,undefined -Isrc \
             experiments/ref_count_ptr/test.cpp -o build/ref_count_ptr_test
           ./build/ref_count_ptr_test
