@@ -525,21 +525,33 @@ private:
 
     /// Replaces the parameters of an alias template in `t` (a value parameter where it is
     /// a template argument by itself, as `B` in `conditional<B, T, F>`).
-    static AType subst_alias(const AType& t, const std::map<std::string, TemplateArg>& b) {
+    /// A parameter pack (`packs`) replaces its expansion `Args...` by all its arguments.
+    static AType subst_alias(const AType& t, const std::map<std::string, TemplateArg>& b,
+                             const std::map<std::string, std::vector<TemplateArg>>& packs = {}) {
         if (t.kind == AType::TParam) {
             auto it = b.find(t.name);
             return it == b.end() || !it->second.is_type ? t : it->second.type;
         }
         AType r = t;
-        if (t.inner) r.inner = make_ref_count_ptr<const AType>(subst_alias(*t.inner, b));
-        for (auto& a : r.targs) {
+        if (t.inner) r.inner = make_ref_count_ptr<const AType>(subst_alias(*t.inner, b, packs));
+        std::vector<TemplateArg> targs;
+        for (const auto& x : r.targs) {
+            TemplateArg a = x;
+            if (a.pack_expand && a.is_type && a.type.kind == AType::TParam) {
+                if (auto it = packs.find(a.type.name); it != packs.end()) {
+                    targs.insert(targs.end(), it->second.begin(), it->second.end());
+                    continue;
+                }
+            }
             if (a.is_type) {
-                a.type = subst_alias(a.type, b);
+                a.type = subst_alias(a.type, b, packs);
             } else if (a.value && a.value->kind == EK::Name && !a.value->has_targs) {
                 auto it = b.find(a.value->s1);
                 if (it != b.end() && !it->second.is_type) a.value = it->second.value;
             }
+            targs.push_back(std::move(a));
         }
+        r.targs = std::move(targs);
         return r;
     }
 
@@ -1126,8 +1138,9 @@ private:
             Span nsp = span();
             std::string n = ident();
             expect(P::Assign);
-            for (const auto& p : params)
-                if (p.is_pack) fail("alias templates with parameter packs are not supported", p.span);
+            for (size_t i = 0; i + 1 < params.size(); ++i)
+                if (params[i].is_pack)
+                    fail("only the last parameter of an alias template can be a pack", params[i].span);
             if (explicit_spec) fail("alias templates cannot be specialized", sp);
             using_alias(n, std::move(params), nsp);
             tparams_.pop_back();
@@ -1678,11 +1691,24 @@ private:
             } else {
                 if (!at(P::Lt)) error("alias template `" + an + "` needs template arguments");
                 auto args = template_args();
-                if (args.size() > a.tparams.size())
+                bool pack = a.tparams.back().is_pack;
+                if (args.size() > a.tparams.size() && !pack)
                     fail("wrong number of template arguments for `" + an + "`", asp);
                 std::map<std::string, TemplateArg> b;
+                std::map<std::string, std::vector<TemplateArg>> packs;
                 for (size_t i = 0; i < a.tparams.size(); ++i) {
                     const TemplateParam& tp = a.tparams[i];
+                    if (tp.is_pack) {  // `Args...`: all further arguments
+                        std::vector<TemplateArg>& rest = packs[tp.name];
+                        for (size_t j = i; j < args.size(); ++j) {
+                            if (args[j].is_type != tp.is_type)
+                                fail("`" + an + "`: argument " + std::to_string(j + 1) + " must be a " +
+                                         (tp.is_type ? "type" : "constant"),
+                                     asp);
+                            rest.push_back(args[j]);
+                        }
+                        break;
+                    }
                     if (i >= args.size()) {
                         if (!tp.def) fail("wrong number of template arguments for `" + an + "`", asp);
                         TemplateArg d = *tp.def;  // a default may use the parameters before it
@@ -1696,7 +1722,7 @@ private:
                              asp);
                     b[tp.name] = args[i];
                 }
-                t = subst_alias(a.ty, b);
+                t = subst_alias(a.ty, b, packs);
             }
             vol = vol || t.vol;
             // `std::chrono::seconds::period`: a member type of the aliased instance
@@ -2028,7 +2054,7 @@ private:
             }
             p.ty = ty;
             p.konst = k;
-            if (eat(P::Assign)) p.def = assign();
+            if (eat(P::Assign)) p.def = assign_rhs();  // also `Comp comp = {}`
             out.push_back(std::move(p));
             if (!eat(P::Comma)) break;
         }

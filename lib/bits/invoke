@@ -1,0 +1,81 @@
+// `std::invoke`, `std::invoke_r`, `std::invoke_result`, `std::mem_fn` and `std::identity`
+// (<functional>): calling a function, a function object or a pointer to a member in one way.
+// Also used by the projections of the `std::ranges::` algorithms in <algorithm>.
+#pragma once
+
+#include <type_traits>
+
+/// `(obj.*pm)(args…)`, also through a pointer to the object
+template <typename M, typename O, typename... A>
+auto __invoke_method(M pm, O&& obj, A&&... args) {
+    if constexpr (__is_pointer(__remove_reference(O)))
+        return ((*obj).*pm)(std::forward<A>(args)...);
+    else
+        return (obj.*pm)(std::forward<A>(args)...);
+}
+/// `obj.*pm` (the member itself), also through a pointer to the object
+template <typename M, typename O>
+auto& __invoke_field(M pm, O&& obj) {
+    if constexpr (__is_pointer(__remove_reference(O)))
+        return (*obj).*pm;
+    else
+        return obj.*pm;
+}
+
+/// `std::invoke(pm, obj)` of a pointer to a data member: the member `obj.*pm` itself (a
+/// reference, as in C++), where `obj` is the object or a pointer to it
+template <typename F, typename O>
+    requires(__is_member_object_pointer(__remove_reference(F)))
+auto& invoke(F&& f, O&& obj) {
+    return __invoke_field(f, std::forward<O>(obj));
+}
+/// `std::invoke(f, args…)`: `f(args…)`; for a pointer to a method `(obj.*f)(rest…)`, where `obj`
+/// is the first argument (or a pointer to it). The result is a value.
+template <typename F, typename... Args>
+    requires(!__is_member_object_pointer(__remove_reference(F)))
+auto invoke(F&& f, Args&&... args) {
+    if constexpr (__is_member_function_pointer(__remove_reference(F)))
+        return __invoke_method(f, std::forward<Args>(args)...);
+    else
+        return f(std::forward<Args>(args)...);
+}
+
+/// `std::invoke_r<R>(f, args…)` (C++23): the result of `invoke` converted to `R`
+template <typename R, typename F, typename... Args>
+R invoke_r(F&& f, Args&&... args) {
+    if constexpr (__is_void(R))
+        invoke(std::forward<F>(f), std::forward<Args>(args)...);
+    else
+        return static_cast<R>(invoke(std::forward<F>(f), std::forward<Args>(args)...));
+}
+
+/// `std::invoke_result_t<F, Args…>`: the type of `std::invoke(f, args…)`
+template <typename F, typename... Args>
+struct invoke_result {
+    using type = decltype(invoke(__declval<F>(), __declval<Args>()...));
+};
+template <typename F, typename... Args>
+using invoke_result_t = typename invoke_result<F, Args...>::type;
+
+/// the function object of `std::mem_fn(pm)`: `f(obj, args…)` is `std::invoke(pm, obj, args…)`
+template <typename M>
+struct __mem_fn {
+    M pm;
+    template <typename O, typename... A>
+    auto operator()(O&& obj, A&&... args) const {
+        return invoke(pm, std::forward<O>(obj), std::forward<A>(args)...);
+    }
+};
+/// `std::mem_fn(&S::get)`: a function object that calls the method on its first argument
+template <typename M>
+__mem_fn<M> mem_fn(M pm) {
+    return __mem_fn<M>{pm};
+}
+
+/// `std::identity{}(x)` (C++20): `x` itself, the default projection of the `ranges::` algorithms
+struct identity {
+    template <typename T>
+    T&& operator()(T&& t) const {
+        return std::forward<T>(t);
+    }
+};

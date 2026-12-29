@@ -449,7 +449,10 @@ Variable templates must be constants with an initializer
 (`template <typename T> constexpr bool is_small = sizeof(T) <= 4;`). One of a class type is a
 global object per instantiation (`template <int N> const Scale times{N};`, then
 `times<3>(14)` calls its `operator()`; as `std::views::adjacent<3>`). Alias templates may take
-value parameters and default arguments. `std::boolalpha` and `std::noboolalpha` switch how
+value parameters, default arguments and a parameter pack as their last parameter
+(`template <typename... Ts> using Row = std::tuple<int, Ts...>;`). `{}` as the argument of a
+deduced parameter does not deduce it (as in C++): `template <typename C = Less> void f(C c = {})`
+called as `f({})` takes `Less`. `std::boolalpha` and `std::noboolalpha` switch how
 `bool` values are written to a stream (`std::cout`, `std::cerr`, string streams).
 
 Not supported: `is_const`, `is_volatile`, `void_t`, `integral_constant` with a dependent value
@@ -942,7 +945,15 @@ std::ranges::sort(v);
   `find_if(_not)`, `count(_if)`, `contains` (C++23), `all_of`/`any_of`/`none_of`,
   `for_each`, `copy(_if)`, `transform`, `fill`, `reverse`, `equal`, `is_sorted`,
   `min`/`max`, `min_element`/`max_element`, `lower_bound`/`upper_bound`, `binary_search`,
-  `next_permutation`, `iota` and `fold_left` (C++23); without projections.
+  `next_permutation`, `iota` and `fold_left` (C++23).
+- Projections (C++20): the algorithm compares or tests `std::invoke(proj, x)` instead of each
+  element, a pointer to a data member, a method or any callable: `std::ranges::sort(people, {},
+  &Person::age)`, `std::ranges::find(people, "Bo", &Person::name)`,
+  `std::ranges::max_element(v, {}, &P::score)`, `std::ranges::count_if(v, std::identity{},
+  &Task::done)`; `{}` is `ranges::less`. With `sort`, `stable_sort`, `is_sorted`, `find`,
+  `find_if(_not)`, `count(_if)`, `contains`, `all_of`/`any_of`/`none_of`, `for_each`, `copy_if`,
+  `transform`, `min`/`max`, `min_element`/`max_element`, `lower_bound`/`upper_bound` and
+  `binary_search`.
 - `<numeric>`: `accumulate`, `reduce`, `transform_reduce`, `inner_product`, `partial_sum`,
   `inclusive_scan`, `exclusive_scan`, `adjacent_difference`, `iota`, `gcd`, `lcm`, `midpoint`.
 - `<iterator>`: `distance`, `advance`, `next`, `prev`, `iter_swap`, `back_inserter`,
@@ -990,8 +1001,12 @@ static void _ZZ4mainENKUliE_clEi(struct _ZZ4mainEUliE_ *this, int x) { (*this->t
   calling an empty one ends the program like `std::bad_function_call`. It is ordinary C++ in
   `lib/functional`: type erasure with a virtual base class `__callable<R, Args...>`.
 - `std::plus`, `minus`, `multiplies`, `divides`, `modulus`, `negate`, `equal_to`, `not_equal_to`,
-  `less`, `greater`, `less_equal`, `greater_equal` (also as `std::plus<>`), `logical_and`/`or`/`not`,
-  `std::invoke(f, args...)`
+  `less`, `greater`, `less_equal`, `greater_equal` (also as `std::plus<>`), `logical_and`/`or`/`not`
+- `std::invoke(f, args...)` of functions, function objects, lambdas and pointers to members:
+  `std::invoke(&Person::older, ann, 2)` calls the method, also through a pointer to the object,
+  and `std::invoke(&Person::age, ann)` is the member itself (a reference, so `= 5` assigns);
+  `std::invoke_r<R>` (C++23), `std::invoke_result_t<F, Args...>`, `std::mem_fn(&Person::name)`
+  (a function object that calls or reads the member of its argument) and `std::identity` (C++20)
 - `std::ref(x)`, `std::cref(x)` (`reference_wrapper<T>`: `get()`, calling it)
 
 The language features underneath can be used directly as well: `operator()` for any class,
@@ -1441,7 +1456,8 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
 - constructors (overloadable, default arguments) with initializer lists; initialization in
   declaration order, as C++ requires; `explicit` constructors are not used for `T x = v;`
 - default arguments are evaluated in the scope of the function (`size_t n = npos` sees the
-  static members of its class, not the local variables of the caller)
+  static members of its class, not the local variables of the caller); `Style s = {}` makes a
+  value-initialized object
 - destructors: in reverse order at the end of a block, on `return`, `break` and `continue`;
   fields and base class after the destructor body
 - temporary objects, destroyed at the end of the full expression;
@@ -1642,8 +1658,8 @@ Not supported: the standard library apart from `<string>`, `<vector>`, `<initial
 `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
 `<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `views::iota`, `views::filter`, `views::transform`, `views::take`, `views::drop`, `views::reverse`, `views::enumerate`, `views::zip`, `views::zip_transform`, `views::chunk`, `views::slide`, `views::join`, `views::split`, `views::stride`, `views::adjacent<N>`, `views::pairwise`, `views::adjacent_transform<N>`, `views::pairwise_transform`, `views::cartesian_product`, `views::chunk_by`, `views::as_rvalue`, `views::as_const`, `views::elements<N>`, `views::keys`, `views::values`, `views::common`, `views::take_while`, `views::drop_while`, `views::counted`, `views::istream<T>`, `views::repeat`, `views::concat` (C++26), `views::cache_latest` (C++26), `views::as_input` (C++26), `ranges::less` etc. and `elements_of`), `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
 `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` (no views, …),
-`std::ostream_iterator`, the parallel algorithms (execution policies), projections of the
-`std::ranges::` algorithms, `std::shuffle` and `std::sample` (no `<random>`), the calendar and time zones of `<chrono>`,
+`std::ostream_iterator`, the parallel algorithms (execution policies), `std::invoke` with
+`std::reference_wrapper` or a smart pointer as the object, `std::shuffle` and `std::sample` (no `<random>`), the calendar and time zones of `<chrono>`,
 `thread_local` objects (classes) and `thread_local` with an initializer that is not constant,
 conversion of `std::reference_wrapper` to `T&` (use `get()`; thread arguments are unwrapped),
 `std::atomic<T>` and `atomic_ref<T>` for classes, `wait`/`notify` of atomics other than by spinning,
@@ -1653,8 +1669,7 @@ string literals with a suffix (`"abc"s`),
 `forward_as_tuple`, deduction from constructor templates (`std::tuple t;` for `tuple<>`),
 `visit` with more than one variant, the `overloaded` pattern (multiple inheritance),
 `auto C::*` parameters of generic lambdas, methods with `&`/`&&` qualifiers (also as pointers to
-members), pointers to members of anonymous unions, `std::invoke` and `std::mem_fn` with pointers
-to members, a function returning a function pointer
+members), pointers to members of anonymous unions, a function returning a function pointer
 declared without an alias (`int (*pick(char))(int)`), typedefs of function types
 (`typedef int Fn(int);`; `using Fn = int(int);` works), overloaded static methods as values,
 methods of partial specializations outside the class, forward declarations of

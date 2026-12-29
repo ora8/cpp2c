@@ -250,6 +250,11 @@ TEST(pointers_to_members) {
     expect(s + "int main() { int S::*p = &S::x; int k = 1; return k->*p; }",
            "`->*` needs a pointer to an object on its left, not `int`");
     expect("class S { int x = 0; };\nint main() { int S::*p = &S::x; }", "`S::x` is private");
+    const std::string f = "#include <functional>\n";
+    expect(f + s + "int main() { const S s; std::invoke(&S::f, s); }",
+           "`int (S::*)()` points to a method that is not `const`: it cannot be called on a `const` object "
+           "(in the instantiation of `__invoke_method<int (S::*)(), const S&>`)");
+    expect(f + s + "int main() { const S s; std::invoke(&S::x, s) = 5; }", "assignment to a `const` value");
     expect("struct S { int& r; };\nint main() { int& S::*p = &S::r; }",
            "there are no pointers to members of reference type");
     expect("struct S { int& r; };\nint main() { auto p = &S::r; }",

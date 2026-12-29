@@ -89,6 +89,19 @@ template <typename T>
 constexpr bool is_pointer_v = __is_pointer(T);
 
 template <typename T>
+struct is_member_pointer : bool_constant<__is_member_pointer(T)> {};
+template <typename T>
+constexpr bool is_member_pointer_v = __is_member_pointer(T);
+template <typename T>
+struct is_member_object_pointer : bool_constant<__is_member_object_pointer(T)> {};
+template <typename T>
+constexpr bool is_member_object_pointer_v = __is_member_object_pointer(T);
+template <typename T>
+struct is_member_function_pointer : bool_constant<__is_member_function_pointer(T)> {};
+template <typename T>
+constexpr bool is_member_function_pointer_v = __is_member_function_pointer(T);
+
+template <typename T>
 struct is_reference : bool_constant<__is_reference(T)> {};
 template <typename T>
 constexpr bool is_reference_v = __is_reference(T);

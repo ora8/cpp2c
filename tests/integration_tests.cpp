@@ -6835,6 +6835,158 @@ int main() {
 )cpp");
 }
 
+TEST(invoke_mem_fn_and_projections) {
+    // `std::invoke` of functions, function objects and pointers to members, `invoke_r`,
+    // `invoke_result_t`, `mem_fn`, `identity`, and projections of the `ranges::` algorithms
+    // (also changing elements through one, as `invoke` of a data member is a reference)
+    like_gpp("invoke_mem_fn_and_projections", R"cpp(#include <algorithm>
+#include <functional>
+#include <iostream>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+struct Person {
+    std::string name;
+    int age;
+    double score;
+    int birth_year() const { return 2025 - age; }
+    bool adult() const { return age >= 18; }
+    void older(int years) { age += years; }
+};
+
+int twice(int x) { return 2 * x; }
+struct Adder {
+    int k;
+    int operator()(int x) const { return x + k; }
+};
+
+int main() {
+    // std::invoke on everything callable
+    Person ann{"Ann", 30, 7.5};
+    Person* pa = &ann;
+    std::cout << std::invoke(twice, 4) << ' ' << std::invoke(Adder{10}, 5) << ' '
+              << std::invoke([](int a, int b) { return a * b; }, 6, 7) << '\n';
+    std::cout << std::invoke(&Person::age, ann) << ' ' << std::invoke(&Person::name, pa) << ' '
+              << std::invoke(&Person::birth_year, ann) << ' ' << std::invoke(&Person::adult, pa) << '\n';
+    std::invoke(&Person::older, ann, 2);
+    std::invoke(&Person::older, pa, 1);
+    std::cout << ann.age << ' ' << std::invoke_r<double>(twice, 3) / 4 << '\n';
+    std::invoke_result_t<decltype(&Person::birth_year), Person&> year = 1999;
+    std::invoke_result_t<Adder, int> sum = 3;
+    std::cout << year << sum << ' ' << std::is_member_function_pointer_v<decltype(&Person::older)>
+              << std::is_member_object_pointer_v<decltype(&Person::age)> << std::is_member_pointer_v<int>
+              << '\n';
+
+    // std::mem_fn
+    auto get_name = std::mem_fn(&Person::name);
+    auto grow = std::mem_fn(&Person::older);
+    grow(ann, 10);
+    std::cout << get_name(ann) << ' ' << ann.age << '\n';
+
+    std::vector<Person> people{{"Cy", 41, 6.0}, {"Al", 12, 9.5}, {"Bo", 25, 6.0}, {"Di", 17, 8.0}};
+    std::vector<std::string> names;
+    std::transform(people.begin(), people.end(), std::back_inserter(names), std::mem_fn(&Person::name));
+    for (const auto& n : names) std::cout << n << ' ';
+    std::cout << std::count_if(people.begin(), people.end(), std::mem_fn(&Person::adult)) << '\n';
+
+    // projections of the ranges algorithms
+    std::ranges::sort(people, {}, &Person::age);
+    for (const auto& p : people) std::cout << p.name << ' ';
+    std::ranges::sort(people, std::ranges::greater{}, &Person::name);
+    for (const auto& p : people) std::cout << p.name << ' ';
+    std::ranges::stable_sort(people, {}, &Person::score);
+    for (const auto& p : people) std::cout << p.name << ' ';
+    std::ranges::sort(people, {}, &Person::birth_year);
+    for (const auto& p : people) std::cout << p.name << ' ';
+    std::cout << '\n';
+
+    auto it = std::ranges::find(people, "Bo", &Person::name);
+    std::cout << it->age << ' ' << (std::ranges::find(people, 99, &Person::age) == people.end()) << ' ';
+    std::cout << std::ranges::find_if(people, [](int a) { return a > 20; }, &Person::age)->name << ' ';
+    std::cout << std::ranges::count(people, 6.0, &Person::score) << ' '
+              << std::ranges::count_if(people, std::identity{}, &Person::adult) << ' '
+              << std::ranges::contains(people, 17, &Person::age) << ' '
+              << std::ranges::all_of(people, [](double s) { return s > 5; }, &Person::score) << ' '
+              << std::ranges::any_of(people, [](const std::string& n) { return n == "Al"; }, &Person::name)
+              << std::ranges::none_of(people, std::identity{}, &Person::adult) << '\n';
+    std::cout << std::ranges::max_element(people, {}, &Person::score)->name << ' '
+              << std::ranges::min_element(people, {}, &Person::age)->name << ' '
+              << std::ranges::max(people, {}, &Person::age).name << ' '
+              << std::ranges::min(people, std::ranges::less{}, [](const Person& p) { return p.name.size() + p.age; }).name
+              << ' ' << std::ranges::max(std::vector<int>{3, 9, 2}, std::ranges::greater{}) << '\n';
+
+    std::ranges::sort(people, {}, &Person::age);
+    std::cout << std::ranges::is_sorted(people, {}, &Person::age) << std::ranges::is_sorted(people, {}, &Person::name)
+              << ' ' << std::ranges::lower_bound(people, 20, {}, &Person::age)->name << ' '
+              << std::ranges::upper_bound(people, 25, {}, &Person::age)->name << ' '
+              << std::ranges::binary_search(people, 17, {}, &Person::age)
+              << std::ranges::binary_search(people, 18, {}, &Person::age) << '\n';
+
+    std::vector<int> ages;
+    std::ranges::transform(people, std::back_inserter(ages), [](int a) { return a * 10; }, &Person::age);
+    std::vector<Person> adults;
+    std::ranges::copy_if(people, std::back_inserter(adults), std::identity{}, &Person::adult);
+    std::ranges::for_each(people, [](const std::string& n) { std::cout << n; }, &Person::name);
+    std::cout << ' ' << ages[3] << ' ' << adults.size() << '\n';
+    std::ranges::for_each(people, [](int& a) { a += 100; }, &Person::age);  // projected to a copy
+    std::ranges::for_each(people, [](Person& p) { p.age += 1; });
+    std::cout << people[0].age << '\n';
+}
+)cpp");
+}
+
+TEST(brace_default_arguments_and_alias_template_packs) {
+    // `= {}` as a default argument, `{}` for a template parameter (its default type), and alias
+    // templates with a parameter pack
+    like_gpp("brace_default_arguments_and_alias_template_packs", R"cpp(#include <functional>
+#include <iostream>
+#include <string>
+#include <tuple>
+#include <vector>
+
+struct Less {
+    template <class A, class B>
+    bool operator()(const A& a, const B& b) const { return a < b; }
+};
+struct Plain {
+    template <class T>
+    const T& operator()(const T& t) const { return t; }
+};
+struct Style {
+    std::string open = "[";
+    std::string close = "]";
+};
+
+// `= {}` as a default argument, and `{}` for a template parameter (its default type)
+template <typename T, typename C = Less, typename P = Plain>
+T smallest(const std::vector<T>& v, C comp = {}, P proj = {}) {
+    T best = v[0];
+    for (const T& x : v)
+        if (comp(proj(x), proj(best))) best = x;
+    return best;
+}
+std::string show(int x, Style s = {}) { return s.open + std::to_string(x) + s.close; }
+
+// alias templates with a parameter pack
+template <typename... Ts>
+using Row = std::tuple<int, Ts...>;
+template <typename F, typename... Args>
+using Result = std::invoke_result_t<F, Args...>;
+
+int main() {
+    std::vector<int> v{4, -7, 2};
+    std::cout << smallest(v) << ' ' << smallest(v, {}, [](int x) { return x * x; }) << ' '
+              << smallest(v, [](int a, int b) { return a > b; }) << '\n';
+    std::cout << show(5) << show(6, {"<", ">"}) << '\n';
+    Row<double, char> r{1, 2.5, 'x'};
+    Row<> only{7};
+    Result<Less, int, double> b = true;
+    std::cout << std::get<2>(r) << std::get<0>(only) << std::tuple_size_v<Row<int, int, int>> << b << '\n';
+}
+)cpp");
+}
+
 TEST(views_filter) {
     like_gpp("views_filter",
              R"cpp(#include <generator>

@@ -7,6 +7,7 @@
 // the new end), cpp2c uses libstdc++'s algorithms, so a program prints the same as with g++.
 #pragma once
 
+#include <bits/invoke>
 #include <bits/ranges_cmp>
 #include <cstddef>
 #include <initializer_list>
@@ -1510,6 +1511,164 @@ template <typename R, typename T, typename F>
 T fold_left(R&& r, T init, F f) {
     for (auto&& x : r) init = f(std::move(init), x);
     return init;
+}
+
+// ----- with a projection: `ranges::sort(people, {}, &Person::age)` -------------------------
+// The algorithm sees `std::invoke(proj, x)` instead of each element `x`: a function, a function
+// object or a pointer to a member. `{}` for the comparison is `ranges::less`.
+
+template <typename R, typename Pred, typename Proj>
+bool all_of(R&& r, Pred pred, Proj proj) {
+    for (auto&& x : r)
+        if (!invoke(pred, invoke(proj, x))) return false;
+    return true;
+}
+template <typename R, typename Pred, typename Proj>
+bool any_of(R&& r, Pred pred, Proj proj) {
+    for (auto&& x : r)
+        if (invoke(pred, invoke(proj, x))) return true;
+    return false;
+}
+template <typename R, typename Pred, typename Proj>
+bool none_of(R&& r, Pred pred, Proj proj) {
+    for (auto&& x : r)
+        if (invoke(pred, invoke(proj, x))) return false;
+    return true;
+}
+template <typename R, typename F, typename Proj>
+void for_each(R&& r, F f, Proj proj) {
+    for (auto&& x : r) invoke(f, invoke(proj, x));
+}
+template <typename R, typename T, typename Proj>
+long count(R&& r, const T& value, Proj proj) {
+    long n = 0;
+    for (auto&& x : r)
+        if (invoke(proj, x) == value) ++n;
+    return n;
+}
+template <typename R, typename Pred, typename Proj>
+long count_if(R&& r, Pred pred, Proj proj) {
+    long n = 0;
+    for (auto&& x : r)
+        if (invoke(pred, invoke(proj, x))) ++n;
+    return n;
+}
+template <typename R, typename T, typename Proj>
+bool contains(R&& r, const T& value, Proj proj) {
+    for (auto&& x : r)
+        if (invoke(proj, x) == value) return true;
+    return false;
+}
+template <typename R, typename T, typename Proj>
+auto find(R& r, const T& value, Proj proj) -> decltype(r.begin()) {
+    auto it = r.begin();
+    for (; it != r.end(); ++it)
+        if (invoke(proj, *it) == value) break;
+    return it;
+}
+template <typename R, typename Pred, typename Proj>
+auto find_if(R& r, Pred pred, Proj proj) -> decltype(r.begin()) {
+    auto it = r.begin();
+    for (; it != r.end(); ++it)
+        if (invoke(pred, invoke(proj, *it))) break;
+    return it;
+}
+template <typename R, typename Pred, typename Proj>
+auto find_if_not(R& r, Pred pred, Proj proj) -> decltype(r.begin()) {
+    auto it = r.begin();
+    for (; it != r.end(); ++it)
+        if (!invoke(pred, invoke(proj, *it))) break;
+    return it;
+}
+template <typename R, typename Out, typename Pred, typename Proj>
+Out copy_if(R&& r, Out result, Pred pred, Proj proj) {
+    for (auto&& x : r)
+        if (invoke(pred, invoke(proj, x))) {
+            *result = x;
+            ++result;
+        }
+    return result;
+}
+template <typename R, typename Out, typename F, typename Proj>
+Out transform(R&& r, Out result, F f, Proj proj) {
+    for (auto&& x : r) {
+        *result = invoke(f, invoke(proj, x));
+        ++result;
+    }
+    return result;
+}
+template <typename R, typename Comp = ranges::less, typename Proj>
+void sort(R& r, Comp comp, Proj proj) {
+    __alg_sort(r.begin(), r.end(), [&](const auto& a, const auto& b) { return invoke(comp, invoke(proj, a), invoke(proj, b)); });
+}
+template <typename R, typename Comp = ranges::less, typename Proj>
+void stable_sort(R& r, Comp comp, Proj proj) {
+    __alg_stable_sort(r.begin(), r.end(),
+                      [&](const auto& a, const auto& b) { return invoke(comp, invoke(proj, a), invoke(proj, b)); });
+}
+template <typename R, typename Comp = ranges::less, typename Proj>
+bool is_sorted(R& r, Comp comp, Proj proj) {
+    return __alg_is_sorted(r.begin(), r.end(),
+                           [&](const auto& a, const auto& b) { return invoke(comp, invoke(proj, a), invoke(proj, b)); });
+}
+template <typename R, typename Comp = ranges::less, typename Proj>
+auto min_element(R& r, Comp comp, Proj proj) -> decltype(r.begin()) {
+    return __alg_min_element(r.begin(), r.end(),
+                             [&](const auto& a, const auto& b) { return invoke(comp, invoke(proj, a), invoke(proj, b)); });
+}
+template <typename R, typename Comp = ranges::less, typename Proj>
+auto max_element(R& r, Comp comp, Proj proj) -> decltype(r.begin()) {
+    return __alg_max_element(r.begin(), r.end(),
+                             [&](const auto& a, const auto& b) { return invoke(comp, invoke(proj, a), invoke(proj, b)); });
+}
+/// the smallest element of a range by `comp` (a copy)
+template <typename R, typename Comp>
+auto min(R&& r, Comp comp) -> remove_cvref_t<decltype(*r.begin())> {
+    auto it = r.begin();
+    remove_cvref_t<decltype(*r.begin())> best = *it;
+    for (auto&& x : r)
+        if (invoke(comp, x, best)) best = x;
+    return best;
+}
+template <typename R, typename Comp = ranges::less, typename Proj>
+auto min(R&& r, Comp comp, Proj proj) -> remove_cvref_t<decltype(*r.begin())> {
+    auto it = r.begin();
+    remove_cvref_t<decltype(*r.begin())> best = *it;
+    for (auto&& x : r)
+        if (invoke(comp, invoke(proj, x), invoke(proj, best))) best = x;
+    return best;
+}
+/// the (first) largest element of a range by `comp` (a copy)
+template <typename R, typename Comp>
+auto max(R&& r, Comp comp) -> remove_cvref_t<decltype(*r.begin())> {
+    auto it = r.begin();
+    remove_cvref_t<decltype(*r.begin())> best = *it;
+    for (auto&& x : r)
+        if (invoke(comp, best, x)) best = x;
+    return best;
+}
+template <typename R, typename Comp = ranges::less, typename Proj>
+auto max(R&& r, Comp comp, Proj proj) -> remove_cvref_t<decltype(*r.begin())> {
+    auto it = r.begin();
+    remove_cvref_t<decltype(*r.begin())> best = *it;
+    for (auto&& x : r)
+        if (invoke(comp, invoke(proj, best), invoke(proj, x))) best = x;
+    return best;
+}
+template <typename R, typename T, typename Comp = ranges::less, typename Proj>
+auto lower_bound(R& r, const T& value, Comp comp, Proj proj) -> decltype(r.begin()) {
+    return __alg_lower_bound(r.begin(), r.end(), value,
+                             [&](const auto& x, const T& v) { return invoke(comp, invoke(proj, x), v); });
+}
+template <typename R, typename T, typename Comp = ranges::less, typename Proj>
+auto upper_bound(R& r, const T& value, Comp comp, Proj proj) -> decltype(r.begin()) {
+    return __alg_upper_bound(r.begin(), r.end(), value,
+                             [&](const T& v, const auto& x) { return invoke(comp, v, invoke(proj, x)); });
+}
+template <typename R, typename T, typename Comp = ranges::less, typename Proj>
+bool binary_search(R& r, const T& value, Comp comp, Proj proj) {
+    auto it = lower_bound(r, value, comp, proj);
+    return it != r.end() && !invoke(comp, value, invoke(proj, *it));
 }
 
 }  // namespace ranges

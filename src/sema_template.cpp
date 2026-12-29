@@ -1986,6 +1986,9 @@ std::optional<std::vector<TemplateValue>> Sema::deduce_args(
                 if (!deduce(pat.targs[0].type, x.e->ty, fixed, m, true)) return false;
             return true;
         }
+        // `{}` or `{a, b}` otherwise is no context for deduction (C++): a parameter `C comp` takes
+        // its type from elsewhere or from its default (`ranges::sort(v, {}, &P::age)`)
+        if (arg->kind == TKind::BraceArgs) return true;
         if (forwarding && is_forwarding_ref(pat) && !fixed.count(pat.inner->name) && arg->lvalue &&
             !arg->xvalue && !arg->ty.is(TypeKind::Array) && !arg->ty.is(TypeKind::Ref) &&
             !arg->ty.is(TypeKind::Ostream) && !arg->ty.is(TypeKind::Func) && !arg->ty.is_void())
@@ -2518,7 +2521,11 @@ bool Sema::trait_value(const Expr& e) {
     if (n == "__is_rvalue_reference") return t.is(TypeKind::Ref) && t.rvalue;
     if (n == "__is_fundamental")
         return t.is_void() || t.is(TypeKind::NullPtr) || (t.is_arith() && !t.is_enum());
-    if (n == "__is_scalar") return t.is_arith() || t.is(TypeKind::Ptr) || t.is(TypeKind::NullPtr);
+    if (n == "__is_scalar")
+        return t.is_arith() || t.is(TypeKind::Ptr) || t.is(TypeKind::NullPtr) || t.is_member_ptr();
+    if (n == "__is_member_pointer") return t.is_member_ptr();
+    if (n == "__is_member_object_pointer") return t.is_member_ptr() && !t.is_method_ptr();
+    if (n == "__is_member_function_pointer") return t.is_method_ptr();
     if (n == "__is_object") return !t.is_void() && !t.is(TypeKind::Ref) && !t.is(TypeKind::Func);
     if (n == "__is_polymorphic") return t.is_class() && classes_[t.cls].polymorphic;
     if (n == "__is_abstract") return t.is_class() && classes_[t.cls].is_abstract;

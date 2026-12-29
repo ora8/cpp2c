@@ -4,11 +4,12 @@
 // `std::function<R(Args...)>` uses type erasure, as the real library does: whatever is
 // stored (a lambda, a function object) is copied into a `__callable_impl<F, R, Args...>`
 // on the heap, and the `function` only knows its base class `__callable<R, Args...>`.
-// Calls go through the virtual `call`, copies through the virtual `clone`. (cpp2c has
-// no function pointers: a function name used as a value becomes a lambda that calls it.)
+// Calls go through the virtual `call`, copies through the virtual `clone`. `std::invoke`,
+// `std::mem_fn` and `std::identity` are in <bits/invoke>.
 #pragma once
 
 #include <bits/hash>
+#include <bits/invoke>
 #include <bits/ranges_cmp>
 #include <exception>
 
@@ -277,8 +278,3 @@ struct logical_not {
     bool operator()(const T& a) const { return !a; }
 };
 
-/// `std::invoke(f, args...)`: calls `f` (without member pointers, which cpp2c does not have)
-template <typename F, typename... Args>
-auto invoke(F f, Args... args) {
-    return f(args...);
-}
