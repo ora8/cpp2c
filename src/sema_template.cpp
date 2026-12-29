@@ -42,6 +42,29 @@ void tparam_names(const AType& t, std::set<std::string>& out) {
     }
 }
 
+/// `T&&` with `T` a template parameter: a forwarding reference (if `T` is the function template's)
+bool is_forwarding_ref(const AType& t) {
+    return t.kind == AType::Ref && t.rvalue && !t.konst && t.inner && t.inner->kind == AType::TParam &&
+           !t.inner->konst;
+}
+
+/// Does a forwarding reference `T&&` of the template get an lvalue reference for `T` (`T = int&`)?
+/// Then a template with `T&` or `const T&` is more specialized (C++ [temp.deduct.partial]).
+bool forwards_lvalue(const std::vector<ParamDecl>& ps, const std::vector<TemplateParam>& tps,
+                     const std::vector<TemplateValue>& vals) {
+    auto lref = [](const TemplateValue& v) {
+        return v.is_type && v.type.is(TypeKind::Ref) && !v.type.rvalue;
+    };
+    for (const ParamDecl& p : ps) {
+        if (!is_forwarding_ref(p.ty)) continue;
+        for (size_t i = 0; i < tps.size() && i < vals.size(); ++i) {
+            if (tps[i].name != p.ty.inner->name) continue;
+            if (lref(vals[i]) || std::ranges::any_of(vals[i].elems, lref)) return true;
+        }
+    }
+    return false;
+}
+
 /// Does a parameter `T&` (not `const T&`) of the template get a `const` type for `T`?
 bool const_through_ref(const std::vector<ParamDecl>& ps, const std::vector<TemplateParam>& tps,
                        const std::vector<TemplateValue>& vals) {
@@ -1738,6 +1761,7 @@ FnId Sema::instantiate_function(const std::string& name, size_t index, const std
     f.kind = FnKind::Free;
     f.span = fd.span;
     f.const_through_ref = const_through_ref(tdecl.params, tparams, vals);
+    f.forwards_lvalue = forwards_lvalue(tdecl.params, tparams, vals);
     try {
         f.params = resolve_params(fd.params);
         int ar = auto_return(fd.ret);
@@ -1854,10 +1878,9 @@ bool Sema::deduce(const AType& pattern, const Type& arg, const std::set<std::str
     }
 }
 
-std::optional<std::vector<TemplateValue>> Sema::deduce_args(const std::vector<ParamDecl>& fparams,
-                                                           const std::vector<TemplateParam>& params, bool has_targs,
-                                                           const std::vector<TemplateArg>& targs,
-                                                           const std::vector<TExprP>& args, Span span) {
+std::optional<std::vector<TemplateValue>> Sema::deduce_args(
+    const std::vector<ParamDecl>& fparams, const std::vector<TemplateParam>& params, bool has_targs,
+    const std::vector<TemplateArg>& targs, const std::vector<TExprP>& args, Span span, bool forwarding) {
     std::map<std::string, TemplateValue> b;
     std::set<std::string> fixed;
     bool ok = true;
@@ -1918,8 +1941,17 @@ std::optional<std::vector<TemplateValue>> Sema::deduce_args(const std::vector<Pa
         if (!arg->konst && !(arg->ty.is(TypeKind::Array) && arg->ty.konst)) return;
         if (auto it = m.find(el.name); it != m.end() && it->second.is_type) it->second.konst = true;
     };
+    // `T&&` (a forwarding reference) from an lvalue of type `A`: `T` is `A&` (C++), so the
+    // parameter is `A&` (reference collapsing); from an rvalue `T` is `A`
+    auto deduce_param = [&](const AType& pat, const TExprP& arg, std::map<std::string, TemplateValue>& m) {
+        if (forwarding && is_forwarding_ref(pat) && !fixed.count(pat.inner->name) && arg->lvalue &&
+            !arg->xvalue && !arg->ty.is(TypeKind::Array) && !arg->ty.is(TypeKind::Ref) &&
+            !arg->ty.is(TypeKind::Ostream) && !arg->ty.is(TypeKind::Func) && !arg->ty.is_void())
+            return deduce(*pat.inner, Type::ref(arg->ty, arg->konst), fixed, m, false);
+        return deduce(pat, arg->ty, fixed, m, true);
+    };
     for (size_t i = 0; i < args.size() && i < fixed_n && ok; ++i) {
-        ok = deduce(fparams[i].ty, args[i]->ty, fixed, b, true);
+        ok = deduce_param(fparams[i].ty, args[i], b);
         if (ok) const_lvalue(fparams[i].ty, args[i], b);
         if (ok) const_array(fparams[i].ty, args[i], b);
     }
@@ -1938,7 +1970,7 @@ std::optional<std::vector<TemplateValue>> Sema::deduce_args(const std::vector<Pa
             for (size_t i = fixed_n; i < args.size() && ok; ++i) {
                 std::map<std::string, TemplateValue> tmp = b;
                 tmp.erase(pn);
-                ok = deduce(fparams.back().ty, args[i]->ty, fixed, tmp, true) && tmp.count(pn);
+                ok = deduce_param(fparams.back().ty, args[i], tmp) && tmp.count(pn);
                 if (!ok) break;
                 const_lvalue(fparams.back().ty, args[i], tmp);
                 pack.elems.push_back(tmp[pn]);
@@ -2557,6 +2589,7 @@ FnId Sema::instantiate_member_template(ClassId c, size_t k, const std::vector<Te
     f.cls = c;
     f.self_class = c;
     f.const_through_ref = const_through_ref(mt.is_ctor ? mt.ctor->params : mt.func->params, *mt.params, vals);
+    f.forwards_lvalue = forwards_lvalue(mt.is_ctor ? mt.ctor->params : mt.func->params, *mt.params, vals);
     f.access = mt.access;
     f.span = mt.is_ctor ? mt.ctor->span : mt.func->span;
     try {
@@ -2625,9 +2658,10 @@ std::optional<std::vector<FnId>> Sema::method_candidates(ClassId cls, const std:
                 if (!constraint_ok(cons, *mt.params, *vals, template_display(name, *vals), span,
                                    &mt.func->params, c))
                     continue;
-                FnId f = instantiate_member_template(c, k, *vals, span);
-                funcs_[f].constraint_atoms = constraint_atoms(cons, *mt.params, *vals);
-                out.push_back(f);
+                auto f = try_member_template(c, k, *vals, span);
+                if (!f) continue;
+                funcs_[*f].constraint_atoms = constraint_atoms(cons, *mt.params, *vals);
+                out.push_back(*f);
             }
         }
         if (found) return out;  // name hiding: do not look at base classes anymore
@@ -2648,12 +2682,32 @@ std::vector<FnId> Sema::ctor_template_candidates(ClassId c, const std::vector<TE
             if (!constraint_ok(cons, *mt.params, *vals, template_display(classes_[c].name, *vals), span,
                                &mt.ctor->params, c))
                 continue;
-            FnId f = instantiate_member_template(c, k, *vals, span);
-            funcs_[f].constraint_atoms = constraint_atoms(cons, *mt.params, *vals);
-            out.push_back(f);
+            auto f = try_member_template(c, k, *vals, span);
+            if (!f) continue;
+            funcs_[*f].constraint_atoms = constraint_atoms(cons, *mt.params, *vals);
+            out.push_back(*f);
         }
     }
     return out;
+}
+
+/// SFINAE: an instance whose parameter or return type cannot be formed (`owning_view<R>` with
+/// `R = vector<int>&` for an lvalue) is no candidate. A class that fails to instantiate is
+/// still an error (see `failed_instances_`).
+std::optional<FnId> Sema::try_member_template(ClassId c, size_t k, const std::vector<TemplateValue>& vals,
+                                              Span span) {
+    size_t hard = failed_instances_;
+    std::string saved = constraint_failure_;
+    try {
+        return instantiate_member_template(c, k, vals, span);
+    } catch (const CompileError& e) {
+        rethrow_hard(hard);
+        constraint_failure_ = saved.empty()
+                                  ? "`" + classes_[c].name + "::" + classes_[c].member_templates[k].name +
+                                        "` is not possible: " + e.msg()
+                                  : saved;
+        return std::nullopt;
+    }
 }
 
 // ----- Specializations ---------------------------------------------------------
@@ -3120,7 +3174,8 @@ Type Sema::deduce_class(const AType& t, const std::vector<TExprP>& args, bool br
         score = 0;
         size_t hard = failed_instances_;
         try {
-            auto vals = deduce_args(fps, tps, false, {}, args, span);
+            // in a constructor, `T&&` of the class's `T` is no forwarding reference; in a guide it is
+            auto vals = deduce_args(fps, tps, false, {}, args, span, result != nullptr);
             if (!vals) return std::nullopt;
             if (constraint && !constraint_ok(constraint, tps, *vals, t.name, span)) return std::nullopt;
             Subst s = bind_params(tps, *vals);

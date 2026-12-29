@@ -230,13 +230,13 @@ public:
         ++size_;
     }
     template <typename... Args>
-    T& emplace_back(Args... args) {
-        push_back(T(args...));
+    T& emplace_back(Args&&... args) {
+        push_back(T(std::forward<Args>(args)...));
         return back();
     }
     template <typename... Args>
-    T& emplace_front(Args... args) {
-        push_front(T(args...));
+    T& emplace_front(Args&&... args) {
+        push_front(T(std::forward<Args>(args)...));
         return front();
     }
     void pop_back() {
@@ -259,8 +259,8 @@ public:
         return insert_moved(pos.i_, moved);
     }
     template <typename... Args>
-    iterator emplace(const_iterator pos, Args... args) {
-        T made(args...);
+    iterator emplace(const_iterator pos, Args&&... args) {
+        T made(std::forward<Args>(args)...);
         return insert_moved(pos.i_, made);
     }
     /// Removes the element at `pos`, moving the shorter side; returns the element after it.

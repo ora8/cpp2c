@@ -248,6 +248,8 @@ struct Func {
     bool builtin = false, variadic = false;
     bool from_template = false;  // instance of a function template
     bool from_variadic = false;  // ... of a variadic function template
+    bool forwards_lvalue = false;    // ... whose `T&&` parameter has `T = X&` (less specialized than
+                                     // one with `T&` or `const T&`)
     bool const_through_ref = false;  // ... whose `T&` parameter has `T = const X` (less specialized
                                      // than a template with `const T&`)
     bool auto_ret = false;       // return type `auto`: deduced from the first `return`
@@ -500,9 +502,13 @@ private:
     FnId instantiate_function(const std::string& name, size_t index, const std::vector<TemplateValue>& vals,
                               Span span);
     std::optional<std::vector<TemplateValue>> deduce_args(const std::vector<ast::ParamDecl>& fparams,
-                                                          const std::vector<ast::TemplateParam>& params, bool has_targs,
+                                                          const std::vector<ast::TemplateParam>& params,
+                                                          bool has_targs,
                                                           const std::vector<ast::TemplateArg>& targs,
-                                                          const std::vector<TExprP>& args, Span span);
+                                                          const std::vector<TExprP>& args, Span span,
+                                                          bool forwarding = true);
+    std::optional<FnId> try_member_template(ClassId c, size_t k, const std::vector<TemplateValue>& vals,
+                                            Span span);
     FnId instantiate_member_template(ClassId c, size_t k, const std::vector<TemplateValue>& vals, Span span);
     void attach_member_template_def(ClassId c, const ast::Item& item, const std::vector<ast::TemplateParam>& params);
     /// Methods and method instances with this name (name hiding as in `find_methods`).

@@ -3566,7 +3566,9 @@ private:
                 return e;
             }
         }
-        if (peek().is_ident() && is_template_name(peek().text) && peek(1).is_p(P::Lt)) {
+        // `std::forward<T>(x)` is built into cpp2c (sema): no declaration in the library
+        if (peek().is_ident() && (is_template_name(peek().text) || peek().text == "forward") &&
+            peek(1).is_p(P::Lt)) {
             size_t k = skip_angles(1);
             if (k && peek(k).is_p(P::LParen)) {
                 ExprP e = mk(EK::Name, sp);

@@ -5753,6 +5753,125 @@ int main() {
 )cpp");
 }
 
+TEST(forwarding_references) {
+    // `T&&` deduces `T = X&` for an lvalue (reference collapsing), `std::forward<T>` keeps the
+    // value category; `T&` and `const T&` are more specialized than `T&&` for lvalues
+    like_gpp("forwarding_references",
+             R"cpp(#include <iostream>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+struct Tracer {
+    std::string name;
+    Tracer(std::string n) : name(n) {}
+    Tracer(const Tracer& o) : name(o.name) { std::cout << "copy " << name << "\n"; }
+    Tracer(Tracer&& o) : name(std::move(o.name)) { std::cout << "move " << name << "\n"; o.name = "-"; }
+};
+
+void sink(const Tracer& t) { std::cout << "sink const& " << t.name << "\n"; }
+void sink(Tracer&& t) { std::cout << "sink && " << t.name << "\n"; }
+void kind(int&) { std::cout << "int&\n"; }
+void kind(const int&) { std::cout << "const int&\n"; }
+void kind(int&&) { std::cout << "int&&\n"; }
+
+template <typename T> void relay(T&& x) { sink(std::forward<T>(x)); }
+template <typename T> void show(T&& x) { kind(std::forward<T>(x)); std::cout << std::is_lvalue_reference_v<T> << std::is_reference_v<T> << "\n"; }
+template <typename... Args> void all(Args&&... args) { (kind(std::forward<Args>(args)), ...); }
+template <typename T> T keep(T&& x) { return std::forward<T>(x); }
+
+template <typename T> const char* which(T&) { return "T&"; }
+template <typename T> const char* which(T&&) { return "T&&"; }
+template <typename T> const char* cw(const T&) { return "const T&"; }
+template <typename T> const char* cw(T&&) { return "T&&"; }
+
+template <typename T> struct Holder {
+    T value;
+    template <typename U> void set(U&& u) { value = std::forward<U>(u); }
+};
+
+int main() {
+    Tracer a("a");
+    relay(a);
+    relay(Tracer("tmp"));
+    relay(std::move(a));
+    int i = 1; const int c = 2;
+    show(i); show(c); show(3); show(std::move(i));
+    all(i, c, 4);
+    int& r = keep(i); r = 7; std::cout << i << "\n";
+    std::cout << keep(5) << "\n";
+    std::cout << which(i) << " " << which(5) << " " << cw(i) << " " << cw(c) << " " << cw(5) << "\n";
+    Holder<std::string> h; std::string s = "lv"; h.set(s); std::cout << h.value << s << "\n"; h.set(std::string("rv")); std::cout << h.value << "\n";
+}
+)cpp");
+}
+
+TEST(perfect_forwarding_in_the_library) {
+    // `make_unique`, `make_shared`, `emplace_back`/`emplace_front`, `optional::emplace` forward
+    // their arguments: move-only ones, references to constructor parameters `T&`, rvalues to `T&&`
+    like_gpp("perfect_forwarding_in_the_library",
+             R"cpp(#include <iostream>
+#include <list>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+struct Node {
+    int value;
+    std::unique_ptr<Node> next;
+    Node(int v, std::unique_ptr<Node> n) : value(v), next(std::move(n)) {}
+};
+
+struct Counter {
+    int& target;
+    explicit Counter(int& t) : target(t) {}
+    void bump() { ++target; }
+};
+
+struct Named {
+    std::string name;
+    Named() : name("?") {}
+    Named(const std::string& n) : name(n) { std::cout << "from const& " << n << "\n"; }
+    Named(std::string&& n) : name(std::move(n)) { std::cout << "from && " << name << "\n"; }
+};
+
+template <typename F, typename... Args>
+auto call(F&& f, Args&&... args) { return std::forward<F>(f)(std::forward<Args>(args)...); }
+
+int main() {
+    auto tail = std::make_unique<Node>(2, std::unique_ptr<Node>());
+    auto head = std::make_unique<Node>(1, std::move(tail));
+    std::cout << head->value << head->next->value << (tail == nullptr) << "\n";
+
+    int hits = 0;
+    auto c = std::make_unique<Counter>(hits);
+    c->bump(); c->bump();
+    auto s = std::make_shared<Counter>(hits);
+    s->bump();
+    std::cout << hits << "\n";
+
+    std::string word = "lv";
+    std::vector<Named> v;
+    v.reserve(4);
+    v.emplace_back(word);
+    v.emplace_back(std::string("rv"));
+    std::list<Named> l;
+    l.emplace_back(word);
+    l.emplace_front(std::string("front"));
+    std::optional<Named> o;
+    o.emplace(word);
+    std::cout << v.size() << l.size() << o->name << word << "\n";
+
+    int x = 1;
+    call([](int& r) { r += 10; }, x);
+    std::cout << x << " " << call([](int a, int b) { return a * b; }, 6, 7) << "\n";
+}
+)cpp");
+}
+
 TEST(views_filter) {
     like_gpp("views_filter",
              R"cpp(#include <generator>

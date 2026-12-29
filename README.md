@@ -220,6 +220,13 @@ largest<double>(1, 2.5);    // explicit: → _Z7largestIdET_S0_S0_
 - `const` types as template arguments (`Ref<const int>`): `T*` and `T&` then point to `const`;
   `T&` deduces `T = const X` from a `const` lvalue; of two otherwise equal templates `f(const T&)`
   is preferred to `f(T&)` with such a `T`, as partial ordering does in C++
+- forwarding references: `template <typename T> void f(T&& x)` deduces `T = X&` from an lvalue
+  (`const X&` from a `const` one) and `T = X` from an rvalue, so the parameter is `X&` or `X&&`
+  (reference collapsing), also for packs (`Args&&... args`) and member templates; with
+  `std::forward<T>(x)` an argument keeps its value category (perfect forwarding). For an lvalue,
+  `f(T&)` and `f(const T&)` are preferred to `f(T&&)`, as partial ordering does in C++; in a
+  constructor of a class template, `T&&` of the class's `T` is no forwarding reference (C++17
+  class template argument deduction)
 - explicit arguments (`largest<double>(…)`), nested (`List<Pair<int, int>>`;
   `>>` is split correctly)
 - methods, constructors and static fields outside the class:
@@ -971,6 +978,10 @@ try {
 - rvalue references `T&&` (parameters, local variables, return types), reference collapsing;
   `std::move` and `std::forward<T>(x)`; a call returning `T&&` is an xvalue (it may be moved
   from), `decltype(r)` of `T&& r` is `T&&`
+- forwarding references `T&&` in templates (see [Templates](#templates)): `make_unique`,
+  `make_shared`, `emplace_back`/`emplace_front`/`emplace` and `optional::emplace` forward their
+  arguments, so they take move-only objects (`make_unique<Node>(1, std::move(next))`) and
+  references for constructor parameters `T&`, and pass rvalues on to `T&&`
 - move constructors and move assignment operators, user-defined or implicit (member-wise,
   also for aggregates); a user-declared move member deletes the implicit copy members, as in C++
 - overload resolution prefers `T&&` for temporaries and `std::move(x)`, `const T&` for lvalues;
@@ -1140,8 +1151,7 @@ changed before a `longjmp`. Programs without `throw` and `try` get none of this.
 
 Not supported: exception specifications other than `noexcept`, function-`try` blocks,
 `throw` inside an expression (only as a statement), `std::terminate`
-handlers, `std::nested_exception`; deduction of forwarding references (`template <typename T> f(T&& x)` deduces `T`
-as for `const T&`), so `make_unique`/`make_shared` take their arguments by value;
+handlers, `std::nested_exception`;
 `unique_ptr<T[]>`, custom deleters and `enable_shared_from_this`.
 
 ## Coroutines: `std::generator` (`<generator>`)

@@ -75,9 +75,9 @@ public:
     }
 
     template <typename... Args>
-    T& emplace(Args... args) {
+    T& emplace(Args&&... args) {
         reset();
-        new (&value_) T(args...);
+        new (&value_) T(std::forward<Args>(args)...);
         has_ = true;
         return value_;
     }

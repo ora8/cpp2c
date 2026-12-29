@@ -191,6 +191,16 @@ TEST(templates) {
     CHECK(ok("struct K { static int n; }; int main() { return 0; }"));
 }
 
+TEST(forwarding_references) {
+    // `T&&` from an lvalue deduces `T = int&`, from an rvalue `T = int`: they conflict
+    expect("template <typename T> void f(T&& a, T&& b) {}\nint main() { int x = 1; f(x, 1); }",
+           "no matching overload of `f` for (int, int)");
+    // in a constructor of a class template, `T&&` is no forwarding reference (no `Box<int&>`)
+    expect("template <typename T> struct Box { Box(T&& t) {} };\nint main() { int x = 1; Box b(x); }",
+           "the template arguments of `Box` cannot be deduced from (int)");
+    CHECK(ok("template <typename T> struct Box { Box(T&& t) {} };\nint main() { Box b(1); }"));
+}
+
 TEST(failed_class_instantiation_is_not_a_substitution_failure) {
     // `View<Vec>` has a field `Cache<int&>`: a reference is not allowed for a class with fields.
     // The instance fails after it was registered; where it is only tried (a candidate's return

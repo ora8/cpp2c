@@ -135,8 +135,8 @@ public:
         ++size_;
     }
     template <typename... Args>
-    T& emplace_back(Args... args) {
-        push_back(T(args...));
+    T& emplace_back(Args&&... args) {
+        push_back(T(std::forward<Args>(args)...));
         return data_[size_ - 1];
     }
     void pop_back() {

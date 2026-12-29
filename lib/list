@@ -195,12 +195,12 @@ public:
     void push_front(const T& value) { link(new __list_node<T>(value), head_->next); }
     void push_front(T&& value) { link(new __list_node<T>(std::move(value)), head_->next); }
     template <typename... Args>
-    T& emplace_back(Args... args) {
-        return node(link(new __list_node<T>(T(args...)), head_))->value;
+    T& emplace_back(Args&&... args) {
+        return node(link(new __list_node<T>(T(std::forward<Args>(args)...)), head_))->value;
     }
     template <typename... Args>
-    T& emplace_front(Args... args) {
-        return node(link(new __list_node<T>(T(args...)), head_->next))->value;
+    T& emplace_front(Args&&... args) {
+        return node(link(new __list_node<T>(T(std::forward<Args>(args)...)), head_->next))->value;
     }
     void pop_back() { erase(iterator(head_->prev)); }
     void pop_front() { erase(iterator(head_->next)); }
@@ -219,8 +219,8 @@ public:
         return first;
     }
     template <typename... Args>
-    iterator emplace(const_iterator pos, Args... args) {
-        return iterator(link(new __list_node<T>(T(args...)), pos.node_));
+    iterator emplace(const_iterator pos, Args&&... args) {
+        return iterator(link(new __list_node<T>(T(std::forward<Args>(args)...)), pos.node_));
     }
 
     /// Removes the element at `pos`; returns the iterator to the element after it.

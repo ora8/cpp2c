@@ -934,11 +934,13 @@ FnId Sema::pick(const std::vector<Scored>& cands, const std::string& what, const
                                                  : f.from_template && f.from_variadic;
                     if (in_level) pick_set.push_back(c.f);
                 }
-                // `f(T&)` with `T = const X` against `f(const T&)`: the latter is more specialized
-                if (level > 0 && pick_set.size() > 1) {
+                // `f(T&)` with `T = const X` against `f(const T&)`: the latter is more specialized;
+                // `f(T&&)` with `T = X&` against `f(T&)` or `f(const T&)`: the latter, too
+                for (bool Func::* less : {&Func::forwards_lvalue, &Func::const_through_ref}) {
+                    if (level == 0 || pick_set.size() < 2) break;
                     std::vector<FnId> specific;
                     for (FnId f : pick_set)
-                        if (!funcs_[f].const_through_ref) specific.push_back(f);
+                        if (!(funcs_[f].*less)) specific.push_back(f);
                     if (!specific.empty()) pick_set = std::move(specific);
                 }
                 if (pick_set.size() == 1) return pick_set[0];
