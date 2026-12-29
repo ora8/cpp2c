@@ -302,59 +302,147 @@ TExprP Sema::expr_lambda(const ast::Expr& e) {
     return x;
 }
 
-/// `std::function<void()> f = run;` or `apply(run)`: cpp2c has no function pointers, so a
-/// function used as a value becomes a lambda without captures that calls it:
-/// `[](A a) { return run(a); }` (one closure class per function).
+/// The type `R(Args...)` of a function (without its default arguments)
+Type Sema::function_type_of(FnId f) const {
+    std::vector<Type> ps;
+    for (const auto& p : funcs_[f].params) ps.push_back(p.ty);
+    return Type::func(funcs_[f].ret, std::move(ps));
+}
+
+/// A function used as a value: `apply(twice)`, `int (*f)(int) = twice;`, `std::function<…> g
+/// = twice;`. It becomes a pointer to the function, as in C++; an overloaded name stays an
+/// overload set until a conversion to a function pointer type chooses one.
 TExprP Sema::function_value(const std::string& q, Span span) {
     const std::vector<FnId>& fs = free_fns_.at(q);
-    if (fs.size() != 1) fail("the overloaded function `" + q + "` cannot be used as a value", span);
-    FnId f = fs[0];
-    auto it = function_values_.find(f);
-    if (it == function_values_.end()) {
-        ensure_return_type(f, span);
+    if (fs.size() == 1) return function_pointer(fs[0], span);
+    auto e = mk(TKind::Var, Type::func(Type::void_(), {}));
+    e->s = q;
+    return e;
+}
+
+/// `&f`: a pointer to the function `f` (`Var` with the C name of the function)
+TExprP Sema::function_pointer(FnId f, Span span) {
+    ensure_return_type(f, span);
+    const Func& fn = funcs_[f];
+    if (fn.is_deleted) fail("`" + fn.name + "` is deleted (`= delete`)", span);
+    if (!fn.is_defined()) fail("`" + fn.name + "` is declared but not defined", span);
+    if (fn.ret.is_void() && fn.auto_ret) fail("the return type of `" + fn.name + "` is not known yet", span);
+    funcs_[f].used = true;
+    auto e = mk(TKind::Var, Type::ptr(function_type_of(f), false));
+    e->s = fn.c_name;
+    e->fid = f;
+    return e;
+}
+
+/// The function of an overload set whose type is `fn` exactly (`int (*p)(double) = f;`)
+std::optional<FnId> Sema::pick_overload(const TExprP& set, const Type& fn) const {
+    auto it = free_fns_.find(set->s);
+    if (it == free_fns_.end()) return std::nullopt;
+    for (FnId f : it->second)
+        if (function_type_of(f) == fn) return f;
+    return std::nullopt;
+}
+
+/// Does the class (a lambda without captures) convert to a function pointer?
+bool Sema::converts_to_pointer(const Type& closure) const {
+    if (!closure.is_class()) return false;
+    const Class& k = classes_[closure.cls];
+    return k.is_closure && k.fields.empty() && !k.lambda_this;
+}
+
+/// `int (*f)(int) = [](int x) { … };`: the pointer to the closure's static member `_FUN`
+/// (named as in g++), which calls `operator()` on a closure of its own. A generic lambda is
+/// instantiated for the parameters of the pointer.
+TExprP Sema::lambda_to_pointer(const TExprP& e, const Type& to, Span span) {
+    if (!converts_to_pointer(e->ty))
+        fail("only a lambda without captures converts to a function pointer (`" + type_name(to) + "`)", span);
+    const ClassId c = e->ty.cls;
+    const Type& fn = to.elem();
+    std::optional<FnId> op;
+    for (FnId m : classes_[c].methods) {
+        if (funcs_[m].name != "operator()") continue;
+        ensure_return_type(m, span);
+        if (function_type_of(m) == fn) op = m;
+    }
+    if (!op) {  // `[](auto a, auto b) { … }`: the instance for these parameters
+        std::vector<TExprP> args;
+        for (const Type& p : *fn.params) {
+            auto a = mk(TKind::Var, p.unref());
+            a->lvalue = p.is(TypeKind::Ref) && !p.rvalue;
+            a->konst = p.is(TypeKind::Ref) && p.konst;
+            args.push_back(a);
+        }
+        if (auto ms = method_candidates(c, "operator()", args, false, {}, span)) {
+            for (FnId m : *ms) {
+                ensure_return_type(m, span);
+                if (function_type_of(m) == fn) op = m;
+            }
+        }
+    }
+    if (!op) {
+        fail("the lambda cannot be converted to `" + type_name(to) +
+                 "`: its parameters or its result are different",
+             span);
+    }
+    auto it = invokers_.find(*op);
+    if (it == invokers_.end()) {
         auto resolved = [](const Type& t) {
             ast::AType a = ast::AType::simple(ast::AType::Resolved);
             a.resolved = make_ref_count_ptr<const Type>(t);
             return a;
         };
-        auto node = [&](ast::EK kind) {
-            auto e = make_arena_unique<ast::Expr>();
-            e->kind = kind;
-            e->span = span;
-            return e;
+        auto node = [&](ast::EK kind, std::string s1 = {}) {
+            auto x = make_arena_unique<ast::Expr>();
+            x->kind = kind;
+            x->span = span;
+            x->s1 = std::move(s1);
+            return x;
         };
-        ast::Lambda l;
-        l.span = span;
-        l.fn.name.is_operator = true;
-        l.fn.name.name = "()";
-        l.fn.is_const = true;
-        l.fn.span = span;
+        auto& d = *invoker_decls_.emplace_back(std::make_unique<ast::FuncDecl>());
+        d.name.name = "_FUN";
+        d.is_static = true;
+        d.span = span;
+        d.ret = resolved(*fn.inner);
+        // { Closure __closure; return __closure(__a0, …); }
         ast::ExprP call = node(ast::EK::Call);
-        call->a = node(ast::EK::Name);
-        call->a->s1 = q;
-        for (size_t i = 0; i < funcs_[f].params.size(); ++i) {
+        call->a = node(ast::EK::Name, "__closure");
+        for (size_t i = 0; i < fn.params->size(); ++i) {
+            const Type& pt = (*fn.params)[i];
             ast::ParamDecl p;
-            p.name = "arg" + std::to_string(i);
-            p.ty = resolved(funcs_[f].params[i].ty);
+            p.name = "__a" + std::to_string(i);
+            p.ty = resolved(pt);
             p.span = span;
-            l.fn.params.push_back(std::move(p));
-            call->args.push_back(node(ast::EK::Name));
-            call->args.back()->s1 = "arg" + std::to_string(i);
+            d.params.push_back(std::move(p));
+            ast::ExprP arg = node(ast::EK::Name, "__a" + std::to_string(i));
+            if (pt.is_class() || (pt.is(TypeKind::Ref) && pt.rvalue)) {  // passed on as an rvalue
+                ast::ExprP mv = node(ast::EK::Call);
+                mv->a = node(ast::EK::Name, "move");
+                mv->args.push_back(std::move(arg));
+                arg = std::move(mv);
+            }
+            call->args.push_back(std::move(arg));
         }
-        const Type ret = funcs_[f].ret;
-        l.fn.ret = resolved(ret);
-        auto st = make_arena_unique<ast::Stmt>();
-        st->span = span;
-        st->kind = ret.is_void() ? ast::SK::Expr : ast::SK::Return;
-        st->e = std::move(call);
-        l.fn.body = std::make_unique<ast::Block>();
-        l.fn.body->span = span;
-        l.fn.body->stmts.push_back(std::move(st));
-        ast::ExprP e = node(ast::EK::Lambda);
-        e->lambda = make_ref_count_ptr<const ast::Lambda>(std::move(l));
-        it = function_values_.emplace(f, std::move(e)).first;
+        d.body = std::make_unique<ast::Block>();
+        d.body->span = span;
+        auto decl = make_arena_unique<ast::Stmt>();
+        decl->kind = ast::SK::Decl;
+        decl->span = span;
+        ast::VarDecl v;
+        v.name = "__closure";
+        v.ty = resolved(Type::class_(c));
+        v.span = span;
+        decl->decls.push_back(std::move(v));
+        d.body->stmts.push_back(std::move(decl));
+        auto ret = make_arena_unique<ast::Stmt>();
+        ret->span = span;
+        ret->kind = fn.inner->is_void() ? ast::SK::Expr : ast::SK::Return;
+        ret->e = std::move(call);
+        d.body->stmts.push_back(std::move(ret));
+        FnId inv = declare_method(c, d, Access::Public);
+        name_function(inv);
+        it = invokers_.emplace(*op, inv).first;
     }
-    return expr_lambda(*it->second);
+    return function_pointer(it->second, span);
 }
 
 }  // namespace cpp2c::sema

@@ -420,6 +420,10 @@ struct Sema::Mangler {
             case AType::Ptr:
             case AType::Ref:
             case AType::Array: return a.inner && depends(*a.inner);
+            case AType::Func:  // `R (*)(A)`
+                if (a.inner && depends(*a.inner)) return true;
+                return std::ranges::any_of(
+                    a.targs, [&](const TemplateArg& t) { return t.is_type && depends(t.type); });
             case AType::TemplateId:
                 for (const auto& t : a.targs) {
                     if (t.pack_expand) return false;  // as the concrete type
@@ -439,6 +443,13 @@ struct Sema::Mangler {
                 return std::string(a.rvalue ? "DO" : "DR") + (a.konst ? "K" : "") +
                        dkey(*a.inner, inner_of(ct));
             case AType::Array: return "DA" + array_len(a, ct) + "_" + dkey(*a.inner, inner_of(ct));
+            case AType::Func: {
+                std::string k = "DF" + dkey(*a.inner, ct ? ct->inner.get() : nullptr);
+                for (size_t i = 0; i < a.targs.size(); ++i)
+                    k += std::string(",") + (a.targs[i].pack_expand ? "Dp" : "") +
+                         dkey(a.targs[i].type, func_param(ct, i));
+                return k + "E";
+            }
             default: {  // TemplateId
                 std::string k = "DI" + (ct ? tkey(*ct) : std::string("?"));
                 for (size_t i = 0; i < a.targs.size(); ++i) {
@@ -453,6 +464,9 @@ struct Sema::Mangler {
         }
     }
 
+    static const Type* func_param(const Type* ct, size_t i) {
+        return ct && ct->is(TypeKind::Func) && i < ct->params->size() ? &(*ct->params)[i] : nullptr;
+    }
     static const Type* inner_of(const Type* ct) {
         return ct && (ct->is(TypeKind::Ptr) || ct->is(TypeKind::Ref) || ct->is(TypeKind::Array))
                    ? ct->inner.get()
@@ -483,6 +497,19 @@ struct Sema::Mangler {
             case AType::Ptr: o = "P" + dependent_pointee(a, inner_of(ct)); break;
             case AType::Ref: o = (a.rvalue ? "O" : "R") + dependent_pointee(a, inner_of(ct)); break;
             case AType::Array: o = "A" + array_len(a, ct) + "_" + dependent(*a.inner, inner_of(ct)); break;
+            case AType::Func: {  // `PFS0_T0_E` for `R (*)(A)`
+                o = "F" + dependent(*a.inner, ct ? ct->inner.get() : nullptr);
+                for (size_t i = 0; i < a.targs.size(); ++i) {
+                    const TemplateArg& t = a.targs[i];
+                    if (t.pack_expand)
+                        o += pack_expansion(t.type, nullptr);
+                    else
+                        o += dependent(t.type, func_param(ct, i));
+                }
+                if (a.targs.empty()) o += "v";
+                o += "E";
+                break;
+            }
             default: {  // `X<T>`: the template's name, then the arguments as written
                 std::vector<Step> steps;
                 bool std_root = false;
@@ -512,6 +539,15 @@ struct Sema::Mangler {
                 break;
             }
         }
+        add(key);
+        return o;
+    }
+
+    /// `Dp` and the pattern of a pack expansion (`Args...`): a substitution candidate of its own
+    std::string pack_expansion(const AType& a, const Type* ct) {
+        std::string key = "Dp" + dkey(a, ct), o;
+        if (lookup(key, o)) return o;
+        o = "Dp" + dependent(a, ct);
         add(key);
         return o;
     }
@@ -578,7 +614,7 @@ struct Sema::Mangler {
             for (const ParamDecl& p : *f.tmpl_params) {
                 if (p.is_pack) {
                     params +=
-                        "Dp" + dependent(p.ty, pack_len && j < f.params.size() ? &f.params[j].ty : nullptr);
+                        pack_expansion(p.ty, pack_len && j < f.params.size() ? &f.params[j].ty : nullptr);
                     j += pack_len;
                 } else if (j < f.params.size()) {
                     params += dependent(p.ty, &f.params[j].ty);

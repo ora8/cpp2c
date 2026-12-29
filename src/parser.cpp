@@ -539,8 +539,8 @@ private:
         auto [base, k0] = base_type(false);
         for (;;) {
             auto [ty, k] = declarator_type(base, k0);
-            if (at(P::LParen)) error("function pointer types are not supported");
             Span nsp = span();
+            if (at(P::LParen)) error("typedefs of function types are not supported (use a function pointer)");
             std::string name = ident();
             ty = array_suffix(ty);
             declare_alias(name, Alias{ty, k, {}}, nsp);
@@ -554,7 +554,8 @@ private:
     void using_alias(const std::string& name, std::vector<TemplateParam> tparams, Span sp) {
         auto [base, k0] = base_type(false);
         auto [ty, k] = declarator_type(base, k0);
-        if (at(P::LParen)) error("function types are not supported here");
+        no_declarator_name();
+        if (at(P::LParen)) ty = function_type(std::move(ty));  // `using Fn = int(int);`
         ty = array_suffix(ty);
         expect(P::Semi);
         declare_alias(name, Alias{ty, k, std::move(tparams)}, sp);
@@ -963,6 +964,7 @@ private:
                 a.is_type = true;
                 auto [base, k0] = base_type(false);
                 auto [t, k] = declarator_type(base, k0);
+                no_declarator_name();
                 a.type = std::move(t);
                 // `span<const int>`: a `const` type (for pointers and references `konst` is the target's)
                 if (k && a.type.kind != AType::Ptr && a.type.kind != AType::Ref) a.type.konst = true;
@@ -1207,8 +1209,23 @@ private:
         return bump().span;
     }
     std::string ident() {
+        if (declarator_name_) return take_declarator_name();
         if (!peek().is_ident()) error("identifier expected, found " + peek().describe());
         return std::string(bump().text);
+    }
+    /// The name of a function pointer that `declarator_type` read: `f` in `int (*f)(int)`
+    std::optional<std::string> declarator_name_;
+    std::string take_declarator_name() {
+        std::string n = std::move(*declarator_name_);
+        declarator_name_.reset();
+        return n;
+    }
+    /// After a type without a name (cast, template argument, `using X =`): no name may follow.
+    void no_declarator_name() {
+        if (declarator_name_) {
+            declarator_name_.reset();
+            error("a type without a name is expected here");
+        }
     }
     /// Simple name → qualified class name (innermost enclosing class first).
     std::optional<std::string> lookup_class(std::string_view n) const {
@@ -1464,6 +1481,10 @@ private:
 
     FnName fn_name() {
         FnName n;
+        if (declarator_name_) {
+            n.name = take_declarator_name();
+            return n;
+        }
         if (eat_kw(Kw::Operator)) {
             n.is_operator = true;
             const Token& t = bump();
@@ -1816,7 +1837,61 @@ private:
             t.rvalue = true;
             cur = false;
         }
+        if (at(P::LParen) && peek(1).is_p(P::Star) && paren_then_params())
+            return {pointer_declarator(t), false};
+        if (at(P::LParen) && peek(1).is_ident() && peek(2).is_p(P::ColonColon) && peek(3).is_p(P::Star))
+            error("pointers to members are not supported");  // `int (S::*pm)(int)`
         return {t, cur};
+    }
+
+    /// At `(`: is the matching `)` followed by `(` (as in `(*f)(int)`)?
+    bool paren_then_params(size_t from = 0) const {
+        int depth = 0;
+        for (size_t k = from;; ++k) {
+            const Token& t = peek(k);
+            if (t.kind == TokKind::Eof) return false;
+            if (t.is_p(P::LParen) || t.is_p(P::LBracket)) {
+                ++depth;
+            } else if (t.is_p(P::RParen) || t.is_p(P::RBracket)) {
+                if (--depth == 0) return t.is_p(P::RParen) && peek(k + 1).is_p(P::LParen);
+            }
+        }
+    }
+
+    /// The declarator of a function pointer after its return type `ret`: `(*f)(int)`,
+    /// `(*table[4])(int)`, `(*)(int)` (no name, as in a cast) or `(**pp)(int)`. The name is
+    /// left for the next `ident()`; an array inside the parentheses is an array of pointers.
+    AType pointer_declarator(AType ret) {
+        expect(P::LParen);
+        int stars = 0;
+        while (eat(P::Star)) {
+            bool c = false, v = false;
+            cv(c, v);  // `(* const f)(int)`: a constant pointer (a top-level `const`)
+            if (++stars > kMaxPointerLevels)
+                error("too many `*` (more than " + std::to_string(kMaxPointerLevels) +
+                      " levels of pointers)");
+        }
+        std::optional<std::string> name;
+        if (peek().is_ident() && !peek(1).is_p(P::ColonColon)) {
+            name = std::string(bump().text);
+        } else if (peek().is_ident()) {
+            error("pointers to members are not supported");
+        }
+        AType arr = array_suffix(AType::simple(AType::Void));
+        if (at(P::LParen))
+            error(
+                "a function that returns a function pointer needs a type alias here (`using F = int "
+                "(*)(int); F f(…)`)");
+        expect(P::RParen);
+        AType t = function_type(std::move(ret));
+        eat_kw(Kw::Noexcept);
+        declarator_name_ = std::move(name);
+        for (int i = 0; i < stars; ++i) t = AType::wrap(AType::Ptr, t, false);
+        if (arr.kind == AType::Array) {
+            arr.inner = make_ref_count_ptr<const AType>(std::move(t));
+            return arr;
+        }
+        return t;
     }
 
     AType array_suffix(AType ty) {
@@ -1856,7 +1931,13 @@ private:
             auto [base, k0] = base_type(false);
             auto [ty, k] = declarator_type(base, k0);
             p.is_pack = eat(P::Ellipsis);
-            if (at(P::LParen) && peek(1).is_p(P::Star)) error("pointers to arrays are not supported");
+            if (declarator_name_) {
+                p.name = take_declarator_name();
+                if (ty.kind == AType::Array)
+                    ty = AType::wrap(AType::Ptr, *ty.inner, false);  // `int (*fs[3])(int)`
+            } else if (at(P::LParen) && peek(1).is_p(P::Star)) {
+                error("pointers to arrays are not supported");
+            }
             if (at(P::LParen) && peek(1).is_p(P::Amp)) {  // `T (&a)[N]`: reference to an array
                 bump();
                 bump();
@@ -2485,9 +2566,14 @@ private:
             t.is_ident("alignas") || t.is_ident("extern") || t.is_ident("thread_local") ||
             (t.is_ident("decltype") && peek(1).is_p(P::LParen)) || constrained_auto())
             return true;
-        auto decl_follows = [](const Token& n) {
+        auto decl_follows_tok = [](const Token& n) {
             return n.is_ident() || n.is_p(P::Star) || n.is_p(P::Amp) || n.is_p(P::AndAnd) ||
                    n.is_kw(Kw::Const);
+        };
+        // also `Point (*make)(int)`: a function pointer (not a constructor call)
+        auto decl_follows = [&](size_t k) {
+            return decl_follows_tok(peek(k)) ||
+                   (peek(k).is_p(P::LParen) && peek(k + 1).is_p(P::Star) && paren_then_params(k));
         };
         // read `A::Unknown x;` as a declaration, so that the message fits
         auto unknown_nested = [&](size_t k) {
@@ -2495,14 +2581,14 @@ private:
         };
         if (is_class(t)) {
             size_t k = class_chain(0);
-            return decl_follows(peek(k)) || unknown_nested(k);
+            return decl_follows(k) || unknown_nested(k);
         }
-        if (is_type_param(t)) return decl_follows(peek(1));
-        if (is_enum(t)) return decl_follows(peek(1));
+        if (is_type_param(t)) return decl_follows(1);
+        if (is_enum(t)) return decl_follows(1);
         if (t.is_ident("enum")) return is_enum(peek(1));
         if (is_alias(t)) {
             size_t k = peek(1).is_p(P::Lt) ? skip_angles(1) : 1;
-            return k && decl_follows(peek(k));
+            return k && decl_follows(k);
         }
         if (is_class_template(t) && peek(1).is_p(P::Lt)) {
             size_t k = skip_angles(1);
@@ -2512,7 +2598,7 @@ private:
                 k += 2;
             }
             if (k && is_member_type(t, k)) k += 2;  // `remove_reference<int>::type x;`
-            return k && (decl_follows(peek(k)) || unknown_nested(k));
+            return k && (decl_follows(k) || unknown_nested(k));
         }
         if (t.is_ident("ostream")) return peek(1).is_p(P::Amp);
         // `Type name` – even for an unknown type, so that the message fits
@@ -3032,7 +3118,9 @@ private:
 
     AType cast_type() {
         auto [base, k0] = base_type(false);
-        return declarator_type(base, k0).first;
+        AType t = declarator_type(base, k0).first;
+        no_declarator_name();
+        return t;
     }
 
     ExprP unary() {

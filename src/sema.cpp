@@ -470,8 +470,7 @@ Type Sema::resolve_type(const ast::AType& t, Span span) {
         case ast::AType::Ptr: {
             Type it = resolve_type(*t.inner, span);
             if (it.is(TypeKind::Ref)) fail("pointers to references do not exist", span);
-            if (it.is(TypeKind::Func))
-                fail("function pointers are not supported (use `std::function`)", span);
+            if (it.is(TypeKind::Func)) return Type::ptr(it, false);  // `int (*)(int)`
             return Type::ptr(it, t.konst);
         }
         case ast::AType::Ref: {
@@ -597,7 +596,14 @@ std::string Sema::type_name(const Type& t) const {
         case TypeKind::Void: return "void";
         case TypeKind::Prim: return t.enm ? enums_[t.enm - 1].name : prim_name(t.prim);
         case TypeKind::Class: return classes_[t.cls].name;
-        case TypeKind::Ptr: return (t.konst ? "const " : "") + type_name(*t.inner) + "*";
+        case TypeKind::Ptr:
+            if (t.inner->is(TypeKind::Func)) {  // `int (*)(int)`
+                std::string s = type_name(*t.inner->inner) + " (*)(";
+                for (size_t i = 0; i < t.inner->params->size(); ++i)
+                    s += (i ? ", " : "") + type_name((*t.inner->params)[i]);
+                return s + ")";
+            }
+            return (t.konst ? "const " : "") + type_name(*t.inner) + "*";
         case TypeKind::Ref: return (t.konst ? "const " : "") + type_name(*t.inner) + (t.rvalue ? "&&" : "&");
         case TypeKind::Array: return type_name(*t.inner) + "[" + std::to_string(t.len) + "]";
         case TypeKind::Ostream: return "std::ostream";
@@ -1735,6 +1741,7 @@ TExprP Sema::constant_init(const Type& ty, const ast::Init* init, bool konst, Sp
     /// Is the (converted) initializer made of literals and arithmetic only?
     struct IsConst : TExprVisitor<bool> {
         bool texpr_lit(const TExprP&) { return true; }
+        bool texpr_var(const TExprP& x) { return x->fid && x->ty.is_fn_ptr(); }  // a function's address
         bool texpr_unary(const TExprP& x) { return visit_texpr(x->a); }
         bool texpr_cast(const TExprP& x) { return visit_texpr(x->a); }
         bool texpr_binary(const TExprP& x) { return visit_texpr(x->a) && visit_texpr(x->b); }

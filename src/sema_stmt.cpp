@@ -896,6 +896,12 @@ void Sema::var_decl_one(const ast::VarDecl& d, std::vector<TStmt>& out) {
         TExprP v = expr(single("`auto`"));
         if (!d.bindings.empty()) no_array_binding(v, span);
         Type ty = v->ty;
+        if (is_overload_set(v))
+            fail("`" + v->s +
+                     "` is overloaded: the type of the pointer is needed to choose one (as in `int (*p)(int) "
+                     "= " +
+                     v->s + ";`)",
+                 span);
         if (ty.is_void() || ty.is(TypeKind::NullPtr) || ty.is(TypeKind::Ostream)) {
             fail("type cannot be deduced here", span);
         }

@@ -896,7 +896,18 @@ private:
     std::map<std::string, Local> lambda_statics_;  // for the next closure class
     /// A function name used as a value: a lambda without captures that calls it.
     TExprP function_value(const std::string& q, Span span);
-    std::map<FnId, ast::ExprP> function_values_;
+    TExprP function_pointer(FnId f, Span span);
+    Type function_type_of(FnId f) const;
+    /// An overloaded function used as a value (an expression of function type whose `s` is
+    /// the qualified name): becomes a pointer only through a conversion to a pointer type.
+    static bool is_overload_set(const TExprP& e) { return e->kind == TKind::Var && e->ty.is(TypeKind::Func); }
+    std::optional<FnId> pick_overload(const TExprP& set, const Type& fn) const;
+    TExprP call_pointer(const TExprP& fp, const std::vector<TExprP>& args, Span span);
+    /// A lambda without captures as a function pointer (through its static member `_FUN`)
+    TExprP lambda_to_pointer(const TExprP& e, const Type& to, Span span);
+    bool converts_to_pointer(const Type& closure) const;
+    std::deque<std::unique_ptr<ast::FuncDecl>> invoker_decls_;  // the `_FUN`s (their AST)
+    std::map<FnId, FnId> invokers_;                             // `operator()` → its `_FUN`
     bool static_objects_ = false;  // static local objects with a destructor exist
     void ref_decl(const ast::VarDecl& d, const Type& t, bool c, std::vector<TStmt>& out, bool rvalue = false);
     void bind_ref(const std::string& name, const Type& t, bool c, const TExprP& v, Span span, Span espan,

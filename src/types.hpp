@@ -95,7 +95,8 @@ struct Type {
         t.kind = TypeKind::Ostream;
         return t;
     }
-    /// Function type `R(Args...)`; only used as a template argument (`std::function<int(int)>`).
+    /// Function type `R(Args...)`: a template argument (`std::function<int(int)>`) or what a
+    /// function pointer points to (`int (*)(int)`); there are no objects of it.
     static Type func(Type ret, std::vector<Type> params) {
         Type t;
         t.kind = TypeKind::Func;
@@ -118,6 +119,8 @@ struct Type {
     bool is_pointer() const { return kind == TypeKind::Ptr || kind == TypeKind::NullPtr; }
     bool is_scalar() const { return is_arith() || is_pointer(); }
     bool is_class() const { return kind == TypeKind::Class; }
+    /// A function pointer `R (*)(Args...)`
+    bool is_fn_ptr() const { return kind == TypeKind::Ptr && inner->kind == TypeKind::Func; }
     bool is_prim(Prim p) const { return kind == TypeKind::Prim && prim == p && enm == 0; }
     bool is_enum() const { return kind == TypeKind::Prim && enm != 0; }
     /// An enumeration as its underlying type.

@@ -999,10 +999,38 @@ function types such as `int(int, double)` as template arguments (also in partial
 specializations: `template <typename R, typename... A> class K<R(A...)>`), reference fields, and
 conversion through a constructor template (a lambda is passed where a `std::function` is expected).
 
-A function name used as a value (`std::function<int(int)> f = twice;`, `apply(twice, 5)`)
-becomes a lambda without captures that calls the function (`[](int a) { return twice(a); }`);
-overloaded functions cannot be used this way. Not supported: function pointer types, capturing
-`*this`, arrays or parameter packs.
+Not supported in lambdas: capturing `*this`, arrays or parameter packs.
+
+### Function pointers
+
+```cpp
+using BinaryOp = int (*)(int, int);
+struct Command { const char* name; BinaryOp op; };
+Command commands[] = {{"add", add}, {"mul", &mul}, {"max", [](int a, int b) { return a > b ? a : b; }}};
+for (const auto& c : commands) std::cout << c.name << ' ' << c.op(6, 3) << '\n';
+std::sort(people.begin(), people.end(), by_age);
+```
+
+- Declarations as in C: `int (*f)(int)`, arrays of them (`void (*table[4])()`), pointers to
+  them, fields, parameters, globals, `using F = int (*)(int);`, `using Fn = int(int);` with
+  `Fn*`, and `typedef int (*F)(int);`. A function that returns a function pointer needs an alias
+  for its return type (`F pick(char c)`).
+- A function's name, `&f` and a static method (`Point::make`, `&Point::make`) are pointers.
+  Calls: `f(x)`, `(*f)(x)`, `table[i](x)`, `obj.callback(x)`. Comparison with `==`/`!=` and with
+  `nullptr`, `if (f)`, `!f`; `std::cout << f` prints `1`, as in C++.
+- An overloaded function is chosen by the type the pointer needs: `double (*h)(double) = half;`.
+  Without one (`auto p = half;`) it is an error.
+- A lambda without captures converts to a function pointer, also a generic lambda for the
+  parameters of the pointer and `+[](int x) { … }`. As in g++, the pointer is to the closure's
+  static member `_FUN`, which calls `operator()`.
+- Templates deduce from them: `F` in `call(F f)` becomes `int (*)(int)`, and `R (*f)(A)` or
+  `R (*f)(Args...)` deduce the result and the parameters. Library algorithms and
+  `std::function` accept them.
+
+In C a function pointer has the C signature of the function: objects and references become
+pointers and an object result comes through `_ret`, as for the definition. `int (*f)(int)`
+stays `int (*f)(int)`; a `std::string (*)(const std::string&)` is
+`void (*)(struct _ZSt6string *, struct _ZSt6string *)`.
 
 ## Move semantics, `<memory>`, `<optional>` and exceptions
 
@@ -1449,6 +1477,7 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
 | class as a return value       | extra parameter `_ret`, the object is constructed there        |
 | `std::cout << x`              | `fprintf(stdout, "%d", x)`                                     |
 | `new K(1)` / `delete p`       | `cpp_new(sizeof(struct _Z1K))` + `_ZN1KC1Ei` / destructor + `free` |
+| `int (*f)(int) = twice;`      | `int (*f)(int) = _Z5twicei;`, of a lambda: `_ZZ4mainENUliE_4_FUNEi` |
 | `typeid(int)` / `typeid(*p)`  | the object `_ZTIi = {"i"}` / `(*cpp_typeid__Z1K(p))`, from `p->_vptr->_ti` |
 | `Stack<int>`                 | its own struct `struct _Z5StackIiE` with its own methods      |
 | `largest<double>(…)`        | its own function `_Z7largestIdET_S0_S0_`                     |
@@ -1584,14 +1613,17 @@ static local objects are not initialized thread-safely,
 string literals with a suffix (`"abc"s`),
 `forward_as_tuple`, deduction from constructor templates (`std::tuple t;` for `tuple<>`),
 `visit` with more than one variant, the `overloaded` pattern (multiple inheritance),
-function pointer types,
+pointers to members (`&S::method`, `int (S::*)()`), a function returning a function pointer
+declared without an alias (`int (*pick(char))(int)`), typedefs of function types
+(`typedef int Fn(int);`; `using Fn = int(int);` works), overloaded static methods as values,
+arrays of objects at namespace scope (`Command table[] = {…};` outside a function),
 methods of partial specializations outside the class, forward declarations of
 specializations, several packs in one function template, the general comma operator
 (only in fold expressions), member class templates (`layout_right::mapping` of `<mdspan>` is
 replaced by the compiler), specializations of member templates,
 methods of nested classes of a class template outside the class,
 multiple and virtual inheritance,
-`decltype(auto)`, function pointer typedefs, enums inside functions or
+`decltype(auto)`, enums inside functions or
 class templates, forward-declared enums, the limits of exceptions and move semantics listed above,
 several conversion operators in one class (apart from `operator bool`), conversion operators to
 classes and references, pointers to arrays (references to arrays

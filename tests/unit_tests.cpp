@@ -548,4 +548,27 @@ int main() {
     }
 }
 
+TEST(codegen_function_pointers) {
+    // C declarations of function pointers and the names g++ gives (checked with `nm`)
+    const std::string c = compile(R"(int twice(int x) { return 2 * x; }
+int add(int a, int b) { return a + b; }
+using UnaryOp = int (*)(int);
+UnaryOp pick(char c) { return c == 't' ? twice : nullptr; }
+int apply(UnaryOp f, int v) { return f(v); }
+template <typename R, typename A> R call_with(R (*f)(A), A a) { return f(a); }
+template <typename R, typename... A> R run(R (*f)(A...), A... a) { return f(a...); }
+template <typename F> int call_generic(F f) { return f(10); }
+int main() {
+    int (*table[2])(int) = {twice, [](int x) { return x + 1; }};
+    int (*g)(int, int) = add;
+    return apply(twice, 1) + pick('t')(2) + table[1](3) + call_with(twice, 4) + run(add, 1, 2) + call_generic(twice) + g(1, 2);
+})");
+    for (const char* text :
+         {"int (*table[2])(int)", "int (*g)(int, int) = _Z3addii", "int (*_Z4pickc(char c))(int)",
+          "_Z5applyPFiiEi", "_Z9call_withIiiET_PFS0_T0_ES1_", "_Z3runIiJiiEET_PFS0_DpT0_ES2_",
+          "_Z12call_genericIPFiiEEiT_", "_ZZ4mainENUliE_4_FUNEi"}) {
+        if (c.find(text) == std::string::npos) throw test::Failure{std::string("  missing: ") + text};
+    }
+}
+
 TEST_MAIN

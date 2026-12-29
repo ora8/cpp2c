@@ -1145,6 +1145,28 @@ private:
                 break;
             case TypeKind::Ostream: out = "FILE *"; space = false; break;
             case TypeKind::NullPtr: out = "void *"; space = false; break;
+            case TypeKind::Func: {
+                // `int (*f)(int)`: the C signature of a function (as its definition: objects
+                // and references as pointers, an object result through `_ret`)
+                const Type& r = *b->inner;
+                std::string ps;
+                auto add = [&](const Type& t) { ps += (ps.empty() ? "" : ", ") + cty(t); };
+                if (r.is_class()) add(Type::ptr(r, false));
+                for (const Type& p : *b->params) {
+                    if (p.is(TypeKind::Ref))
+                        add(p.elem().is(TypeKind::Ostream) ? Type::ostream() : Type::ptr(p.elem(), false));
+                    else if (p.is_class())
+                        add(Type::ptr(p, false));
+                    else
+                        add(p);
+                }
+                Type ret =
+                    r.is_class() ? Type::void_()
+                    : r.is(TypeKind::Ref)
+                        ? (r.elem().is(TypeKind::Ostream) ? Type::ostream() : Type::ptr(r.elem(), false))
+                        : r;
+                return decl(ret, "(" + d + ")(" + (ps.empty() ? "void" : ps) + ")");
+            }
             default: return "?";
         }
         if (space && !d.empty()) out += ' ';
@@ -1237,6 +1259,17 @@ private:
                      name + "\"};");
         }
 
+        out_ += "\n/* ---- Functions ---- */\n";
+        // Every function header is needed twice (prototype and definition),
+        // but is assembled only once. The prototypes come before the variables: a
+        // variable may hold the address of a function (`int (*f)(int) = twice;`).
+        std::vector<std::string> headers;
+        headers.reserve(p_.functions.size());
+        for (const auto& f : p_.functions) {
+            headers.push_back(header(f));
+            if (!f.is_main) line(headers.back() + ";");
+        }
+
         if (!p_.globals.empty()) {
             out_ += "\n/* ---- Global and static variables ---- */\n";
             for (const auto& g : p_.globals) {
@@ -1247,16 +1280,6 @@ private:
                 else
                     line(st + d + ";");
             }
-        }
-
-        out_ += "\n/* ---- Functions ---- */\n";
-        // Every function header is needed twice (prototype and definition),
-        // but is assembled only once.
-        std::vector<std::string> headers;
-        headers.reserve(p_.functions.size());
-        for (const auto& f : p_.functions) {
-            headers.push_back(header(f));
-            if (!f.is_main) line(headers.back() + ";");
         }
         if (p_.exceptions || p_.statics) exception_tables();
 
@@ -2311,7 +2334,10 @@ private:
     std::string call(const TExprP& e, const std::string& ret) {
         std::vector<std::string> parts;
         std::string fn;
-        if (e->kind == TKind::Call) {
+        if (e->kind == TKind::Call && e->b) {  // through a function pointer
+            fn = expr(e->b);
+            if (!is_ident(fn)) fn = "(" + fn + ")";
+        } else if (e->kind == TKind::Call) {
             if (e->a) parts.push_back(expr(e->a));
             fn = e->s;
         } else {

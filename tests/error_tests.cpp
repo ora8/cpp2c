@@ -209,6 +209,33 @@ TEST(typeid_errors) {
            "`type_info` cannot be copied (its copy constructor is deleted)");
 }
 
+TEST(function_pointers) {
+    const std::string h = "int twice(int x) { return 2 * x; }\nint add(int a, int b) { return a + b; }\n"
+                          "double half(double x) { return x / 2; }\nint half(int x, int y) { return x / y; }\n";
+    expect(h + "int main() { int (*f)(int) = add; }", "`int (*)(int, int)` cannot be converted to `int (*)(int)`");
+    expect(h + "int main() { void* p = twice; }", "`int (*)(int)` cannot be converted to `void*`");
+    expect(h + "int main() { int (*f)(int) = twice; return f(1, 2); }", "`int (*)(int)` takes 1 argument, not 2");
+    expect(h + "int main() { int (*f)(int) = twice; return f(\"x\"); }",
+           "argument 1: `const char*` cannot be converted to `int`");
+    expect(h + "int main() { int (*f)(int) = twice; auto g = f + 1; }",
+           "operator `+` is not applicable to `int (*)(int)` and `int`");
+    // overloaded functions: the pointer's type chooses one
+    expect(h + "int main() { auto p = half; }", "`half` is overloaded: the type of the pointer is needed");
+    expect(h + "int main() { int (*f)(int) = half; }", "no overload of `half` has the type `int(int)`");
+    expect(h + "template <typename F> void call(F f) {}\nint main() { call(half); }",
+           "no matching overload of `call` for (the overloaded function `half`)");
+    // lambdas
+    expect(h + "int main() { int k = 1; int (*f)(int) = [k](int x) { return x + k; }; }",
+           "only a lambda without captures converts to a function pointer");
+    expect(h + "int main() { int (*f)(int) = [](double x) { return 1; }; }",
+           "the lambda cannot be converted to `int (*)(int)`: its parameters or its result are different");
+    // pointers to members
+    expect("struct S { int get() { return 1; } };\nint main() { auto p = &S::get; }",
+           "`S::get` is a method: pointers to members are not supported");
+    expect("struct S { int get() { return 1; } };\nint main() { int (S::*p)() = &S::get; }",
+           "pointers to members are not supported");
+}
+
 TEST(algorithms) {
     const std::string h = "#include <algorithm>\n#include <list>\n#include <vector>\n";
     // `std::sort` needs random-access iterators
@@ -574,7 +601,7 @@ TEST(namespaces_and_static_locals) {
     expect("using namespace nowhere; int main() {}", "unknown namespace `nowhere`");
     expect("int main() { static auto x = 1; return x; }", "static local variables need a type");
     expect("int f(int); int f(double); int main() { auto h = f; return 0; }",
-           "the overloaded function `f` cannot be used as a value");
+           "`f` is overloaded: the type of the pointer is needed to choose one");
     expect("void take(int& r); int main() { take({1}); }", "no matching overload of `take` for ({...})");
     CHECK(
         ok("namespace a { namespace b { int f() { return 1; } } } namespace c = a::b;"

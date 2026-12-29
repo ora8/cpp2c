@@ -1807,6 +1807,7 @@ bool Sema::deduce(const AType& pattern, const Type& arg, const std::set<std::str
             if (top && a.is(TypeKind::Array)) a = Type::ptr(a.elem(), false);
             // `void` only inside (`Box<void>`, `void*`: `T = void`)
             if (a.is(TypeKind::NullPtr) || (top && a.is_void()) || a.is(TypeKind::Ostream)) return false;
+            if (top && a.is(TypeKind::Func)) return false;  // an overloaded function: which one?
             if (fixed.count(pattern.name)) return true;  // given explicitly: no deduction
             auto it = b.find(pattern.name);
             if (it != b.end()) return it->second.is_type && it->second.type == a;
@@ -1824,6 +1825,30 @@ bool Sema::deduce(const AType& pattern, const Type& arg, const std::set<std::str
                 if (auto it = b.find(pattern.inner->name); it != b.end() && it->second.is_type)
                     it->second.konst = true;
             return true;
+        }
+        case AType::Func: {  // `R (*f)(A)`: the result and the parameters of a function type
+            if (!arg.is(TypeKind::Func)) return !mentions_tparam(pattern);
+            if (!deduce(*pattern.inner, *arg.inner, fixed, b, false)) return false;
+            const std::vector<Type>& ps = *arg.params;
+            size_t i = 0;
+            for (const TemplateArg& ta : pattern.targs) {
+                if (!ta.is_type) return false;
+                if (ta.pack_expand && ta.type.kind == AType::TParam) {  // `R (*)(Args...)`: the rest
+                    if (fixed.count(ta.type.name)) return true;
+                    TemplateValue pack;
+                    pack.is_pack = true;
+                    for (; i < ps.size(); ++i) pack.elems.push_back(TemplateValue{true, ps[i], 0, false, {}});
+                    b[ta.type.name] = pack;
+                    return true;
+                }
+                if (i >= ps.size()) return false;
+                // a reference parameter matches a reference (`const T&` from `const string&`)
+                bool refs = ta.type.kind == AType::Ref && ps[i].is(TypeKind::Ref);
+                if (!deduce(refs ? *ta.type.inner : ta.type, refs ? ps[i].elem() : ps[i], fixed, b, false))
+                    return false;
+                ++i;
+            }
+            return i == ps.size();
         }
         case AType::Array: {  // `T (&a)[N]`: element type and length of the array
             if (!arg.is(TypeKind::Array)) return !mentions_tparam(pattern);

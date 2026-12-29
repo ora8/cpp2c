@@ -365,7 +365,9 @@ std::optional<FnId> Sema::converting_ctor(const TExprP& e, ClassId cls) const {
 /// conversion is actually made (`convert_to_class`). For an array `e`, only a constructor
 /// template that takes an array (`template <size_t N> span(T (&arr)[N])`).
 bool Sema::template_converts(const TExprP& e, ClassId cls) const {
-    if (!e->ty.is_class() && !e->ty.is(TypeKind::Array)) {
+    // a function pointer is a callable, as an object (`std::function<void()> f = run;`)
+    const bool callable = e->ty.is_class() || e->ty.is_fn_ptr();
+    if (!callable && !e->ty.is(TypeKind::Array)) {
         // deduction and constraints instantiate templates and fill caches, but change nothing
         // that overload resolution has already seen
         return const_cast<Sema*>(this)->constrained_template_converts(e, cls);
@@ -396,7 +398,7 @@ bool Sema::template_converts(const TExprP& e, ClassId cls) const {
             continue;
         const ast::AType* t = &c->params[0].ty;
         if (t->kind == ast::AType::Ref) t = t->inner.get();
-        if (!e->ty.is_class() && t->kind != ast::AType::Array) continue;
+        if (!callable && t->kind != ast::AType::Array) continue;
         if (t->kind == ast::AType::TParam) {
             if (std::ranges::any_of(
                     tps, [&](const ast::TemplateParam& p) { return p.name == t->name && !p.is_pack; }))
@@ -673,6 +675,7 @@ std::optional<int> Sema::rank(const TExprP& e, const Type& to) const {
                     return converting_ctor(e, t.cls) || template_converts(e, t.cls) ? std::optional<int>(3)
                                                                                     : std::nullopt;
                 if (t.is_scalar() && (et.is_scalar() || et.is(TypeKind::Array))) return rank(e, t);
+                if (t.is_fn_ptr() && (converts_to_pointer(et) || is_overload_set(e))) return rank(e, t);
                 return std::nullopt;
             }
             if (t.is_class() && et.is_class()) {
@@ -687,6 +690,8 @@ std::optional<int> Sema::rank(const TExprP& e, const Type& to) const {
                 return 3;  // user-defined conversion
             if (t == et && e->lvalue && !e->xvalue && const_ok) return 0;
             if (c && t.is_scalar() && (et.is_scalar() || et.is(TypeKind::Array))) return rank(e, t);  // temporary value
+            // `push_back(const F&)` of a lambda or an overloaded function: a temporary pointer
+            if (c && t.is_fn_ptr() && (converts_to_pointer(et) || is_overload_set(e))) return rank(e, t);
             return std::nullopt;
         }
         case TypeKind::Class:
@@ -720,11 +725,16 @@ std::optional<int> Sema::rank(const TExprP& e, const Type& to) const {
             if ((et.is_pointer() || et.is(TypeKind::Array)) && to.prim == Prim::Bool) return 2;
             return std::nullopt;
         case TypeKind::Ptr:
+            if (et.is_class() && to.is_fn_ptr() && converts_to_pointer(et)) return 3;  // a lambda
             if (et.is_class()) {  // `operator T*()`
                 auto f = implicit_conv(et);
                 return f && funcs_[*f].ret.unref() == to ? std::optional<int>(3) : std::nullopt;
             }
             if (et.is(TypeKind::NullPtr)) return 2;
+            if (is_overload_set(e))  // `int (*p)(double) = f;`: the `f` with that type
+                return to.elem().is(TypeKind::Func) && pick_overload(e, to.elem()) ? std::optional<int>(0)
+                                                                                   : std::nullopt;
+            if (et.is_fn_ptr() || to.is_fn_ptr()) return et == to ? std::optional<int>(0) : std::nullopt;
             if (et.is(TypeKind::Ptr) && (to.konst || !et.konst)) {
                 if (et.elem() == to.elem()) return 0;
                 if (to.elem().is_class() && et.elem().is_class())
@@ -746,6 +756,7 @@ TExprP Sema::convert(const TExprP& e, const Type& to, Span span) {
     auto bad = [&]() -> TExprP {
         fail("`" + type_name(et) + "` cannot be converted to `" + type_name(to) + "`", span);
     };
+    if (et.is_class() && to.is_fn_ptr() && classes_[et.cls].is_closure) return lambda_to_pointer(e, to, span);
     if (et.is_class() && (to.is_arith() || to.is(TypeKind::Ptr)))
         if (auto f = implicit_conv(et)) return convert(conv_call(e, *f, span), to, span);
     // nothing converts implicitly to an enum; an `enum class` converts to nothing
@@ -762,6 +773,17 @@ TExprP Sema::convert(const TExprP& e, const Type& to, Span span) {
     }
     if (to.is_prim(Prim::Bool) && (et.is(TypeKind::Ptr) || et.is(TypeKind::Array))) return e;
     if (to.is(TypeKind::Ptr) && et.is(TypeKind::NullPtr)) return mk_text(TKind::Lit, "NULL", to);
+    if (is_overload_set(e)) {
+        if (to.is_fn_ptr())
+            if (auto f = pick_overload(e, to.elem())) return function_pointer(*f, span);
+        fail("no overload of `" + e->s + "` has the type `" +
+                 (to.is_fn_ptr() ? type_name(to.elem()) : type_name(to)) + "`",
+             span);
+    }
+    if (et.is_fn_ptr() || to.is_fn_ptr()) {
+        if (et == to) return e;
+        return bad();
+    }
     if (to.is(TypeKind::Ptr) && et.is(TypeKind::Ptr)) {
         if (et.konst && !to.konst) {
             fail("`" + type_name(et) + "` → `" + type_name(to) + "`: `const` would be lost", span);
@@ -935,8 +957,10 @@ FnId Sema::pick(const std::vector<Scored>& cands, const std::string& what, const
     if (cands.empty()) {
         std::string types;
         for (size_t i = 0; i < args.size(); ++i)
-            types += (i ? ", " : "") +
-                     (args[i]->kind == TKind::BraceArgs ? std::string("{...}") : type_name(args[i]->ty));
+            types +=
+                (i ? ", " : "") + (args[i]->kind == TKind::BraceArgs ? std::string("{...}")
+                                   : is_overload_set(args[i]) ? "the overloaded function `" + args[i]->s + "`"
+                                                              : type_name(args[i]->ty));
         fail("no matching overload of `" + what + "` for (" + types + ")" + (why.empty() ? "" : ": " + why),
              span);
     }
@@ -1127,6 +1151,42 @@ TExprP Sema::make_call(FnId f, TExprP obj, const std::vector<TExprP>& args, bool
         return func.ret.rvalue ? as_xvalue(r) : r;
     }
     call->ty = func.ret;
+    return call;
+}
+
+/// `fp(args)` or `(*fp)(args)`: a call through a function pointer
+TExprP Sema::call_pointer(const TExprP& fp, const std::vector<TExprP>& args, Span span) {
+    const Type& ft = fp->ty.elem();
+    const Type ret = *ft.inner;
+    const std::vector<Type>& ps = *ft.params;
+    if (args.size() != ps.size()) {
+        fail("`" + type_name(fp->ty) + "` takes " + std::to_string(ps.size()) + " argument" +
+                 (ps.size() == 1 ? "" : "s") + ", not " + std::to_string(args.size()),
+             span);
+    }
+    std::vector<TArg> targs;
+    for (size_t i = 0; i < args.size(); ++i) {
+        if (!rank(args[i], ps[i]))
+            fail("argument " + std::to_string(i + 1) + ": `" + type_name(args[i]->ty) +
+                     "` cannot be converted to `" + type_name(ps[i]) + "`",
+                 span);
+        targs.push_back(convert_arg(args[i], ps[i], span));
+    }
+    auto call = mk(TKind::Call, Type::void_());
+    call->b = fp;
+    call->args = std::move(targs);
+    call->flag = ret.is_class();
+    if (ret.is(TypeKind::Ref)) {
+        const Type& t = ret.elem();
+        if (t.is(TypeKind::Ostream)) {
+            call->ty = Type::ostream();
+            return call;
+        }
+        call->ty = Type::ptr(t, ret.konst);
+        TExprP r = deref(call, t, ret.konst);
+        return ret.rvalue ? as_xvalue(r) : r;
+    }
+    call->ty = ret;
     return call;
 }
 
@@ -1477,8 +1537,19 @@ VarInitP Sema::init_for(const Type& ty, const ast::Init& init, Span span) {
         if (init.list.size() > ty.len) fail("too many initializers for the array", span);
         auto v = vi(VIK::Elements);
         for (size_t k = 0; k < ty.len; ++k) {
-            if (k < init.list.size()) v->seq.push_back(ctor_init(ec, {expr(*init.list[k])}, false, init.list[k]->span));
-            else v->seq.push_back(ctor_init(ec, {}, true, span));
+            if (k >= init.list.size()) {
+                v->seq.push_back(ctor_init(ec, {}, true, span));
+                continue;
+            }
+            // `P ps[] = {{1, 2}}`: the element from the inner braces (no temporary to copy)
+            TExprP e = expr(*init.list[k]);
+            if (e->kind == TKind::BraceArgs) {
+                std::vector<TExprP> items;
+                for (const TArg& a : e->args) items.push_back(a.e);
+                v->seq.push_back(ctor_init(ec, items, true, init.list[k]->span));
+            } else {
+                v->seq.push_back(ctor_init(ec, {e}, false, init.list[k]->span));
+            }
         }
         return v;
     }
@@ -1611,7 +1682,19 @@ TExprP Sema::expr_scoped(const ast::Expr& e) {
             return mk_text(TKind::Lit, std::to_string(it->second.value), it->second.ty);
     ClassId owner;
     StaticInfo st;
-    if (!find_static(cid, e.s2, owner, st)) fail("`" + e.s1 + "::" + e.s2 + "` is not a static field", span);
+    if (!find_static(cid, e.s2, owner, st)) {
+        // `&Point::make`: a static method as a function pointer
+        if (auto ms = find_methods(cid, e.s2)) {
+            if (std::ranges::any_of(*ms, [&](FnId m) { return !funcs_[m].is_static; }))
+                fail("`" + e.s1 + "::" + e.s2 + "` is a method: pointers to members are not supported", span);
+            if (ms->size() != 1)
+                fail("the overloaded static method `" + e.s1 + "::" + e.s2 + "` cannot be used as a value",
+                     span);
+            check_access(*funcs_[ms->front()].cls, funcs_[ms->front()].access, e.s2, span);
+            return function_pointer(ms->front(), span);
+        }
+        fail("`" + e.s1 + "::" + e.s2 + "` is not a static field", span);
+    }
     check_access(owner, st.access, e.s2, span);
     require_defined(owner, st, span);
     auto v = mk_lv(TKind::Var, st.ty, st.konst);
@@ -2084,6 +2167,11 @@ VarInitP Sema::ref_field_init(const FieldInfo& f, const TExprP& v, Span span) {
 
 /// `obj(args)`: calls `operator()` of a class object.
 TExprP Sema::call_object(const TExprP& obj, const std::vector<TExprP>& args, Span span) {
+    if (obj->ty.is_fn_ptr()) return call_pointer(obj, args, span);
+    if (is_overload_set(obj)) {  // `(*f)(1)`, `(&f)(1)` of an overloaded `f`
+        FnId f = resolve(free_fns_.at(obj->s), nullptr, args, obj->s, span);
+        return make_call(f, nullptr, args, false, span);
+    }
     if (!obj->ty.is_class()) fail("`" + type_name(obj->ty) + "` cannot be called", span);
     auto ms = method_candidates(obj->ty.cls, "operator()", args, false, {}, span);
     if (!ms) fail("`" + classes_[obj->ty.cls].name + "` has no `operator()`", span);
@@ -2096,7 +2184,8 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
         case EK::Name: {
             const std::string& n = callee.s1;
             if (const Local* l = lookup_local(n)) {
-                if (!l->ty.is_class() || callee.has_targs) fail("`" + n + "` is not a function", span);
+                if ((!l->ty.unref().is_class() && !l->ty.unref().is_fn_ptr()) || callee.has_targs)
+                    fail("`" + n + "` is not a function", span);
                 TExprP obj = local_expr(*l);
                 return call_object(obj, exprs(args_ast), span);
             }
@@ -2245,7 +2334,7 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
                 std::string path;
                 if (find_field(oc, callee.s1, owner, fi, path)) {
                     TExprP fv = field_access(obj, callee.s1, span);
-                    if (fv->ty.is_class()) return call_object(fv, margs, span);
+                    if (fv->ty.is_class() || fv->ty.is_fn_ptr()) return call_object(fv, margs, span);
                     fail("`" + callee.s1 + "` is a field, not a method", span);
                 }
                 fail("`" + classes_[oc].name + "` has no method `" + callee.s1 + "`", span);
@@ -2255,7 +2344,7 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
         }
         default: {
             TExprP v = expr(callee);
-            if (!v->ty.is_class())
+            if (!v->ty.is_class() && !v->ty.is_fn_ptr() && !is_overload_set(v))
                 fail("only functions, methods and objects with `operator()` can be called", span);
             return call_object(v, exprs(args_ast), span);
         }
@@ -2264,10 +2353,30 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
 
 TExprP Sema::unary(UnOp op, const ast::Expr& x, Span span) {
     TExprP v = expr(x);
+    // a function: `&f` and `*f` are the function again (it decays to a pointer); `*fp` of a
+    // function pointer is the function it points to, which decays back to the pointer
+    bool designator = is_overload_set(v) || (v->fid && v->kind == TKind::Var && v->ty.is_fn_ptr());
+    if ((op == UnOp::Addr && designator) || (op == UnOp::Deref && (designator || v->ty.is_fn_ptr()))) {
+        if (!v->lvalue) return v;
+        auto r = mk(TKind::Cast, v->ty);  // the value of the pointer
+        r->a = v;
+        return r;
+    }
+    if (v->ty.is_fn_ptr() && op != UnOp::Not && op != UnOp::Addr && op != UnOp::Plus)
+        fail("operator is not applicable to the function pointer `" + type_name(v->ty) + "`", span);
     if (v->ty.is_enum() && (op == UnOp::Neg || op == UnOp::Plus || op == UnOp::BitNot || op == UnOp::Not)) {
         // `~flags` with `Flags operator~(Flags)` (`std::byte`)
         const char* sym = op == UnOp::Neg ? "-" : op == UnOp::Plus ? "+" : op == UnOp::BitNot ? "~" : "!";
         if (auto f = find_operator(sym, v, nullptr, span)) return operator_call(*f, v, nullptr, span);
+    }
+    if (v->ty.is_class() && op == UnOp::Plus && converts_to_pointer(v->ty) &&
+        !find_methods(v->ty.cls, "operator+")) {
+        // `+[](int x) { … }`: the function pointer of a lambda without captures
+        for (FnId m : classes_[v->ty.cls].methods)
+            if (funcs_[m].name == "operator()") {
+                ensure_return_type(m, span);
+                return lambda_to_pointer(v, Type::ptr(function_type_of(m), false), span);
+            }
     }
     if (v->ty.is_class()) {
         const char* sym = nullptr;
@@ -2403,6 +2512,11 @@ TExprP Sema::binary(BinOp op, const ast::Expr& l, const ast::Expr& r, Span span)
         const char* conv = nullptr;
         if (rv->ty.is_class() && !find_operator("<<", lv, &rv, span))  // printed as its value
             if (auto f = implicit_conv(rv->ty)) rv = conv_call(rv, *f, span);
+        if (rv->ty.is_fn_ptr()) {  // `std::cout << f`: as `bool` (`1`), as in C++
+            auto b = mk(TKind::Cast, Type::of(Prim::Bool));
+            b->a = rv;
+            rv = b;
+        }
         const Type& t = rv->ty;
         if (t.is_prim(Prim::Bool)) {
             print->print = PrintK::Bool;
@@ -2464,6 +2578,7 @@ TExprP Sema::builtin_binary(BinOp op, const TExprP& l, const TExprP& r, Span spa
              span);
     };
     auto ptr_elem = [](const Type& t) -> std::optional<std::pair<Type, bool>> {
+        if (t.is_fn_ptr()) return std::nullopt;  // no arithmetic on function pointers
         if (t.is(TypeKind::Ptr)) return std::make_pair(t.elem(), t.konst);
         if (t.is(TypeKind::Array)) return std::make_pair(t.elem(), false);
         return std::nullopt;
@@ -2525,6 +2640,8 @@ TExprP Sema::builtin_binary(BinOp op, const TExprP& l, const TExprP& r, Span spa
                 ok = rt.is_pointer() || rt.is(TypeKind::Array);
             } else if (rt.is(TypeKind::NullPtr)) {
                 ok = lt.is_pointer() || lt.is(TypeKind::Array);
+            } else if (lt.is_fn_ptr() || rt.is_fn_ptr()) {  // `f == twice`
+                ok = lt == rt;
             } else {
                 auto a = ptr_elem(lt), b = ptr_elem(rt);
                 ok = a && b && (a->first == b->first || a->first.is_void() || b->first.is_void());

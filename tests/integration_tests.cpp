@@ -6276,6 +6276,232 @@ int main() {
 )cpp");
 }
 
+TEST(function_pointers) {
+    // `int (*f)(int)`, `using`/`typedef` aliases, tables of them, globals, parameters, a
+    // function that returns one, the overload chosen by the pointer's type, lambdas without
+    // captures (also generic ones and `+[]`), deduction of `R (*)(A)`, and with `std::sort`,
+    // `std::transform` and `std::function`
+    like_gpp("function_pointers", R"cpp(#include <algorithm>
+#include <functional>
+#include <iostream>
+#include <string>
+#include <typeinfo>
+#include <vector>
+
+int twice(int x) { return 2 * x; }
+int square(int x) { return x * x; }
+int negate(int x) { return -x; }
+int add(int a, int b) { return a + b; }
+int sub(int a, int b) { return a - b; }
+int mul(int a, int b) { return a * b; }
+
+// overloads: the target type chooses
+double half(double x) { return x / 2; }
+int half(int x) { return x / 2; }
+
+using UnaryOp = int (*)(int);
+typedef int (*BinaryOp)(int, int);
+
+struct Command {
+    const char* name;
+    BinaryOp op;
+};
+
+UnaryOp chosen = twice;  // a global initialized with a function
+
+int apply(UnaryOp f, int v) { return f(v); }
+int apply_twice(int (*f)(int), int v) { return f(f(v)); }
+
+UnaryOp pick(char c) {
+    switch (c) {
+        case 't': return twice;
+        case 's': return square;
+        default: return nullptr;
+    }
+}
+
+// a pointer to a function returning a pointer to a function
+UnaryOp (*picker)(char) = pick;
+
+template <typename R, typename A>
+R call_with(R (*f)(A), A a) {
+    return f(a);
+}
+
+template <typename F>
+int call_generic(F f) {
+    return f(10);
+}
+
+std::string shout(const std::string& s) { return s + "!"; }
+std::string (*decorate)(const std::string&) = shout;
+
+int counter = 0;
+int& counter_ref() { return counter; }
+
+struct Person {
+    std::string name;
+    int age;
+};
+bool by_age(const Person& a, const Person& b) { return a.age < b.age; }
+bool descending(int a, int b) { return a > b; }
+
+int sum_with(const std::vector<int>& v, int (*f)(int)) {
+    int s = 0;
+    for (int x : v) s += f(x);
+    return s;
+}
+
+int main() {
+    // calls, `&f` and `(*f)(…)`
+    int (*f)(int) = twice;
+    UnaryOp g = &square;
+    std::cout << f(3) << ' ' << (*g)(4) << ' ' << (**g)(5) << ' ' << apply(negate, 7) << ' '
+              << apply_twice(square, 3) << '\n';
+
+    // a dispatch table
+    const Command commands[] = {{"add", add}, {"sub", sub}, {"mul", &mul}};
+    for (const auto& c : commands) std::cout << c.name << '=' << c.op(6, 3) << ' ';
+    std::cout << '\n';
+    UnaryOp table[] = {twice, square, negate};
+    int v = 2;
+    for (UnaryOp op : table) v = op(v);
+    std::cout << v << ' ' << table[1](9) << '\n';
+
+    // null, comparison, assignment, reassignment of a global
+    UnaryOp none = nullptr;
+    std::cout << (none == nullptr) << (f == twice) << (f != g) << (pick('t') == twice) << (pick('x') == nullptr)
+              << !none << static_cast<bool>(f) << '\n';
+    if (UnaryOp p = pick('s')) std::cout << p(12) << '\n';
+    std::cout << chosen(5) << ' ';
+    chosen = negate;
+    std::cout << chosen(5) << ' ' << picker('t')(8) << '\n';
+
+    // overloads chosen by the target type
+    double (*hd)(double) = half;
+    int (*hi)(int) = &half;
+    std::cout << hd(3) << ' ' << hi(3) << '\n';
+
+    // lambdas without captures
+    UnaryOp inc = [](int x) { return x + 1; };
+    BinaryOp maxi = [](int a, int b) { return a > b ? a : b; };
+    bool (*less)(int, int) = [](auto a, auto b) { return a < b; };
+    auto plus = +[](int a, int b) { return a + b; };
+    std::cout << inc(41) << ' ' << maxi(3, 9) << ' ' << less(1, 2) << less(2, 1) << ' ' << plus(20, 22) << ' '
+              << apply(+[](int x) { return x * 10; }, 4) << '\n';
+
+    // templates
+    std::cout << call_with(twice, 21) << ' ' << call_with(hd, 7.0) << ' ' << call_generic(square) << ' '
+              << call_generic(&negate) << '\n';
+
+    // objects and references through a pointer
+    std::cout << decorate("hello") << ' ';
+    int& (*cr)() = counter_ref;
+    cr() += 5;
+    std::cout << counter << '\n';
+
+    // with the library
+    std::vector<Person> people{{"Ann", 31}, {"Bob", 25}, {"Cid", 19}};
+    std::sort(people.begin(), people.end(), by_age);
+    for (const auto& p : people) std::cout << p.name << ' ';
+    std::vector<int> nums{4, 1, 3};
+    std::sort(nums.begin(), nums.end(), descending);
+    std::transform(nums.begin(), nums.end(), nums.begin(), twice);
+    for (int x : nums) std::cout << x << ' ';
+    std::cout << std::count_if(nums.begin(), nums.end(), +[](int x) { return x > 3; }) << ' '
+              << sum_with(nums, square) << '\n';
+    std::function<int(int)> fn = square;
+    std::function<int(int, int)> fn2 = &add;
+    std::cout << fn(6) << ' ' << fn2(1, 2) << '\n';
+
+    // type names, as with g++
+    std::cout << typeid(f).name() << ' ' << typeid(BinaryOp).name() << ' '
+              << typeid(picker).name() << '\n';
+}
+)cpp");
+}
+
+TEST(function_pointers_in_classes_and_containers) {
+    // a static method as a function pointer, `Point (*mk)(int)` in a block, a callback field
+    // of a class, and function pointers in `vector` and `map`
+    like_gpp("function_pointers_in_classes_and_containers", R"cpp(#include <iostream>
+#include <map>
+#include <string>
+#include <vector>
+
+struct Point {
+    int x, y;
+    static Point make(int v) { return Point{v, v + 1}; }
+};
+
+int twice(int x) { return 2 * x; }
+int square(int x) { return x * x; }
+int add(int a, int b) { return a + b; }
+int sub(int a, int b) { return a - b; }
+
+class Button {
+public:
+    using Handler = void (*)(const std::string&);
+    explicit Button(Handler h) : on_click_(h) {}
+    void click() { on_click_("clicked"); }
+    void set(Handler h) { on_click_ = h; }
+
+private:
+    Handler on_click_;
+};
+
+void log(const std::string& s) { std::cout << "log: " << s << '\n'; }
+
+int main() {
+    Point (*mk)(int) = Point::make;
+    Point (*mk2)(int) = &Point::make;
+    Point p = mk(3);
+    std::cout << p.x << p.y << ' ' << mk2(5).y << '\n';
+
+    std::vector<int (*)(int)> fs{twice, square};
+    fs.push_back([](int x) { return x - 1; });
+    for (auto f : fs) std::cout << f(7) << ' ';
+    std::cout << '\n';
+
+    std::map<std::string, int (*)(int, int)> ops{{"+", add}, {"-", sub}};
+    ops["*"] = [](int a, int b) { return a * b; };
+    for (const auto& [name, op] : ops) std::cout << name << op(8, 2) << ' ';
+    std::cout << '\n';
+
+    Button b(log);
+    b.click();
+    b.set([](const std::string& s) { std::cout << "lambda: " << s << '\n'; });
+    b.click();
+}
+)cpp");
+}
+
+TEST(arrays_of_objects_from_inner_braces) {
+    like_gpp("arrays_of_objects_from_inner_braces", R"cpp(#include <iostream>
+#include <string>
+
+struct P {
+    int a;
+    int b;
+};
+
+struct Entry {
+    std::string name;
+    int value;
+};
+
+int main() {
+    // an array of objects from inner braces: each element made in place
+    P ps[2] = {{1, 2}, {3, 4}};
+    P qs[] = {P{5, 6}, {7, 8}};
+    Entry es[] = {{"one", 1}, {"two", 2}, {"three"}};
+    std::cout << ps[1].a << ps[0].b << ' ' << qs[0].b << qs[1].a << '\n';
+    for (const auto& e : es) std::cout << e.name << '=' << e.value << ' ';
+    std::cout << '\n';
+}
+)cpp");
+}
+
 TEST(views_filter) {
     like_gpp("views_filter",
              R"cpp(#include <generator>
