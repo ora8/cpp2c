@@ -7564,6 +7564,44 @@ int main() {
 )cpp");
 }
 
+TEST(views_repeat) {
+    like_gpp("views_repeat",
+             R"cpp(#include <iostream>
+#include <print>
+#include <ranges>
+#include <string>
+#include <vector>
+
+int main() {
+    for (int x : std::views::repeat(7, 3)) std::cout << x;
+    std::cout << '\n';
+    for (char c : std::views::repeat('-') | std::views::take(10)) std::cout << c;  // endless
+    std::cout << '\n';
+    auto r = std::views::repeat(std::string("ab"), 4);
+    std::cout << r.size() << r.empty() << r[2] << r.front() << *r.begin() << (r.end() - r.begin()) << '\n';
+    std::string line;
+    for (const std::string& s : std::views::repeat(std::string("ab"), 3)) line += s;
+    std::cout << line << '\n';
+    for (char c : std::views::repeat(std::string("xy"), 2) | std::views::join) std::cout << c << '.';
+    std::cout << '\n';
+    std::vector<std::string> names{"ann", "bob", "cid"};
+    for (auto [name, greeting] : std::views::zip(names, std::views::repeat(std::string("hi")))) std::cout << greeting << ' ' << name << ' ';
+    std::cout << '\n';
+    for (auto [i, v] : std::views::repeat(5) | std::views::take(3) | std::views::enumerate) std::cout << i << v << ' ';
+    std::cout << '\n';
+    std::vector<int> zeros(std::views::repeat(0, 4).begin(), std::views::repeat(0, 4).end());
+    std::cout << zeros.size() << zeros[3] << '\n';
+    auto none = std::views::repeat(1, 0);
+    std::cout << none.empty() << none.size() << std::views::repeat(1).empty() << '\n';
+    for (const char* s : std::views::repeat("text", 2)) std::cout << s;
+    std::cout << '\n';
+    for (int x : std::views::repeat(3, 4) | std::views::transform([](int x) { return x * x; }) | std::views::reverse) std::cout << x;
+    std::cout << '\n';
+    std::println("{}", std::views::repeat(2, 3));
+}
+)cpp");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>

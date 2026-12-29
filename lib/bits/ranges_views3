@@ -1,0 +1,104 @@
+// <ranges> of cpp2c, part 4: `std::views::repeat` (included by <bits/ranges_views2> at its end).
+#pragma once
+
+namespace ranges {
+
+// ----- repeat_view ------------------------------------------------------------------
+
+/// `*it` is the value (`const T&`, as in C++); the position counts how many came before
+template <typename T>
+class __repeat_iterator {
+public:
+    using reference = const T&;
+    using value_type = T;
+    using difference_type = long;
+
+    __repeat_iterator() : value_(nullptr), i_(0) {}
+    __repeat_iterator(const T* value, long i) : value_(value), i_(i) {}
+
+    const T& operator*() const { return *value_; }
+    const T& operator[](long) const { return *value_; }
+    __repeat_iterator& operator++() {
+        ++i_;
+        return *this;
+    }
+    void operator++(int) { ++i_; }
+    __repeat_iterator& operator--() {
+        --i_;
+        return *this;
+    }
+    __repeat_iterator operator--(int) {
+        __repeat_iterator old = *this;
+        --i_;
+        return old;
+    }
+    bool operator==(const __repeat_iterator& other) const { return i_ == other.i_; }
+    bool operator!=(const __repeat_iterator& other) const { return i_ != other.i_; }
+    long operator-(const __repeat_iterator& other) const { return i_ - other.i_; }
+
+private:
+    const T* value_;
+    long i_;
+};
+
+/// the end of an endless `repeat_view`: never reached
+struct __repeat_unreachable {};
+
+/// `std::ranges::repeat_view` (C++23): the value again and again – endless, or `n` times
+/// (`Bounded`); the view keeps the value
+template <typename T, bool Bounded>
+class repeat_view {
+public:
+    using iterator = __repeat_iterator<T>;
+    using sentinel = conditional_t<Bounded, __repeat_iterator<T>, __repeat_unreachable>;
+
+    explicit repeat_view(const T& value, long n = 0) : value_(value), n_(n < 0 ? 0 : n) {}
+    iterator begin() const { return iterator(&value_, 0); }
+    sentinel end() const {
+        if constexpr (Bounded)
+            return iterator(&value_, n_);
+        else
+            return __repeat_unreachable();
+    }
+    bool empty() const { return Bounded && n_ == 0; }
+    explicit operator bool() const { return !empty(); }
+    /// the number of values (only of `repeat(value, n)`, as in C++)
+    unsigned long size() const {
+        static_assert(Bounded, "cpp2c: an endless `std::views::repeat(value)` has no `size()`");
+        return static_cast<unsigned long>(n_);
+    }
+    const T& operator[](long) const { return value_; }
+    const T& front() const { return value_; }
+
+private:
+    T value_;
+    long n_;
+};
+template <typename T, bool Bounded>
+struct __range_sentinel<repeat_view<T, Bounded>> {
+    using type = typename repeat_view<T, Bounded>::sentinel;
+};
+
+namespace views {
+/// `std::views::repeat(value)`: endless; `std::views::repeat(value, n)`: `n` times
+template <typename T>
+repeat_view<T, false> repeat(T value) {
+    return repeat_view<T, false>(value);
+}
+template <typename T>
+repeat_view<T, true> repeat(T value, long n) {
+    return repeat_view<T, true>(value, n);
+}
+}  // namespace views
+
+}  // namespace ranges
+
+/// an endless `repeat` never ends
+template <typename T>
+bool operator==(const ranges::__repeat_iterator<T>&, ranges::__repeat_unreachable) {
+    return false;
+}
+template <typename T>
+bool operator!=(const ranges::__repeat_iterator<T>&, ranges::__repeat_unreachable) {
+    return true;
+}

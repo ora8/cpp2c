@@ -1387,3 +1387,6 @@ ranges::drop_while_view<ranges::owning_view<R>, P> operator|(R&& r,
                                                              const ranges::__drop_while_closure<P>& c) {
     return ranges::drop_while_view<ranges::owning_view<R>, P>(ranges::owning_view<R>(move(r)), c.pred);
 }
+
+// part 4: a header of its own, so that no header is longer than a string literal may be
+#include <bits/ranges_views3>
