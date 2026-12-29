@@ -8,7 +8,9 @@ The focus is on **classes** and **templates**, plus a complete
 - classes become `struct`s and methods become functions with a `this` pointer,
 - virtual methods become vtables,
 - constructors and destructors are called at exactly the right moments,
-- every template instance becomes a class or function of its own (`Stack<int>` → `struct Stack_i`).
+- every template instance becomes a class or function of its own (`Stack<int>` → `struct _Z5StackIiE`),
+- every function gets the name g++ gives its symbol (`_ZN5StackIiE4pushERKi`, see
+  [Names in C](#names-in-c)).
 
 No external dependencies, only a C++23 compiler (GCC 14 or Clang 19 or newer, with
 libstdc++ 14 or newer for `<print>`) and CMake.
@@ -114,42 +116,42 @@ int main() {
 becomes (abridged):
 
 ```c
-struct Animal {
-    struct Animal_vt *_vptr;
+struct _Z6Animal {                     /* Animal */
+    struct _ZTV6Animal *_vptr;
 };
 
-struct Animal_vt {
-    char *(*sound)(struct Animal *);
-    void (*_dtor)(struct Animal *);
+struct _ZTV6Animal {                   /* the vtable of Animal (`_ZTV`, as in g++) */
+    char *(*sound)(struct _Z6Animal *);
+    void (*_dtor)(struct _Z6Animal *);
 };
 
-struct Dog {
-    struct Animal _base;        /* base class as the first field */
+struct _Z3Dog {
+    struct _Z6Animal _base;            /* base class as the first field */
 };
 
-static struct Dog_vt Dog_vtable = {
-    .sound = Dog_sound,
-    ._dtor = Dog_dtor,
+static struct _ZTV3Dog _ZTV3Dog = {
+    .sound = _ZNK3Dog5soundEv,         /* Dog::sound() const */
+    ._dtor = _ZN3DogD1Ev,              /* Dog::~Dog() */
 };
 
-static char *Dog_sound(struct Animal *_self) {
-    struct Dog *this = (struct Dog *)_self;
+static char *_ZNK3Dog5soundEv(struct _Z6Animal *_self) {
+    struct _Z3Dog *this = (struct _Z3Dog *)_self;
     return "Woof";
 }
 
-static void Dog_ctor(struct Dog *this) {
-    Animal_ctor(&this->_base);                             /* first the base */
-    this->_base._vptr = (struct Animal_vt *)&Dog_vtable;   /* then its own vtable */
+static void _ZN3DogC1Ev(struct _Z3Dog *this) {                 /* Dog::Dog() */
+    _ZN6AnimalC1Ev(&this->_base);                              /* first the base */
+    this->_base._vptr = (struct _ZTV6Animal *)&_ZTV3Dog;       /* then its own vtable */
 }
 
 int main(void) {
-    struct Dog *_n1 = cpp_new(sizeof(struct Dog));
-    memset(_n1, 0, sizeof(*_n1));
-    Dog_ctor(_n1);
-    struct Animal *t = ((struct Animal *)_n1);
-    fprintf(stdout, "%s", t->_vptr->sound(t));            /* virtual call */
+    struct _Z3Dog *_n1 = cpp_new(sizeof(struct _Z3Dog));
+    memset(_n1, 0, sizeof((*_n1)));
+    _ZN3DogC1Ev(_n1);
+    struct _Z6Animal *t = ((struct _Z6Animal *)_n1);
+    fprintf(stdout, "%s", t->_vptr->sound(t));                /* virtual call */
     ...
-    _d2->_vptr->_dtor(_d2);                                /* virtual destructor */
+    _d2->_vptr->_dtor(_d2);                                    /* virtual destructor */
     free(_d2);
 }
 ```
@@ -205,9 +207,9 @@ T Array<T, N>::sum() const { T s = T(); for (int i = 0; i < n_; i++) s = s + dat
 template <typename T>
 T largest(T a, T b) { return a > b ? a : b; }
 
-Array<double, 8> f;         // → struct Array_d_8
-largest(3, 7);              // → largest_i (T deduced from the arguments)
-largest<double>(1, 2.5);    // explicit: → largest_d
+Array<double, 8> f;         // → struct _Z5ArrayIdLi8EE
+largest(3, 7);              // → _Z7largestIiET_S0_S0_ (T deduced from the arguments)
+largest<double>(1, 2.5);    // explicit: → _Z7largestIdET_S0_S0_
 ```
 
 - class and function templates with type parameters (`typename`/`class`) and integral
@@ -293,7 +295,9 @@ struct Tuple<T, Rest...> : public Tuple<Rest...> {
 ```
 
 Every instance gets its parameters individually: `print(1, 2.5, "x")` becomes the C function
-`print_i_P2_d_cp(int *first, double *rest__0, char **rest__1)`.
+`_Z5printIiJdPKcEEvRKT_DpRKT0_(int *first, double *rest__0, char **rest__1)`
+(`print<int, double, const char*>`: the pack `Rest` is `J…E`, the parameters stay as written,
+`const T&` and `const Rest&...`).
 
 - type and value packs (`typename... Ts`, `int... Ns`) for function and class templates,
   function parameter packs (`Ts... args`, `const Ts&... args`)
@@ -346,7 +350,7 @@ p.write(42);  p.write<int>('A');  Log::twice<double>(1.25);  z.template advance<
   for class templates, also for constructors (`template <typename T> template <typename U> K<T>::K(const K<U>&)`)
 - inheritance and name hiding as for ordinary methods; member templates must not be
   `virtual`. Every instance is only translated when it is used
-  (`Box_d_convert_t0_i` for `Box<double>::convert<int>`).
+  (`_ZNK3BoxIdE7convertIiEES_IT_Ev` for `Box<double>::convert<int>`).
 
 ### Concepts, `requires` and `decltype`
 
@@ -557,8 +561,9 @@ None of this is built into the compiler. It is ordinary C++ in the files `lib/st
 `lib/vector`, `lib/initializer_list`, `lib/sstream`, `lib/format` and `lib/print`, written in the subset
 that cpp2c understands. CMake embeds them into the program, and `#include <vector>`
 hands that text to the preprocessor like any header. So the library is translated
-like user code: `vector<int>` becomes `struct vector_i` with functions such as
-`vector_i_push_back`, and only the methods that are used.
+like user code: `vector<int>` becomes `struct _ZSt6vectorIiE` with functions such as
+`_ZNSt6vectorIiE9push_backERKi` (`std::vector<int>::push_back(const int&)`), and only the
+methods that are used.
 
 - `string`: construction from `const char*`, from characters in braces (`std::string{a, b}`,
   as in C++ not `string(n, c)`), from two iterators (`std::string(first, last)`,
@@ -912,8 +917,8 @@ A lambda becomes a closure class, as in C++: each capture is a field, the body i
 object of that class:
 
 ```c
-struct lambda__1 { int *total; };             /* [&] captured `total` by reference */
-static void lambda__1_op_call(struct lambda__1 *this, int x) { (*this->total) += x; }
+struct _ZZ4mainEUliE_ { int *total; };        /* [&] captured `total` by reference */
+static void _ZZ4mainENKUliE_clEi(struct _ZZ4mainEUliE_ *this, int x) { (*this->total) += x; }
 ```
 
 - captures by value (`[x]`), by reference (`[&x]`), init captures (`[n = 0]`), `[=]` and `[&]`
@@ -1291,7 +1296,7 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
   methods and static fields (`currency()`, `count`)
 - expressions `Bank::Account(…)`, `new Bank::Account(…)`, `Bank::Account::static_method()`
 - for class templates the nested classes belong to the instance: `List<int>::Iterator`
-  becomes `struct List_i_Iterator`; its methods are likewise only translated when needed.
+  becomes `struct _ZN4ListIiE8IteratorE`; its methods are likewise only translated when needed.
   `typename` in front of `List<T>::Iterator` is allowed
 - methods of nested classes of a class template must be defined in the class body
 
@@ -1368,17 +1373,43 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
 
 | C++                           | C                                                              |
 |-------------------------------|----------------------------------------------------------------|
-| `class K : public B { ... }`  | `struct K { struct B _base; ... }`                             |
-| method `K::f(int)`            | `K_f(struct K *this, int)`; when overloaded `K_f_i`, `K_f_d`   |
-| virtual method                | entry in `struct K_vt`; call `obj->_vptr->f(obj, ...)`         |
-| constructor/destructor        | `K_ctor(...)`, `K_dtor(...)`                                   |
+| `class K : public B { ... }`  | `struct _Z1K { struct _Z1B _base; ... }`                       |
+| method `K::f(int)`            | `_ZN1K1fEi(struct _Z1K *this, int)`; `f(double)`: `_ZN1K1fEd`  |
+| virtual method                | entry in the vtable `struct _ZTV1K`; call `obj->_vptr->f(obj, ...)` |
+| constructor/destructor        | `_ZN1KC1E...(...)`, `_ZN1KD1Ev(...)`                           |
 | `T&` / `const T&`             | `T *`                                                          |
 | class as a value parameter    | the caller creates a copy and passes its address               |
 | class as a return value       | extra parameter `_ret`, the object is constructed there        |
 | `std::cout << x`              | `fprintf(stdout, "%d", x)`                                     |
-| `new K(1)` / `delete p`       | `cpp_new(sizeof(struct K))` + `K_ctor` / destructor + `free`   |
-| `Stack<int>`                 | its own struct `struct Stack_i` with its own methods          |
-| `largest<double>(…)`        | its own function `largest_d`                                 |
+| `new K(1)` / `delete p`       | `cpp_new(sizeof(struct _Z1K))` + `_ZN1KC1Ei` / destructor + `free` |
+| `Stack<int>`                 | its own struct `struct _Z5StackIiE` with its own methods      |
+| `largest<double>(…)`        | its own function `_Z7largestIdET_S0_S0_`                     |
+
+### Names in C
+
+Functions, methods, constructors, destructors, operators, template instances, lambdas, static
+fields, variables in namespaces and static local variables get the names g++ gives their
+symbols (Itanium C++ ABI mangling, `src/sema_mangle.cpp`), so `c++filt` shows the C++ name:
+
+```text
+$ c++filt _ZNK3BoxIdE7convertIiEES_IT_Ev _ZZ4mainENKUliE_clEi _ZN2ns1P5countE
+Box<int> Box<double>::convert<int>() const
+main::{lambda(int)#1}::operator()(int) const
+ns::P::count
+```
+
+- with g++'s back references (`S_`, `S0_`, …) and, in function templates, parameters as written
+  with the template's parameters (`T_`, `RKT_`, `DpT_` for a pack); lambdas are local to their
+  function and numbered as in g++ (`_ZZ4mainEUliE_`)
+- vtables are `_ZTV…`, `typeid` descriptors `_ZTI…`; constructors and destructors are the
+  complete-object ones (`C1`, `D1`); static locals `_ZZ<function>E<name>`
+- a struct tag is `_Z` and the mangled type (`struct _Z5CacheIiE`; `c++filt` shows `Cache<int>`),
+  g++ has no symbol for it
+- `main`, functions declared in `extern "C"` and variables of the global namespace keep their
+  names
+- library classes are mangled as in `std` (`St6vector`); where cpp2c's library differs from
+  libstdc++ (no allocator parameter, no `__cxx11`), their names differ too: `St6vectorIiE`
+  instead of `St6vectorIiSaIiEE`
 
 Copies are handled as in C++17: temporary values are constructed directly at the target
 (`K k = K(1);`, `return K(1);`). cpp2c does not perform the *optional* elision of named
@@ -1517,7 +1548,8 @@ side effects the output may therefore differ.
 | `src/parser.*`            | recursive descent; knows class/template names to recognize declarations |
 | `src/ast.hpp`             | syntax tree                                                          |
 | `src/sema.hpp`            | shared data structures of the semantic analysis                      |
-| `src/sema.cpp`            | classes, inheritance, vtable layout, implicit members, name mangling |
+| `src/sema.cpp`            | classes, inheritance, vtable layout, implicit members                |
+| `src/sema_mangle.cpp`     | C names as g++ mangles them (Itanium C++ ABI)                        |
 | `src/sema_expr.cpp`       | name resolution, conversions, overload resolution, operators         |
 | `src/sema_stmt.cpp`       | statements, constructor prologue, destructor epilogue, references    |
 | `src/sema_lambda.cpp`     | lambdas: captures, closure classes                                   |
