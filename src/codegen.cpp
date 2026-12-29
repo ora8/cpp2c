@@ -1219,6 +1219,7 @@ private:
                 out_ += '\n';
                 line("struct " + vt_name(c.name) + " {");
                 ++indent_;
+                if (p_.rtti) line("struct " + class_name(*p_.type_info_class) + " *_ti; /* typeid */");
                 for (const auto& s : *c.vtable) {
                     std::string params = "struct " + class_name(s.self_class) + " *";
                     for (const auto& t : s.params) params += ", " + cty(t);
@@ -1227,6 +1228,13 @@ private:
                 --indent_;
                 line("};");
             }
+        }
+
+        if (!p_.type_infos.empty()) {
+            out_ += "\n/* ---- typeid ---- */\n";
+            for (const auto& [c_name, name] : p_.type_infos)
+                line("static CPP_UNUSED struct " + class_name(*p_.type_info_class) + " " + c_name + " = {\"" +
+                     name + "\"};");
         }
 
         if (!p_.globals.empty()) {
@@ -1260,6 +1268,7 @@ private:
                 const ClassLayout& c = p_.classes[id];
                 if (!c.vtable) continue;
                 std::vector<std::string> entries;
+                if (p_.rtti) entries.push_back("    ._ti = &" + c.type_info + ",");
                 for (const auto& s : *c.vtable)
                     if (s.imp) entries.push_back("    ." + s.field + " = " + *s.imp + ",");
                 if (entries.empty()) {
@@ -1272,6 +1281,7 @@ private:
             }
         }
         dyncast_functions();
+        typeid_functions();
 
         for (size_t i = 0; i < p_.functions.size(); ++i) {
             out_ += '\n';
@@ -1307,6 +1317,22 @@ private:
             if (cond.empty()) cond = "0";
             line("if (" + cond + ") return (struct " + n + " *)p;");
             line("return NULL;");
+            --indent_;
+            line("}");
+        }
+    }
+
+    /// `cpp_typeid_K(p)` for every static class `K` of a `typeid` of a polymorphic object: the
+    /// `type_info` its vtable points to; throws `std::bad_typeid` for a null pointer (`typeid(*p)`).
+    void typeid_functions() {
+        if (p_.typeids.empty()) return;
+        const std::string ti = "struct " + class_name(*p_.type_info_class) + " *";
+        for (ClassId k : p_.typeids) {
+            const std::string& n = class_name(k);
+            line("static CPP_UNUSED " + ti + "cpp_typeid_" + n + "(const struct " + n + " *p) {");
+            ++indent_;
+            line("if (!p) " + p_.bad_typeid + "();");
+            line("return " + vtable_of("p", k) + "->_ti;");
             --indent_;
             line("}");
         }
@@ -2374,6 +2400,10 @@ private:
     }
 
     std::string texpr_construct(const TExprP& e) { return class_lvalue(e); }
+
+    std::string texpr_type_id(const TExprP& e) {
+        return "(*cpp_typeid_" + class_name(e->cls) + "(" + strip_parens(expr(e->a)) + "))";
+    }
 
     std::string texpr_size_of(const TExprP& e) {
         if (e->a->kind == TKind::Var) return "sizeof(" + e->a->s + ")";

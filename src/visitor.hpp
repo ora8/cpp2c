@@ -86,6 +86,7 @@ public:
             case EK::Throw: return self.expr_throw(e, args...);
             case EK::BraceList: return self.expr_brace_list(e, args...);
             case EK::Sizeof: return self.expr_sizeof(e, args...);
+            case EK::Typeid: return self.expr_typeid(e, args...);
             case EK::ConceptId: return self.expr_concept_id(e, args...);
             case EK::Requires: return self.expr_requires(e, args...);
             case EK::Trait: return self.expr_trait(e, args...);
@@ -123,6 +124,7 @@ public:
     R expr_throw(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
     R expr_brace_list(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
     R expr_sizeof(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
+    R expr_typeid(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
     R expr_concept_id(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
     R expr_requires(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
     R expr_trait(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
@@ -215,6 +217,7 @@ public:
             case TKind::BraceArgs: return self.texpr_brace_args(e, args...);
             case TKind::Destroy: return self.texpr_destroy(e, args...);
             case TKind::SizeOf: return self.texpr_size_of(e, args...);
+            case TKind::TypeId: return self.texpr_type_id(e, args...);
         }
         detail::bad_kind();
     }
@@ -244,6 +247,7 @@ public:
     R texpr_brace_args(this auto& self, const TExprP& e, Args... a) { return self.texpr_default(e, a...); }
     R texpr_destroy(this auto& self, const TExprP& e, Args... a) { return self.texpr_default(e, a...); }
     R texpr_size_of(this auto& self, const TExprP& e, Args... a) { return self.texpr_default(e, a...); }
+    R texpr_type_id(this auto& self, const TExprP& e, Args... a) { return self.texpr_default(e, a...); }
 };
 
 /// Visitor over TIR statements (`TSK`). Handlers: `tstmt_<kind>(const TStmt&, Args...)`.

@@ -496,6 +496,47 @@ TExprP Sema::expr_sizeof(const ast::Expr& e) {
     return r;
 }
 
+/// The `std::type_info` object of `t` (without reference and `const`): `_ZTIi`, created in C
+/// with the name as g++ gives it (`typeid(int).name()` is `"i"`).
+std::string Sema::type_info_object(const Type& t) {
+    std::string c_name = mangled_typeinfo(t);
+    if (type_info_names_.insert(c_name).second) type_infos_.emplace_back(c_name, c_name.substr(4));
+    return c_name;
+}
+
+/// `typeid(T)`, `typeid(x)`: the `std::type_info` of the type; of an lvalue of a polymorphic class,
+/// that of its dynamic type (from its vtable; `typeid(*p)` throws `std::bad_typeid` for null).
+/// Otherwise the operand is not evaluated.
+TExprP Sema::expr_typeid(const ast::Expr& e) {
+    auto ti = class_ids_.find("type_info");
+    if (ti == class_ids_.end()) fail("`typeid` needs `#include <typeinfo>`", e.span);
+    type_info_class_ = ti->second;
+    const Type result = Type::class_(ti->second);
+    TExprP v;
+    Type t;
+    if (e.flag) {
+        t = resolve_type(e.type(), e.span).unref();
+    } else {
+        note_unevaluated(*e.a);
+        v = expr(*e.a);
+        t = v->ty.unref();
+    }
+    if (t.is(TypeKind::Ostream)) fail("`typeid` of a stream is not supported", e.span);
+    if (t.is_class()) require_complete(t, e.span);
+    if (v && v->lvalue && t.is_class() && classes_[t.cls].polymorphic) {
+        // the object, not a copy: `typeid(*p)` asks `p` (null: `std::bad_typeid`)
+        TExprP p = v->kind == TKind::Deref ? v->a : unary_node(TKind::AddrOf, "", v, Type::ptr(t, v->konst));
+        typeids_.insert(t.cls);
+        auto r = mk_lv(TKind::TypeId, result, true);
+        r->a = p;
+        r->cls = t.cls;
+        return r;
+    }
+    auto r = mk_lv(TKind::Var, result, true);
+    r->s = type_info_object(t);
+    return r;
+}
+
 std::pair<uint64_t, uint64_t> Sema::size_align(const Type& t) const {
     switch (t.kind) {
         case TypeKind::Prim: {

@@ -3289,6 +3289,19 @@ private:
     ExprP primary() {
         Span sp = span();
         const Token& t = peek();
+        if (peek().is_ident("typeid") && peek(1).is_p(P::LParen)) {  // `typeid(type)` or `typeid(expr)`
+            bump();
+            ExprP e = mk(EK::Typeid, sp);
+            expect(P::LParen);
+            if (looks_like_type()) {
+                e->flag = true;
+                e->set_type(array_suffix(cast_type()));
+            } else {
+                e->a = expr();
+            }
+            expect(P::RParen);
+            return e;
+        }
         switch (t.kind) {
             case TokKind::Int: {
                 ExprP e = mk(EK::Int, sp);

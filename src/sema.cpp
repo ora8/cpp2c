@@ -1685,6 +1685,20 @@ TProgram Sema::check_all() {
         prog.thread_entry = funcs_[t->second[0]].c_name;
     prog.dyncasts = dyncasts_;
     prog.exc_types = exc_types_;
+    if (type_info_class_) {
+        prog.type_info_class = type_info_class_;
+        prog.typeids = typeids_;
+        prog.rtti = !typeids_.empty();
+        if (prog.rtti) {  // every vtable points to the `type_info` of its class
+            for (ClassId id = 0; id < classes_.size(); ++id)
+                if (prog.classes[id].vtable) prog.classes[id].type_info = type_info_object(Type::class_(id));
+            auto t = free_fns_.find("__throw_bad_typeid");
+            if (t == free_fns_.end() || t->second.empty())
+                throw CompileError("`<typeinfo>` lacks `__throw_bad_typeid`", {});
+            prog.bad_typeid = funcs_[t->second[0]].c_name;
+        }
+        prog.type_infos = type_infos_;
+    }
     return prog;
 }
 

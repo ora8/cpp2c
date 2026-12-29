@@ -3,8 +3,8 @@
 //
 // Type erasure through a virtual class: an `any` owns a heap object `__any_holder<T>`
 // (derived from `__any_base`) that holds the value and can copy itself (`clone`).
-// `any_cast<T>` checks the type with `dynamic_cast<__any_holder<T>*>`. Without `typeid`
-// in cpp2c there is no `type()`.
+// `any_cast<T>` checks the type with `dynamic_cast<__any_holder<T>*>`; `type()` asks the
+// holder for `typeid(T)`.
 #pragma once
 
 #include <type_traits>
@@ -18,6 +18,7 @@ public:
 struct __any_base {
     virtual ~__any_base() {}
     virtual __any_base* clone() const = 0;
+    virtual const type_info& type() const = 0;
 };
 
 struct __any_emplace {};
@@ -29,6 +30,7 @@ struct __any_holder : __any_base {
     template <typename... Args>
     __any_holder(__any_emplace, const Args&... args) : value(args...) {}
     __any_base* clone() const override { return new __any_holder(value); }
+    const type_info& type() const override { return typeid(T); }
 };
 
 class any {
@@ -59,6 +61,8 @@ public:
     }
 
     bool has_value() const { return p_ != nullptr; }
+    /// `typeid` of the value; `typeid(void)` if empty
+    const type_info& type() const { return p_ ? p_->type() : typeid(void); }
     void reset() {
         delete p_;
         p_ = nullptr;

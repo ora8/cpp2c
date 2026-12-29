@@ -724,6 +724,11 @@ private:
     TExprP expr_cast(const ast::Expr& e);
     TExprP dynamic_cast_expr(const Type& ty, const TExprP& v, Span span);
     std::set<ClassId> dyncasts_;
+    // `typeid`: the `type_info` objects (C name, `name()`), the classes asked for their dynamic type
+    std::vector<std::pair<std::string, std::string>> type_infos_;
+    std::set<std::string> type_info_names_;
+    std::optional<ClassId> type_info_class_;
+    std::set<ClassId> typeids_;
     TExprP expr_new(const ast::Expr& e);
     TExprP expr_delete(const ast::Expr& e);
     TExprP expr_pack_expand(const ast::Expr& e);
@@ -733,6 +738,8 @@ private:
     TExprP expr_lambda(const ast::Expr& e);
     TExprP expr_brace_list(const ast::Expr& e);
     TExprP expr_sizeof(const ast::Expr& e);
+    TExprP expr_typeid(const ast::Expr& e);
+    std::string type_info_object(const Type& t);
     TExprP expr_concept_id(const ast::Expr& e);
     TExprP expr_requires(const ast::Expr& e);
     TExprP expr_trait(const ast::Expr& e);

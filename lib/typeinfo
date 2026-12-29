@@ -1,8 +1,56 @@
-// <typeinfo> of cpp2c: `std::bad_cast`, thrown by `dynamic_cast` to a reference that fails,
-// written in the C++ subset that cpp2c itself translates. `typeid` is not supported.
+// <typeinfo> of cpp2c: `std::type_info` (the result of `typeid`), `std::bad_typeid` and
+// `std::bad_cast`, thrown by `dynamic_cast` to a reference that fails, written in the C++ subset
+// that cpp2c itself translates.
+//
+// cpp2c creates one `type_info` per type in C (`_ZTI3Dog = {"3Dog"}`), with the name g++ gives
+// it, so `name()`, `==`, `before` and `hash_code` behave as with libstdc++. The vtable of a
+// polymorphic class points to the `type_info` of its class (the dynamic type of `typeid`).
 #pragma once
 
+#include <bits/hash>
+#include <cstddef>
 #include <exception>
+
+class type_info {
+public:
+    // the only field: cpp2c initializes the objects in C as `{"name"}`
+    const char* __name;
+
+    type_info(const type_info&) = delete;
+    type_info& operator=(const type_info&) = delete;
+
+    /// The mangled name, as g++ gives it: `i` for `int`, `3Dog`, `PKc` for `const char*`.
+    const char* name() const { return __name[0] == '*' ? __name + 1 : __name; }
+    bool operator==(const type_info& other) const {
+        return this == &other || (__name[0] != '*' && __type_info_cmp(__name, other.__name) == 0);
+    }
+    bool operator!=(const type_info& other) const { return !(*this == other); }
+    /// The order of the names (as libstdc++).
+    bool before(const type_info& other) const { return __type_info_cmp(__name, other.__name) < 0; }
+    size_t hash_code() const {
+        const char* n = name();
+        size_t len = 0;
+        while (n[len]) ++len;
+        return hash_bytes(n, len, 0xc70f6907ul);
+    }
+
+private:
+    static int __type_info_cmp(const char* a, const char* b) {
+        while (*a && *a == *b) {
+            ++a;
+            ++b;
+        }
+        return static_cast<int>(static_cast<unsigned char>(*a)) - static_cast<int>(static_cast<unsigned char>(*b));
+    }
+};
+
+class bad_typeid : public exception {
+public:
+    const char* what() const override { return "std::bad_typeid"; }
+};
+
+/// `typeid(*p)` with a null pointer `p` (called from C).
+inline void __throw_bad_typeid() { throw bad_typeid(); }
 
 class bad_cast : public exception {
 public:

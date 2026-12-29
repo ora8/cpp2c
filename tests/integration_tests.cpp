@@ -5872,6 +5872,129 @@ int main() {
 )cpp");
 }
 
+TEST(typeid_and_type_info) {
+    // `typeid` of types and expressions, with g++'s names; of a polymorphic object its dynamic type
+    // (evaluated once, `std::bad_typeid` for null), otherwise not evaluated
+    like_gpp("typeid_and_type_info",
+             R"cpp(#include <iostream>
+#include <string>
+#include <typeinfo>
+#include <vector>
+
+struct Animal {
+    virtual ~Animal() {}
+    virtual const char* sound() const = 0;
+};
+struct Dog : Animal {
+    const char* sound() const override { return "Woof"; }
+};
+struct Puppy : Dog {};
+struct Cat : Animal {
+    const char* sound() const override { return "Meow"; }
+};
+struct Plain {
+    int x;
+};
+namespace zoo {
+template <typename T> struct Cage { T* inside; };
+}
+
+template <typename T> void show(const T& x) {
+    std::cout << typeid(T).name() << " " << typeid(x).name() << "\n";
+}
+
+int counter = 0;
+Animal& next(Animal& a) { ++counter; return a; }
+
+int main() {
+    std::cout << typeid(int).name() << " " << typeid(const char*).name() << " " << typeid(double&).name()
+              << " " << typeid(const int).name() << " " << typeid(unsigned long).name() << "\n";
+    std::cout << typeid(Plain).name() << " " << typeid(zoo::Cage<Dog>).name() << " " << (typeid(std::string) == typeid(std::string)) << "\n";
+    Dog d; Puppy p; Cat c;
+    std::vector<Animal*> all{&d, &p, &c};
+    for (Animal* a : all) std::cout << typeid(*a).name() << " " << (typeid(*a) == typeid(Dog)) << " " << typeid(a).name() << "\n";
+    Animal& r = p;
+    std::cout << (typeid(r) == typeid(Puppy)) << (typeid(r) != typeid(Dog)) << (typeid(r) == typeid(Animal)) << "\n";
+    const std::type_info& ti = typeid(next(r));
+    std::cout << ti.name() << " counter " << counter << "\n";
+    Plain pl{1};
+    std::cout << typeid(pl.x = 5).name() << " " << pl.x << "\n";  // not evaluated
+    std::cout << typeid(int).before(typeid(double)) << typeid(Dog).before(typeid(Cat)) << "\n";
+    std::cout << typeid(int).hash_code() << " " << typeid(Dog).hash_code() << "\n";
+    show(42); show(d); show<Animal>(c);
+    Animal* none = nullptr;
+    try {
+        std::cout << typeid(*none).name() << "\n";
+    } catch (const std::bad_typeid& e) {
+        std::cout << "caught " << e.what() << "\n";
+    }
+    try {
+        throw Puppy();
+    } catch (const Animal& e) {
+        std::cout << "thrown " << typeid(e).name() << " " << e.sound() << "\n";
+    }
+    try {
+        throw 7;
+    } catch (int v) {
+        std::cout << "thrown " << typeid(v).name() << v << "\n";
+    }
+    auto lam = [](int v) { return v; };
+    std::cout << typeid(lam).name() << " " << typeid(int[3]).name() << "\n";
+}
+)cpp");
+}
+
+TEST(type_index_and_any_type) {
+    // `std::type_index` as a key of `map` and `unordered_map` (same order and hashes as libstdc++),
+    // `std::any::type()`
+    like_gpp("type_index_and_any_type",
+             R"cpp(#include <any>
+#include <iostream>
+#include <map>
+#include <string>
+#include <typeindex>
+#include <typeinfo>
+#include <unordered_map>
+
+struct Shape {
+    virtual ~Shape() {}
+};
+struct Circle : Shape {};
+struct Square : Shape {};
+
+int main() {
+    std::any a;
+    std::cout << (a.type() == typeid(void)) << " " << a.type().name() << "\n";
+    a = 42;
+    std::cout << a.type().name() << " " << (a.type() == typeid(int)) << "\n";
+    a = std::string("text");
+    std::cout << (a.type() == typeid(std::string)) << "\n";
+    a = 2.5;
+    if (a.type() == typeid(double)) std::cout << "double " << std::any_cast<double>(a) << "\n";
+
+    std::map<std::type_index, std::string> names;
+    names[typeid(int)] = "int";
+    names[typeid(double)] = "double";
+    names[typeid(Circle)] = "circle";
+    names[typeid(Square)] = "square";
+    for (const auto& [k, v] : names) std::cout << k.name() << "=" << v << " ";
+    std::cout << "\n";
+    Circle c;
+    Shape& s = c;
+    std::cout << names[typeid(s)] << " " << names.size() << "\n";
+
+    std::unordered_map<std::type_index, int> counts;
+    Square q1, q2;
+    Shape* shapes[] = {&c, &q1, &q2};
+    for (Shape* p : shapes) ++counts[std::type_index(typeid(*p))];
+    std::cout << counts[typeid(Square)] << counts[typeid(Circle)] << " " << counts.size() << "\n";
+    std::type_index i1 = typeid(int), i2 = typeid(long);
+    std::cout << (i1 < i2) << (i1 != i2) << (i1 == std::type_index(typeid(int))) << " "
+              << (i1.hash_code() == typeid(int).hash_code()) << " " << std::hash<std::type_index>()(i2) << "\n";
+}
+)cpp");
+}
+
 TEST(views_filter) {
     like_gpp("views_filter",
              R"cpp(#include <generator>

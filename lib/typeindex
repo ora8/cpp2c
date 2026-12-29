@@ -1,0 +1,30 @@
+// <typeindex> of cpp2c: `std::type_index`, a copyable, comparable wrapper of a `std::type_info`
+// (as a key of a `map` or an `unordered_map`), written in the C++ subset that cpp2c itself
+// translates.
+#pragma once
+
+#include <bits/hash>
+#include <typeinfo>
+
+class type_index {
+public:
+    type_index(const type_info& t) : t_(&t) {}
+
+    const char* name() const { return t_->name(); }
+    size_t hash_code() const { return t_->hash_code(); }
+
+    bool operator==(const type_index& o) const { return *t_ == *o.t_; }
+    bool operator!=(const type_index& o) const { return !(*t_ == *o.t_); }
+    bool operator<(const type_index& o) const { return t_->before(*o.t_); }
+    bool operator<=(const type_index& o) const { return !o.t_->before(*t_); }
+    bool operator>(const type_index& o) const { return o.t_->before(*t_); }
+    bool operator>=(const type_index& o) const { return !t_->before(*o.t_); }
+
+private:
+    const type_info* t_;
+};
+
+template <>
+struct hash<type_index> {
+    size_t operator()(const type_index& t) const { return t.hash_code(); }
+};

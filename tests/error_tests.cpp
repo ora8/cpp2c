@@ -201,6 +201,14 @@ TEST(forwarding_references) {
     CHECK(ok("template <typename T> struct Box { Box(T&& t) {} };\nint main() { Box b(1); }"));
 }
 
+TEST(typeid_errors) {
+    expect("int main() { return typeid(int) == typeid(int); }", "`typeid` needs `#include <typeinfo>`");
+    expect("#include <typeinfo>\nstruct S;\nint main() { return typeid(S) == typeid(int); }",
+           "class `S` is still incomplete at this point");
+    expect("#include <typeinfo>\nint main() { std::type_info t = typeid(int); }",
+           "`type_info` cannot be copied (its copy constructor is deleted)");
+}
+
 TEST(failed_class_instantiation_is_not_a_substitution_failure) {
     // `View<Vec>` has a field `Cache<int&>`: a reference is not allowed for a class with fields.
     // The instance fails after it was registered; where it is only tried (a candidate's return
@@ -745,8 +753,7 @@ TEST(unordered_multimap_and_multiset) {
 
 TEST(any) {
     const std::string h = "#include <any>\n#include <string>\n";
-    expect(h + "int main() { std::any a = 1; return a.type() == typeid(int); }",
-           "`typeid` is not supported by this C++ subset");
+    CHECK(ok(h + "int main() { std::any a = 1; return a.type() == typeid(int); }"));  // `<any>` has `<typeinfo>`
     expect(h + "struct NC { NC() {} NC(const NC&) = delete; };\nint main() { std::any a = NC(); }",
            "`NC` cannot be copied (its copy constructor is deleted)");
     expect(h + "int main() { std::any a = 1; int* p = std::any_cast<int>(a); }",

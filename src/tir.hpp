@@ -69,6 +69,7 @@ enum class TKind {
     Destroy,      // explicit destructor call `a.~T()` (class cls)
     BraceArgs,    // `{args}` as an argument: only during overload resolution, replaced by convert_arg
     SizeOf,       // sizeof the type of `a` (`a` itself is not evaluated)
+    TypeId,       // `typeid` of the object `a` points to (polymorphic class cls): its dynamic type
 };
 
 enum class PrintK {
@@ -182,7 +183,7 @@ struct TCatch {
 
 /// Run-time type descriptor of a type that is thrown or caught (`struct cpp_type`).
 struct ExcType {
-    std::string c_name;   // `cpp_type_...`
+    std::string c_name;   // `cpp_exc_3Dog`
     std::string display;  // as g++ names it in "terminate called after throwing an instance of '...'"
     std::string base;     // c_name of the descriptor of the base class (or empty)
 };
@@ -204,6 +205,7 @@ struct ClassLayout {
     std::vector<uint64_t> field_aligns;  // per field: `alignas` (0: none)
     uint64_t align = 0;                  // `struct alignas(16) S` (0: none)
     std::optional<std::vector<VSlot>> vtable;
+    std::string type_info;              // with `rtti`: C name of the class's `type_info` (`_ZTI…`)
     std::optional<std::string> copy;    // missing = trivial (struct assignment)
     std::optional<std::string> assign;  // implicit assignment; missing = trivial
     std::optional<std::string> assign_any;  // any assignment `T& operator=(const T&)`; missing = trivial
@@ -248,6 +250,12 @@ struct TProgram {
     bool coroutines = false;         // a coroutine (`std::generator`): their run time is needed
     std::vector<ExcType> exc_types;  // bases before derived classes
     std::set<ClassId> dyncasts;      // targets of `dynamic_cast`: a check function `cpp_dyncast_K` each
+    // `typeid`: the `std::type_info` objects (C name `_ZTI…`, `name()`), all before they are used
+    std::vector<std::pair<std::string, std::string>> type_infos;
+    std::optional<ClassId> type_info_class;  // `std::type_info`, if `typeid` is used
+    bool rtti = false;          // the dynamic type is asked: every vtable points to its `type_info` (`_ti`)
+    std::set<ClassId> typeids;  // static classes of a dynamic `typeid`: a function `cpp_typeid_K` each
+    std::string bad_typeid;     // C name of the function that throws `std::bad_typeid`
     std::string thread_entry;  // <thread>: the C name of `__thread_run` (the threads' run time is needed)
 };
 

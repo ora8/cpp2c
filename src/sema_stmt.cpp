@@ -218,7 +218,8 @@ std::string Sema::gpp_name(const Type& t) const {
 }
 
 std::string Sema::exc_type(const Type& t) {
-    std::string name = mangled_typeinfo(t);
+    // `cpp_exc_3Dog`: `_ZTI3Dog` is the `std::type_info` of `typeid`
+    std::string name = "cpp_exc_" + mangled_typeinfo(t).substr(4);
     if (exc_type_names_.count(name)) return name;
     ExcType x;
     x.c_name = name;

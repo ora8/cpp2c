@@ -1001,8 +1001,8 @@ try {
   `dynamic_cast`. Construction and assignment from any copyable value (an array is stored as a
   pointer, as in C++), `has_value`, `reset`, `swap`, `emplace<T>`, `make_any<T>`,
   `any_cast<T>(a)` (also `T&` and `const T&`; `bad_any_cast` with libstdc++'s message) and
-  `any_cast<T>(&a)` (`nullptr` for another type). No `type()`, since cpp2c has no `typeid`; and
-  no small-object optimization (every value is on the heap).
+  `any_cast<T>(&a)` (`nullptr` for another type), `type()` (`typeid(void)` if empty). No
+  small-object optimization (every value is on the heap).
 - `<tuple>`: `tuple<Ts...>` as a recursive struct `{ T0 head; __tstore<T1, …> tail; }`,
   construction from values (converted to the element types), from a `pair` and from another
   tuple, `make_tuple`, `tie` (a tuple of references; `std::ignore` drops a value),
@@ -1348,6 +1348,12 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
 - correct behavior of virtual calls in constructors and destructors
 - qualified base calls `Base::method()`
 - conversion derived → base for pointers and references; slicing when passed by value
+- `typeid` (`<typeinfo>`): `typeid(T)` and `typeid(x)` give a `std::type_info` with the name g++
+  gives the type (`name()` is `i`, `PKc`, `3Dog`, `N3zoo4CageI3DogEE`); `==`, `!=`, `before`
+  and `hash_code` as in libstdc++. Of an lvalue of a polymorphic class `typeid` gives the
+  dynamic type: every vtable then points to the `type_info` of its class, and `typeid(*p)` with
+  a null `p` throws `std::bad_typeid`. Any other operand is not evaluated.
+  `std::type_index` (`<typeindex>`) makes it a key of `map` and `unordered_map`
 
 **Operators and overloading**
 - overloading of free functions, methods and constructors by parameter types (ranking:
@@ -1392,6 +1398,7 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
 | class as a return value       | extra parameter `_ret`, the object is constructed there        |
 | `std::cout << x`              | `fprintf(stdout, "%d", x)`                                     |
 | `new K(1)` / `delete p`       | `cpp_new(sizeof(struct _Z1K))` + `_ZN1KC1Ei` / destructor + `free` |
+| `typeid(int)` / `typeid(*p)`  | the object `_ZTIi = {"i"}` / `(*cpp_typeid__Z1K(p))`, from `p->_vptr->_ti` |
 | `Stack<int>`                 | its own struct `struct _Z5StackIiE` with its own methods      |
 | `largest<double>(…)`        | its own function `_Z7largestIdET_S0_S0_`                     |
 
@@ -1411,7 +1418,8 @@ ns::P::count
 - with g++'s back references (`S_`, `S0_`, …) and, in function templates, parameters as written
   with the template's parameters (`T_`, `RKT_`, `DpT_` for a pack); lambdas are local to their
   function and numbered as in g++ (`_ZZ4mainEUliE_`)
-- vtables are `_ZTV…`, `typeid` descriptors `_ZTI…`; constructors and destructors are the
+- vtables are `_ZTV…`, the `std::type_info` objects of `typeid` `_ZTI…` (the records that
+  match exceptions to `catch` clauses `cpp_exc_…`); constructors and destructors are the
   complete-object ones (`C1`, `D1`); static locals `_ZZ<function>E<name>`
 - a struct tag is `_Z` and the mangled type (`struct _Z5CacheIiE`; `c++filt` shows `Cache<int>`),
   g++ has no symbol for it
@@ -1521,7 +1529,6 @@ conversion of `std::reference_wrapper` to `T&` (use `get()`; thread arguments ar
 static local objects are not initialized thread-safely,
 `long double` (only as the parameter of a literal operator, where it is `double`),
 string literals with a suffix (`"abc"s`),
-`typeid` and `any::type()`,
 `forward_as_tuple`, deduction from constructor templates (`std::tuple t;` for `tuple<>`),
 `visit` with more than one variant, the `overloaded` pattern (multiple inheritance),
 function pointer types,

@@ -72,7 +72,6 @@ constexpr KwEntry KEYWORDS[] = {
 constexpr std::string_view UNSUPPORTED[] = {
     "co_await",
     "asm",
-    "typeid",
 };
 
 struct PEntry {
