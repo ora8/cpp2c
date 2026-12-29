@@ -1,4 +1,4 @@
-// <ranges> of cpp2c, part 4: `std::views::repeat`, `cache_latest` (C++26) and `to_input` (C++26)
+// <ranges> of cpp2c, part 4: `std::views::repeat`, `cache_latest` (C++26) and `as_input` (C++26)
 // (included by
 // <bits/ranges_views2> at its end).
 #pragma once
@@ -211,21 +211,21 @@ struct __cache_latest_fn {
 namespace views {
 inline constexpr __cache_latest_fn<void> cache_latest{};
 }  // namespace views
-// ----- to_input_view (C++26) --------------------------------------------------------
+// ----- as_input_view (C++26) --------------------------------------------------------
 
 /// the elements of the range unchanged, but only `++` (an input iterator)
 template <typename It>
-class __to_input_iterator {
+class __as_input_iterator {
 public:
     using reference = typename __iter_reference<It>::type;
     using value_type = remove_cvref_t<reference>;
     using difference_type = long;
 
-    __to_input_iterator() : it_() {}
-    explicit __to_input_iterator(It it) : it_(it) {}
+    __as_input_iterator() : it_() {}
+    explicit __as_input_iterator(It it) : it_(it) {}
 
     reference operator*() const { return *it_; }
-    __to_input_iterator& operator++() {
+    __as_input_iterator& operator++() {
         ++it_;
         return *this;
     }
@@ -244,19 +244,19 @@ private:
 };
 /// read once, as a generator: not for `chunk`, `slide`, `common`, ...
 template <typename It>
-struct __multipass<__to_input_iterator<It>> {
+struct __multipass<__as_input_iterator<It>> {
     static constexpr bool value = false;
 };
 
-/// `std::ranges::to_input_view` (C++26): the elements of `V` (a `ref_view` or an
+/// `std::ranges::as_input_view` (C++26): the elements of `V` (a `ref_view` or an
 /// `owning_view`) as an input range, which other views read only once
 template <typename V>
-class to_input_view {
+class as_input_view {
 public:
-    using iterator = __to_input_iterator<typename V::iterator>;
+    using iterator = __as_input_iterator<typename V::iterator>;
     using sentinel = __as_rvalue_sentinel<typename V::sentinel>;
 
-    to_input_view(V base) : base_(move(base)) {}
+    as_input_view(V base) : base_(move(base)) {}
     iterator begin() const { return iterator(base_.begin()); }
     sentinel end() const { return sentinel{base_.end()}; }
     bool empty() const { return base_.begin() == base_.end(); }
@@ -273,26 +273,26 @@ private:
     V base_;
 };
 template <typename V>
-struct __range_sentinel<to_input_view<V>> {
+struct __range_sentinel<as_input_view<V>> {
     using type = __as_rvalue_sentinel<typename V::sentinel>;
 };
 
-/// `views::to_input`: an object, called as `views::to_input(r)` or applied with
-/// `r | views::to_input`
+/// `views::as_input`: an object, called as `views::as_input(r)` or applied with
+/// `r | views::as_input`
 template <typename D>
-struct __to_input_fn {
+struct __as_input_fn {
     template <typename R>
-    to_input_view<ref_view<R>> operator()(R& r) const {
-        return to_input_view<ref_view<R>>(ref_view<R>(r));
+    as_input_view<ref_view<R>> operator()(R& r) const {
+        return as_input_view<ref_view<R>>(ref_view<R>(r));
     }
     template <typename R>
-    to_input_view<owning_view<R>> operator()(R&& r) const {
-        return to_input_view<owning_view<R>>(owning_view<R>(move(r)));
+    as_input_view<owning_view<R>> operator()(R&& r) const {
+        return as_input_view<owning_view<R>>(owning_view<R>(move(r)));
     }
 };
 
 namespace views {
-inline constexpr __to_input_fn<void> to_input{};
+inline constexpr __as_input_fn<void> as_input{};
 }  // namespace views
 }  // namespace ranges
 
@@ -316,12 +316,12 @@ ranges::cache_latest_view<ranges::owning_view<R>> operator|(R&& r, const ranges:
     return ranges::cache_latest_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)));
 }
 
-/// `r | std::views::to_input`
+/// `r | std::views::as_input`
 template <typename R, typename D>
-ranges::to_input_view<ranges::ref_view<R>> operator|(R& r, const ranges::__to_input_fn<D>&) {
-    return ranges::to_input_view<ranges::ref_view<R>>(ranges::ref_view<R>(r));
+ranges::as_input_view<ranges::ref_view<R>> operator|(R& r, const ranges::__as_input_fn<D>&) {
+    return ranges::as_input_view<ranges::ref_view<R>>(ranges::ref_view<R>(r));
 }
 template <typename R, typename D>
-ranges::to_input_view<ranges::owning_view<R>> operator|(R&& r, const ranges::__to_input_fn<D>&) {
-    return ranges::to_input_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)));
+ranges::as_input_view<ranges::owning_view<R>> operator|(R&& r, const ranges::__as_input_fn<D>&) {
+    return ranges::as_input_view<ranges::owning_view<R>>(ranges::owning_view<R>(move(r)));
 }

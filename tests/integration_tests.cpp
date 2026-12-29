@@ -87,6 +87,16 @@ std::string stdout_of(const std::string& name, const std::string& src, const cpp
 
 bool have_gpp() { return run("g++ --version >/dev/null 2>&1").code == 0; }
 
+/// Does g++ know a library feature (`__cpp_lib_…` of `header` with `-std=std`)? For tests of
+/// features that only newer versions have.
+bool gpp_has(const std::string& std, const std::string& header, const std::string& macro) {
+    if (!have_gpp()) return false;
+    fs::path d = work_dir("gpp-has-" + macro);
+    write_file(d / "probe.cpp", "#include " + header + "\n#ifndef " + macro + "\n#error missing\n#endif\n");
+    return run("g++ -std=" + std + " -fsyntax-only " + quote((d / "probe.cpp").string()) + " >/dev/null 2>&1").code ==
+           0;
+}
+
 /// The same program with g++ (without optional copy elision, like cpp2c).
 /// `elide`: with g++'s copy elision (its `std::generator` crashes without it);
 /// `std`: the C++ standard (`"c++26"` for cpp2c's extensions from C++26, e.g. `views::concat`)
@@ -7903,10 +7913,10 @@ int main() {
              "", true, "c++26");
 }
 
-TEST(views_to_input) {
-    // C++26: compared with g++ -std=c++26
-    like_gpp("views_to_input",
-             R"cpp(#include <iostream>
+TEST(views_as_input) {
+    // C++26 (`views::to_input` in drafts and early GCC 16 snapshots): compared with g++ -std=c++26
+    // if it has `views::as_input`, and always with the output of GCC 16.2
+    const std::string src = R"cpp(#include <iostream>
 #include <list>
 #include <print>
 #include <ranges>
@@ -7916,27 +7926,36 @@ TEST(views_to_input) {
 
 int main() {
     std::vector<int> v{1, 2, 3};
-    auto r = v | std::views::to_input;
+    auto r = v | std::views::as_input;
     for (int& x : r) x *= 2;  // the elements of v, unchanged references
     std::cout << v[0] << v[1] << v[2] << ' ' << r.size() << r.empty() << '\n';
-    for (auto&& x : std::views::to_input(v)) std::cout << std::is_same_v<decltype(x), int&>;
+    for (auto&& x : std::views::as_input(v)) std::cout << std::is_same_v<decltype(x), int&>;
     std::cout << '\n';
     std::list<std::string> words{"one", "two", "three"};
-    for (const std::string& w : words | std::views::to_input | std::views::filter([](const std::string& w) { return w.size() == 3; }))
+    for (const std::string& w : words | std::views::as_input | std::views::filter([](const std::string& w) { return w.size() == 3; }))
         std::cout << w << ' ';
     std::cout << '\n';
-    for (int x : std::views::iota(1, 10) | std::views::to_input | std::views::transform([](int x) { return x * x; }) |
+    for (int x : std::views::iota(1, 10) | std::views::as_input | std::views::transform([](int x) { return x * x; }) |
                      std::views::take(4))
         std::cout << x << ' ';
     std::cout << '\n';
-    for (auto [i, x] : std::vector<int>{7, 8} | std::views::to_input | std::views::enumerate) std::cout << i << x << ' ';
+    for (auto [i, x] : std::vector<int>{7, 8} | std::views::as_input | std::views::enumerate) std::cout << i << x << ' ';
     std::cout << '\n';
-    auto none = std::vector<int>{} | std::views::to_input;
+    auto none = std::vector<int>{} | std::views::as_input;
     std::cout << none.empty() << none.size() << '\n';
-    std::println("{}", std::views::iota(0, 3) | std::views::to_input);
+    std::println("{}", std::views::iota(0, 3) | std::views::as_input);
 }
-)cpp",
-             "", false, "c++26");
+)cpp";
+    const std::string out = gpp_has("c++26", "<ranges>", "__cpp_lib_ranges_as_input")
+                                ? like_gpp("views_as_input", src, "", false, "c++26")
+                                : stdout_of("views_as_input", src);
+    CHECK_EQ(out, std::string("246 30\n"
+                                 "111\n"
+                                 "one two \n"
+                                 "1 4 9 16 \n"
+                                 "07 18 \n"
+                                 "10\n"
+                                 "[0, 1, 2]\n"));
 }
 
 TEST(any) {

@@ -906,7 +906,7 @@ TEST(span) {
     expect("#include <ranges>\nint main() { return static_cast<int>(std::views::repeat(1).size()); }",
            "cpp2c: an endless `std::views::repeat(value)` has no `size()`");
     expect("#include <ranges>\n#include <vector>\nint main() { std::vector<int> v{1, 2}; for (auto c : v | "
-           "std::views::to_input | std::views::chunk(2)) (void)c; }",
+           "std::views::as_input | std::views::chunk(2)) (void)c; }",
            "cpp2c: `std::views::chunk` of an input range (a generator, `views::istream`) is not supported");
     expect(
         "#include <generator>\n#include <ranges>\n#include <vector>\nstd::generator<int> f() { co_yield 1; }\n"
