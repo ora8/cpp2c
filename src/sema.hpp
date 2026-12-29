@@ -905,7 +905,27 @@ private:
     /// the qualified name): becomes a pointer only through a conversion to a pointer type.
     static bool is_overload_set(const TExprP& e) { return e->kind == TKind::Var && e->ty.is(TypeKind::Func); }
     std::optional<FnId> pick_overload(const TExprP& set, const Type& fn) const;
-    TExprP call_pointer(const TExprP& fp, const std::vector<TExprP>& args, Span span);
+    TExprP call_pointer(const TExprP& fp, const std::vector<TExprP>& args, Span span, TExprP self = nullptr);
+    // ----- pointers to members (sema_lambda.cpp) -----
+    /// `&S::x`, `&S::f`: a pointer to a member; nullptr if `S::x` is no non-static member
+    TExprP member_pointer(const ast::Expr& x, Span span);
+    TExprP method_pointer(FnId m, Span span);
+    /// Several methods of that name (`&S::get`): chosen by a conversion to a member pointer type
+    static bool is_method_set(const TExprP& e) {
+        return e->kind == TKind::Var && e->ty.is_member_ptr() && e->flag;
+    }
+    std::optional<FnId> pick_method(const TExprP& set, const Type& to) const;
+    /// The object of `obj.*pm` or `p->*pm` and the member pointer, checked
+    std::pair<TExprP, TExprP> member_operands(ast::BinOp op, const ast::Expr& l, const ast::Expr& r,
+                                              Span span);
+    TExprP member_access(ast::BinOp op, const ast::Expr& l, const ast::Expr& r, Span span);
+    TExprP member_call(ast::BinOp op, const ast::Expr& l, const ast::Expr& r, const std::vector<TExprP>& args,
+                       Span span);
+    TExprP null_member(const Type& t) const;
+    std::optional<int> member_rank(const TExprP& e, const Type& to) const;
+    TExprP member_convert(const TExprP& e, const Type& to, Span span);
+    std::deque<std::unique_ptr<ast::FuncDecl>> thunk_decls_;  // `__mptr_f` of virtual methods (their AST)
+    std::map<FnId, FnId> method_thunks_;                      // a method → its `__mptr_…`
     /// A lambda without captures as a function pointer (through its static member `_FUN`)
     TExprP lambda_to_pointer(const TExprP& e, const Type& to, Span span);
     bool converts_to_pointer(const Type& closure) const;

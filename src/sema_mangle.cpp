@@ -326,6 +326,7 @@ struct Sema::Mangler {
             case TypeKind::Array: return "A" + std::to_string(t.len) + "_" + tkey(t.elem());
             case TypeKind::Ostream: return "So";
             case TypeKind::NullPtr: return "Dn";
+            case TypeKind::Member: return "M" + std::to_string(t.cls) + (t.konst ? "K" : "") + tkey(*t.inner);
             case TypeKind::Func: {
                 std::string k = "F" + tkey(*t.inner);
                 for (const auto& p : *t.params) k += tkey(p);
@@ -355,6 +356,9 @@ struct Sema::Mangler {
             case TypeKind::Ptr: o = "P" + pointee(t); break;
             case TypeKind::Ref: o = (t.rvalue ? "O" : "R") + pointee(t); break;
             case TypeKind::Array: o = "A" + std::to_string(t.len) + "_" + type(t.elem()); break;
+            case TypeKind::Member:  // `M1SKFivE` for `int (S::*)() const`
+                o = "M" + type(Type::class_(t.cls)) + (t.konst ? cv_type(*t.inner) : type(*t.inner));
+                break;
             case TypeKind::Func: {
                 o = "F" + type(*t.inner);
                 for (const auto& p : *t.params) o += type(param_type(p));
@@ -421,6 +425,7 @@ struct Sema::Mangler {
             case AType::Ref:
             case AType::Array: return a.inner && depends(*a.inner);
             case AType::Func:  // `R (*)(A)`
+            case AType::MemberPtr:  // `T C::*` (the class in targs)
                 if (a.inner && depends(*a.inner)) return true;
                 return std::ranges::any_of(
                     a.targs, [&](const TemplateArg& t) { return t.is_type && depends(t.type); });
@@ -443,6 +448,12 @@ struct Sema::Mangler {
                 return std::string(a.rvalue ? "DO" : "DR") + (a.konst ? "K" : "") +
                        dkey(*a.inner, inner_of(ct));
             case AType::Array: return "DA" + array_len(a, ct) + "_" + dkey(*a.inner, inner_of(ct));
+            case AType::MemberPtr: {
+                Type c = ct && ct->is_member_ptr() ? Type::class_(ct->cls) : Type{};
+                const Type* m = ct && ct->is_member_ptr() ? ct->inner.get() : nullptr;
+                return "DM" + dkey(a.targs.at(0).type, m ? &c : nullptr) + (a.konst ? "K" : "") +
+                       dkey(*a.inner, m);
+            }
             case AType::Func: {
                 std::string k = "DF" + dkey(*a.inner, ct ? ct->inner.get() : nullptr);
                 for (size_t i = 0; i < a.targs.size(); ++i)
@@ -497,6 +508,12 @@ struct Sema::Mangler {
             case AType::Ptr: o = "P" + dependent_pointee(a, inner_of(ct)); break;
             case AType::Ref: o = (a.rvalue ? "O" : "R") + dependent_pointee(a, inner_of(ct)); break;
             case AType::Array: o = "A" + array_len(a, ct) + "_" + dependent(*a.inner, inner_of(ct)); break;
+            case AType::MemberPtr: {  // `MT_T0_` for `R T::*`, `MT_KFivE` for `int (T::*)() const`
+                Type c = ct && ct->is_member_ptr() ? Type::class_(ct->cls) : Type{};
+                const Type* m = ct && ct->is_member_ptr() ? ct->inner.get() : nullptr;
+                o = "M" + dependent(a.targs.at(0).type, m ? &c : nullptr) + dependent_pointee(a, m);
+                break;
+            }
             case AType::Func: {  // `PFS0_T0_E` for `R (*)(A)`
                 o = "F" + dependent(*a.inner, ct ? ct->inner.get() : nullptr);
                 for (size_t i = 0; i < a.targs.size(); ++i) {

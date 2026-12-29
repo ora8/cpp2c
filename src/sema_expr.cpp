@@ -551,6 +551,7 @@ std::pair<uint64_t, uint64_t> Sema::size_align(const Type& t) const {
         case TypeKind::Ptr:
         case TypeKind::Ref:
         case TypeKind::NullPtr:
+        case TypeKind::Member:  // an offset or a C function pointer (g++: 16 bytes for methods)
         case TypeKind::Ostream: return {8, 8};
         case TypeKind::Array: {
             auto [n, a] = size_align(t.elem());
@@ -725,8 +726,10 @@ std::optional<int> Sema::rank(const TExprP& e, const Type& to) const {
                 if (promotes_to(et.prim, to.prim)) return 1;
                 return 2;
             }
-            if ((et.is_pointer() || et.is(TypeKind::Array)) && to.prim == Prim::Bool) return 2;
+            if ((et.is_pointer() || et.is(TypeKind::Array) || et.is_member_ptr()) && to.prim == Prim::Bool)
+                return 2;
             return std::nullopt;
+        case TypeKind::Member: return member_rank(e, to);
         case TypeKind::Ptr:
             if (et.is_class() && to.is_fn_ptr() && converts_to_pointer(et)) return 3;  // a lambda
             if (et.is_class()) {  // `operator T*()`
@@ -760,6 +763,10 @@ TExprP Sema::convert(const TExprP& e, const Type& to, Span span) {
         fail("`" + type_name(et) + "` cannot be converted to `" + type_name(to) + "`", span);
     };
     if (et.is_class() && to.is_fn_ptr() && classes_[et.cls].is_closure) return lambda_to_pointer(e, to, span);
+    if (to.is_member_ptr()) return member_convert(e, to, span);
+    if (is_method_set(e))
+        fail("the overloaded method `" + e->s + "` cannot be converted to `" + type_name(to) + "`", span);
+    if (to.is_prim(Prim::Bool) && et.is_member_ptr()) return truth(e, span);
     if (et.is_class() && (to.is_arith() || to.is(TypeKind::Ptr)))
         if (auto f = implicit_conv(et)) return convert(conv_call(e, *f, span), to, span);
     // nothing converts implicitly to an enum; an `enum class` converts to nothing
@@ -1158,8 +1165,8 @@ TExprP Sema::make_call(FnId f, TExprP obj, const std::vector<TExprP>& args, bool
 }
 
 /// `fp(args)` or `(*fp)(args)`: a call through a function pointer
-TExprP Sema::call_pointer(const TExprP& fp, const std::vector<TExprP>& args, Span span) {
-    const Type& ft = fp->ty.elem();
+TExprP Sema::call_pointer(const TExprP& fp, const std::vector<TExprP>& args, Span span, TExprP self) {
+    const Type& ft = fp->ty.is_method_ptr() ? *fp->ty.inner : fp->ty.elem();
     const Type ret = *ft.inner;
     const std::vector<Type>& ps = *ft.params;
     if (args.size() != ps.size()) {
@@ -1177,6 +1184,7 @@ TExprP Sema::call_pointer(const TExprP& fp, const std::vector<TExprP>& args, Spa
     }
     auto call = mk(TKind::Call, Type::void_());
     call->b = fp;
+    call->a = std::move(self);  // a method: the object
     call->args = std::move(targs);
     call->flag = ret.is_class();
     if (ret.is(TypeKind::Ref)) {
@@ -1689,7 +1697,9 @@ TExprP Sema::expr_scoped(const ast::Expr& e) {
         // `&Point::make`: a static method as a function pointer
         if (auto ms = find_methods(cid, e.s2)) {
             if (std::ranges::any_of(*ms, [&](FnId m) { return !funcs_[m].is_static; }))
-                fail("`" + e.s1 + "::" + e.s2 + "` is a method: pointers to members are not supported", span);
+                fail("`" + e.s1 + "::" + e.s2 + "` is a method: `&" + e.s1 + "::" + e.s2 +
+                         "` is a pointer to it",
+                     span);
             if (ms->size() != 1)
                 fail("the overloaded static method `" + e.s1 + "::" + e.s2 + "` cannot be used as a value",
                      span);
@@ -1730,6 +1740,11 @@ TExprP Sema::expr_construct(const ast::Expr& e) {
         return c;
     }
     if (ty.is(TypeKind::Ptr) && e.args.empty()) return mk_text(TKind::Lit, "NULL", ty);  // `T()`: null
+    if (ty.is_member_ptr()) {
+        if (e.args.empty()) return null_member(ty);
+        if (e.args.size() > 1) fail("too many arguments for a conversion", span);
+        return convert(expr(*e.args[0]), ty, span);
+    }
     if (!ty.is_arith() && !ty.is_enum()) fail("invalid type for a construction", span);
     if (e.args.empty()) return mk_text(TKind::Lit, "0", ty);
     if (e.args.size() > 1) fail("too many arguments for a conversion", span);
@@ -1837,7 +1852,12 @@ TExprP Sema::expr_cond(const ast::Expr& e) {
         ty = Type::ptr(x.elem(), true);  // `char*` and `const char*` → `const char*`
     else if (x.is(TypeKind::Ptr) && y.is(TypeKind::NullPtr)) ty = x;
     else if (x.is(TypeKind::NullPtr) && y.is(TypeKind::Ptr)) ty = y;
-    else if (x == y && (x.is(TypeKind::Ptr) || x.is_void())) ty = x;
+    else if (x == y && (x.is(TypeKind::Ptr) || x.is_void() || x.is_member_ptr()))
+        ty = x;
+    else if (x.is_member_ptr() && member_rank(bv, x))
+        ty = x;  // `c ? pm : nullptr`
+    else if (y.is_member_ptr() && member_rank(av, y))
+        ty = y;
     else if (x.is_class() && y.is_class() && x.cls == y.cls) ty = x;
     else fail("`?:` with incompatible types `" + type_name(x) + "` and `" + type_name(y) + "`", e.span);
     auto c = mk(TKind::Cond, ty);
@@ -1848,8 +1868,8 @@ TExprP Sema::expr_cond(const ast::Expr& e) {
         c->konst = av->konst || bv->konst;
     }
     c->a = cv;
-    c->b = av;
-    c->c = bv;
+    c->b = ty.is_member_ptr() ? convert(av, ty, e.span) : av;
+    c->c = ty.is_member_ptr() ? convert(bv, ty, e.span) : bv;
     return c;
 }
 
@@ -2183,6 +2203,8 @@ TExprP Sema::call_object(const TExprP& obj, const std::vector<TExprP>& args, Spa
 }
 
 TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& args_ast, Span span) {
+    if (callee.kind == EK::Binary && (callee.bop == BinOp::PtrMem || callee.bop == BinOp::PtrMemArrow))
+        return member_call(callee.bop, *callee.a, *callee.b, exprs(args_ast), span);
     switch (callee.kind) {
         case EK::Name: {
             const std::string& n = callee.s1;
@@ -2355,7 +2377,14 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
 }
 
 TExprP Sema::unary(UnOp op, const ast::Expr& x, Span span) {
+    if (op == UnOp::Addr && x.kind == EK::Scoped)  // `&S::x`, `&S::f`: a pointer to a member
+        if (TExprP m = member_pointer(x, span)) return m;
     TExprP v = expr(x);
+    if (v->ty.is_member_ptr() && op == UnOp::Not) {  // `!pm`
+        return unary_node(TKind::Unary, "!", truth(v, span), Type::of(Prim::Bool));
+    }
+    if ((v->ty.is_member_ptr() || is_method_set(v)) && op != UnOp::Addr)
+        fail("operator is not applicable to the pointer to member `" + type_name(v->ty) + "`", span);
     // a function: `&f` and `*f` are the function again (it decays to a pointer); `*fp` of a
     // function pointer is the function it points to, which decays back to the pointer
     bool designator = is_overload_set(v) || (v->fid && v->kind == TKind::Var && v->ty.is_fn_ptr());
@@ -2449,6 +2478,7 @@ TExprP Sema::unary(UnOp op, const ast::Expr& x, Span span) {
 }
 
 TExprP Sema::binary(BinOp op, const ast::Expr& l, const ast::Expr& r, Span span) {
+    if (op == BinOp::PtrMem || op == BinOp::PtrMemArrow) return member_access(op, l, r, span);
     TExprP lv = expr(l);
     if (op == BinOp::Shl && lv->ty.is_class()) {
         if (TExprP s = as_stream(lv, span)) lv = s;  // `oss << x` writes to the stream of `oss`
@@ -2515,9 +2545,9 @@ TExprP Sema::binary(BinOp op, const ast::Expr& l, const ast::Expr& r, Span span)
         const char* conv = nullptr;
         if (rv->ty.is_class() && !find_operator("<<", lv, &rv, span))  // printed as its value
             if (auto f = implicit_conv(rv->ty)) rv = conv_call(rv, *f, span);
-        if (rv->ty.is_fn_ptr()) {  // `std::cout << f`: as `bool` (`1`), as in C++
+        if (rv->ty.is_fn_ptr() || rv->ty.is_member_ptr()) {  // `std::cout << f`: as `bool` (`1`), as in C++
             auto b = mk(TKind::Cast, Type::of(Prim::Bool));
-            b->a = rv;
+            b->a = truth(rv, span);
             rv = b;
         }
         const Type& t = rv->ty;
@@ -2639,6 +2669,20 @@ TExprP Sema::builtin_binary(BinOp op, const TExprP& l, const TExprP& r, Span spa
             bool ok;
             if (lt.is_arith() && rt.is_arith()) {
                 ok = true;
+            } else if (lt.is_member_ptr() || rt.is_member_ptr()) {  // `pm == &S::x`, `pm != nullptr`
+                if (op != BinOp::Eq && op != BinOp::Ne) return bad();
+                auto e = mk_text(TKind::Binary, ast::binop_symbol(op), Type::of(Prim::Bool));
+                e->a = lt.is(TypeKind::NullPtr) ? null_member(rt) : l;
+                e->b = rt.is(TypeKind::NullPtr) ? null_member(lt) : r;
+                if (!lt.is(TypeKind::NullPtr) && !rt.is(TypeKind::NullPtr)) {
+                    if (member_rank(r, lt))
+                        e->b = member_convert(r, lt, span);
+                    else if (member_rank(l, rt))
+                        e->a = member_convert(l, rt, span);
+                    else
+                        return bad();
+                }
+                return e;
             } else if (lt.is(TypeKind::NullPtr)) {
                 ok = rt.is_pointer() || rt.is(TypeKind::Array);
             } else if (rt.is(TypeKind::NullPtr)) {

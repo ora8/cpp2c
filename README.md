@@ -1032,6 +1032,40 @@ pointers and an object result comes through `_ret`, as for the definition. `int 
 stays `int (*f)(int)`; a `std::string (*)(const std::string&)` is
 `void (*)(struct _ZSt6string *, struct _ZSt6string *)`.
 
+### Pointers to members
+
+```cpp
+int sum_of(const std::vector<Person>& people, int Person::*field) {
+    int s = 0;
+    for (const auto& p : people) s += p.*field;
+    return s;
+}
+sum_of(people, &Person::age);
+int (Person::*getter)() const = &Person::get_age;
+std::cout << (people[0].*getter)() << (pp->*getter)() << '\n';
+```
+
+- Pointers to data members (`int S::*pm = &S::x;`) and to methods
+  (`int (S::*pf)(int) const = &S::get;`), also of class template instances
+  (`int Box<int>::*`), nested classes and template parameters (`T C::*`), as variables, fields,
+  parameters, globals, array and container elements, and `using Getter = int (Person::*)() const;`.
+- `obj.*pm` and `p->*pm` are the member itself (an lvalue, `const` through a `const` object);
+  `(obj.*pf)(args)` and `(p->*pf)(args)` call the method. A virtual method is called through the
+  object's vtable, as in C++.
+- An overloaded method is chosen by the type of the pointer, also by `const`:
+  `int (Counter::*cv)() const = &Counter::value;`.
+- Comparison with `==`/`!=` and with `nullptr`, `if (pm)`, `!pm`, `c ? &S::x : &S::y`, and
+  `int Base::*` → `int Derived::*`. Zero initialization (`int S::*pm{};`, a global without
+  initializer) makes a null pointer.
+- Templates deduce from them: `template <class C, class T> T get(const C& c, T C::*pm)` and
+  `R (C::*pf)() const` deduce the class and the member's type; the instances are named as in g++
+  (`_Z3getI6SquaredET0_RKT_MS2_S1_`).
+
+In C a pointer to a data member is the member's offset plus 1 (`intptr_t`, so that null is 0;
+g++ uses the offset and -1); `p.*pm` is `*(int *)((char *)&p + (pm - 1))`. A pointer to a
+method is a C function pointer with the object first, `int (*)(struct _Z6Person *)`; for a
+virtual method it points to a small method `__mptr_<name>` that makes the virtual call.
+
 ## Move semantics, `<memory>`, `<optional>` and exceptions
 
 ```cpp
@@ -1481,6 +1515,8 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
 | `std::cout << x`              | `fprintf(stdout, "%d", x)`                                     |
 | `new K(1)` / `delete p`       | `cpp_new(sizeof(struct _Z1K))` + `_ZN1KC1Ei` / destructor + `free` |
 | `int (*f)(int) = twice;`      | `int (*f)(int) = _Z5twicei;`, of a lambda: `_ZZ4mainENUliE_4_FUNEi` |
+| `int S::*pm = &S::x;`         | `intptr_t pm = ((intptr_t)offsetof(struct _Z1S, x) + 1);` |
+| `int (S::*pf)() const = &S::get;` | `int (*pf)(struct _Z1S *) = _ZNK1S3getEv;` |
 | `typeid(int)` / `typeid(*p)`  | the object `_ZTIi = {"i"}` / `(*cpp_typeid__Z1K(p))`, from `p->_vptr->_ti` |
 | `Stack<int>`                 | its own struct `struct _Z5StackIiE` with its own methods      |
 | `largest<double>(…)`        | its own function `_Z7largestIdET_S0_S0_`                     |
@@ -1616,7 +1652,9 @@ static local objects are not initialized thread-safely,
 string literals with a suffix (`"abc"s`),
 `forward_as_tuple`, deduction from constructor templates (`std::tuple t;` for `tuple<>`),
 `visit` with more than one variant, the `overloaded` pattern (multiple inheritance),
-pointers to members (`&S::method`, `int (S::*)()`), a function returning a function pointer
+`auto C::*` parameters of generic lambdas, methods with `&`/`&&` qualifiers (also as pointers to
+members), pointers to members of anonymous unions, `std::invoke` and `std::mem_fn` with pointers
+to members, a function returning a function pointer
 declared without an alias (`int (*pick(char))(int)`), typedefs of function types
 (`typedef int Fn(int);`; `using Fn = int(int);` works), overloaded static methods as values,
 methods of partial specializations outside the class, forward declarations of

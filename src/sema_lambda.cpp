@@ -445,4 +445,236 @@ TExprP Sema::lambda_to_pointer(const TExprP& e, const Type& to, Span span) {
     return function_pointer(it->second, span);
 }
 
+// ----- Pointers to members ------------------------------------------------------------
+//
+// A pointer to a data member is its offset in the object plus 1 (`intptr_t`), so that null is 0
+// and zero initialization makes null pointers (g++ stores the offset and uses -1 for null).
+// A pointer to a method is a C function pointer with the object first: the method itself, or
+// for a virtual one (and an override, whose C `this` is a base class) a method `__mptr_f` that
+// calls it through the vtable.
+
+TExprP Sema::member_pointer(const ast::Expr& x, Span span) {
+    ClassId cid = scoped_class(x);
+    ClassId owner;
+    FieldInfo f;
+    std::string path;
+    if (find_field(cid, x.s2, owner, f, path)) {
+        check_access(owner, f.access, x.s2, span);
+        if (f.is_ref)
+            fail("`" + x.s1 + "::" + x.s2 + "` is a reference: there are no pointers to reference members",
+                 span);
+        if (f.union_group) fail("pointers to members of an anonymous union are not supported", span);
+        require_complete(Type::class_(owner), span);
+        return mk_text(TKind::Lit,
+                       "((intptr_t)offsetof(struct " + classes_[owner].c_name + ", " + f.c_name + ") + 1)",
+                       Type::member(owner, f.ty, f.konst));
+    }
+    auto ms = find_methods(cid, x.s2);
+    if (!ms) return nullptr;
+    std::vector<FnId> methods;
+    for (FnId m : *ms)
+        if (!funcs_[m].is_static && funcs_[m].kind == FnKind::Method) methods.push_back(m);
+    if (methods.empty()) return nullptr;  // a static method: an ordinary function pointer
+    if (methods.size() == 1) return method_pointer(methods.front(), span);
+    auto e = mk(TKind::Var, Type::member(cid, Type::func(Type::void_(), {}), false));
+    e->s = x.s2;
+    e->flag = true;
+    return e;
+}
+
+TExprP Sema::method_pointer(FnId m, Span span) {
+    ensure_return_type(m, span);
+    const Func& fn = funcs_[m];
+    if (fn.is_deleted) fail("`" + fn.name + "` is deleted (`= delete`)", span);
+    check_access(*fn.cls, fn.access, fn.name, span);
+    const ClassId c = *fn.cls;
+    Type ty = Type::member(c, function_type_of(m), fn.is_const);
+    FnId target = m;
+    if (fn.is_virtual || fn.self_class.value_or(c) != c) {
+        auto it = method_thunks_.find(m);
+        if (it == method_thunks_.end()) {
+            // `R __mptr_f(params) [const] { return f(params); }`: a virtual call on `this`
+            auto resolved = [](const Type& t) {
+                ast::AType a = ast::AType::simple(ast::AType::Resolved);
+                a.resolved = make_ref_count_ptr<const Type>(t);
+                return a;
+            };
+            auto node = [&](ast::EK kind, std::string s1 = {}) {
+                auto x = make_arena_unique<ast::Expr>();
+                x->kind = kind;
+                x->span = span;
+                x->s1 = std::move(s1);
+                return x;
+            };
+            auto& d = *thunk_decls_.emplace_back(std::make_unique<ast::FuncDecl>());
+            d.name.name = "__mptr_" + fn.name;
+            d.is_const = fn.is_const;
+            d.span = span;
+            d.ret = resolved(fn.ret);
+            ast::ExprP call = node(ast::EK::Call);
+            call->a = node(ast::EK::Member, fn.name);
+            call->a->a = node(ast::EK::This);
+            call->a->flag = true;  // `this->f(…)`
+            for (size_t i = 0; i < fn.params.size(); ++i) {
+                const Type& pt = fn.params[i].ty;
+                ast::ParamDecl p;
+                p.name = "__a" + std::to_string(i);
+                p.ty = resolved(pt);
+                p.span = span;
+                d.params.push_back(std::move(p));
+                ast::ExprP arg = node(ast::EK::Name, "__a" + std::to_string(i));
+                if (pt.is_class() || (pt.is(TypeKind::Ref) && pt.rvalue)) {  // passed on as an rvalue
+                    ast::ExprP mv = node(ast::EK::Call);
+                    mv->a = node(ast::EK::Name, "move");
+                    mv->args.push_back(std::move(arg));
+                    arg = std::move(mv);
+                }
+                call->args.push_back(std::move(arg));
+            }
+            d.body = std::make_unique<ast::Block>();
+            d.body->span = span;
+            auto ret = make_arena_unique<ast::Stmt>();
+            ret->span = span;
+            ret->kind = fn.ret.is_void() ? ast::SK::Expr : ast::SK::Return;
+            ret->e = std::move(call);
+            d.body->stmts.push_back(std::move(ret));
+            FnId t = declare_method(c, d, Access::Public);
+            name_function(t);
+            it = method_thunks_.emplace(m, t).first;
+        }
+        target = it->second;
+    } else if (!fn.is_defined()) {
+        fail("`" + fn.name + "` is declared but not defined", span);
+    }
+    funcs_[target].used = true;
+    auto e = mk(TKind::Var, ty);
+    e->s = funcs_[target].c_name;
+    e->fid = target;
+    return e;
+}
+
+std::optional<FnId> Sema::pick_method(const TExprP& set, const Type& to) const {
+    if (!to.is_method_ptr()) return std::nullopt;
+    auto ms = find_methods(set->ty.cls, set->s);
+    if (!ms) return std::nullopt;
+    for (FnId m : *ms) {
+        const Func& f = funcs_[m];
+        if (f.is_static || f.kind != FnKind::Method || f.is_const != to.konst) continue;
+        if (*f.cls == to.cls && function_type_of(m) == *to.inner) return m;
+    }
+    return std::nullopt;
+}
+
+TExprP Sema::null_member(const Type& t) const {
+    return mk_text(TKind::Lit, t.is_method_ptr() ? "NULL" : "((intptr_t)0)", t);
+}
+
+std::optional<int> Sema::member_rank(const TExprP& e, const Type& to) const {
+    const Type& et = e->ty;
+    if (et.is(TypeKind::NullPtr)) return 2;
+    if (is_method_set(e)) return pick_method(e, to) ? std::optional<int>(0) : std::nullopt;
+    if (!et.is_member_ptr()) return std::nullopt;
+    if (et == to) return 0;
+    // `int Base::*` → `int Derived::*` (the base is at the start of the object)
+    if (et.konst == to.konst && *et.inner == *to.inner && is_derived(to.cls, et.cls)) return 2;
+    return std::nullopt;
+}
+
+TExprP Sema::member_convert(const TExprP& e, const Type& to, Span span) {
+    if (e->ty.is(TypeKind::NullPtr)) return null_member(to);
+    if (is_method_set(e)) {
+        if (auto m = pick_method(e, to)) return method_pointer(*m, span);
+        fail(
+            "no method `" + classes_[e->ty.cls].name + "::" + e->s + "` has the type `" + type_name(to) + "`",
+            span);
+    }
+    if (!member_rank(e, to))
+        fail("`" + type_name(e->ty) + "` cannot be converted to `" + type_name(to) + "`", span);
+    if (e->ty == to) return e;
+    auto c = mk(TKind::Cast, to);
+    c->a = e;
+    return c;
+}
+
+std::pair<TExprP, TExprP> Sema::member_operands(ast::BinOp op, const ast::Expr& l, const ast::Expr& r,
+                                                Span span) {
+    const char* sym = ast::binop_symbol(op);
+    TExprP obj = expr(l);
+    TExprP pm = expr(r);
+    if (op == ast::BinOp::PtrMemArrow) {
+        if (!obj->ty.is(TypeKind::Ptr) || !obj->ty.elem().is_class())
+            fail(std::string("`") + sym + "` needs a pointer to an object on its left, not `" +
+                     type_name(obj->ty) + "`",
+                 span);
+        Type t = obj->ty.elem();
+        bool k = obj->ty.konst;
+        auto d = mk_lv(TKind::Deref, std::move(t), k);
+        d->a = obj;
+        obj = d;
+    }
+    if (!obj->ty.is_class())
+        fail(std::string("`") + sym + "` needs an object on its left, not `" + type_name(obj->ty) + "`",
+             span);
+    if (is_method_set(pm))
+        fail("the overloaded method `" + classes_[pm->ty.cls].name + "::" + pm->s +
+                 "` needs a conversion to a member pointer type first",
+             span);
+    if (!pm->ty.is_member_ptr())
+        fail(std::string("`") + sym + "` needs a pointer to a member on its right, not `" +
+                 type_name(pm->ty) + "`",
+             span);
+    if (obj->ty.cls != pm->ty.cls && !is_derived(obj->ty.cls, pm->ty.cls))
+        fail("`" + type_name(pm->ty) + "` points to a member of `" + classes_[pm->ty.cls].name +
+                 "`, not of `" + type_name(obj->ty) + "`",
+             span);
+    return {obj, pm};
+}
+
+/// `obj.*pm` of a data member: `*(T *)((char *)&obj + (pm - 1))`
+TExprP Sema::member_access(ast::BinOp op, const ast::Expr& l, const ast::Expr& r, Span span) {
+    auto [obj, pm] = member_operands(op, l, r, span);
+    if (pm->ty.is_method_ptr()) fail("a pointer to a method can only be called: `(obj.*pm)(args)`", span);
+    const Type& mt = *pm->ty.inner;
+    bool konst = obj->konst || pm->ty.konst;
+    auto addr = mk(TKind::AddrOf, Type::ptr(obj->ty, obj->konst));
+    addr->a = obj;
+    auto bytes = mk(TKind::Cast, Type::ptr(Type::of(Prim::Char), obj->konst));
+    bytes->a = addr;
+    auto off = mk_text(TKind::Binary, "-", Type::of(Prim::Long));
+    off->a = pm;
+    off->b = mk_text(TKind::Lit, "1", Type::of(Prim::Long));
+    auto at = mk_text(TKind::Binary, "+", bytes->ty);
+    at->a = bytes;
+    at->b = off;
+    auto p = mk(TKind::Cast, Type::ptr(mt, konst));
+    p->a = at;
+    auto d = mk_lv(TKind::Deref, mt, konst);
+    d->a = p;
+    d->xvalue = !obj->lvalue;
+    return d;
+}
+
+/// `(obj.*pm)(args)` of a method: the function pointer called with the object first
+TExprP Sema::member_call(ast::BinOp op, const ast::Expr& l, const ast::Expr& r,
+                         const std::vector<TExprP>& args, Span span) {
+    auto [obj, pm] = member_operands(op, l, r, span);
+    if (!pm->ty.is_method_ptr()) {  // a data member of a callable type: `(obj.*pf)(1)`
+        TExprP v = member_access(op, l, r, span);
+        return call_object(v, args, span);
+    }
+    if (obj->konst && !pm->ty.konst)
+        fail("`" + type_name(pm->ty) +
+                 "` points to a method that is not `const`: it cannot be called on a "
+                 "`const` object",
+             span);
+    auto self = mk(TKind::AddrOf, Type::ptr(obj->ty, false));
+    self->a = obj;
+    TExprP s = self;
+    if (obj->ty.cls != pm->ty.cls) {
+        s = mk(TKind::Cast, Type::ptr(Type::class_(pm->ty.cls), false));
+        s->a = self;
+    }
+    return call_pointer(pm, args, span, s);
+}
+
 }  // namespace cpp2c::sema

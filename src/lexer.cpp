@@ -81,17 +81,19 @@ struct PEntry {
 
 /// Longest character sequences first, so that matching is greedy.
 constexpr PEntry PUNCT[] = {
-    {"...", P::Ellipsis}, {"<<=", P::ShlEq}, {">>=", P::ShrEq}, {"::", P::ColonColon},
-    {"->", P::Arrow}, {"++", P::PlusPlus}, {"--", P::MinusMinus}, {"<<", P::Shl},
-    {">>", P::Shr}, {"&&", P::AndAnd}, {"||", P::OrOr}, {"==", P::EqEq}, {"!=", P::Ne},
-    {"<=", P::Le}, {">=", P::Ge}, {"+=", P::PlusEq}, {"-=", P::MinusEq},
-    {"*=", P::StarEq}, {"/=", P::SlashEq}, {"%=", P::PercentEq}, {"&=", P::AmpEq},
-    {"|=", P::PipeEq}, {"^=", P::CaretEq}, {"##", P::HashHash}, {"(", P::LParen},
-    {")", P::RParen}, {"{", P::LBrace}, {"}", P::RBrace}, {"[", P::LBracket},
-    {"]", P::RBracket}, {";", P::Semi}, {",", P::Comma}, {":", P::Colon}, {".", P::Dot},
-    {"?", P::Question}, {"~", P::Tilde}, {"!", P::Bang}, {"+", P::Plus}, {"-", P::Minus},
-    {"*", P::Star}, {"/", P::Slash}, {"%", P::Percent}, {"&", P::Amp}, {"|", P::Pipe},
-    {"^", P::Caret}, {"=", P::Assign}, {"<", P::Lt}, {">", P::Gt}, {"#", P::Hash},
+    {"...", P::Ellipsis},  {"<<=", P::ShlEq},  {">>=", P::ShrEq},   {"->*", P::ArrowStar},
+    {"::", P::ColonColon}, {"->", P::Arrow},   {"++", P::PlusPlus}, {"--", P::MinusMinus},
+    {"<<", P::Shl},        {">>", P::Shr},     {"&&", P::AndAnd},   {"||", P::OrOr},
+    {"==", P::EqEq},       {"!=", P::Ne},      {"<=", P::Le},       {">=", P::Ge},
+    {"+=", P::PlusEq},     {"-=", P::MinusEq}, {"*=", P::StarEq},   {"/=", P::SlashEq},
+    {"%=", P::PercentEq},  {"&=", P::AmpEq},   {"|=", P::PipeEq},   {"^=", P::CaretEq},
+    {"##", P::HashHash},   {".*", P::DotStar}, {"(", P::LParen},    {")", P::RParen},
+    {"{", P::LBrace},      {"}", P::RBrace},   {"[", P::LBracket},  {"]", P::RBracket},
+    {";", P::Semi},        {",", P::Comma},    {":", P::Colon},     {".", P::Dot},
+    {"?", P::Question},    {"~", P::Tilde},    {"!", P::Bang},      {"+", P::Plus},
+    {"-", P::Minus},       {"*", P::Star},     {"/", P::Slash},     {"%", P::Percent},
+    {"&", P::Amp},         {"|", P::Pipe},     {"^", P::Caret},     {"=", P::Assign},
+    {"<", P::Lt},          {">", P::Gt},       {"#", P::Hash},
 };
 
 /// Index by first character: for each character the positions of the

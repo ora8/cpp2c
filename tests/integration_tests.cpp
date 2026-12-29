@@ -6645,6 +6645,196 @@ int main() {
 )cpp");
 }
 
+TEST(pointers_to_members) {
+    // pointers to data members and to methods (also virtual and overloaded ones), null, comparisons,
+    // conversion to a derived class, and templates that deduce from them
+    like_gpp("pointers_to_members", R"cpp(#include <iostream>
+#include <string>
+#include <vector>
+
+struct Person {
+    std::string name;
+    int age = 0;
+    int height = 0;
+    int get_age() const { return age; }
+    int get_height() const { return height; }
+    void grow(int cm) { height += cm; }
+    std::string greet(const std::string& other) const { return name + " greets " + other; }
+};
+
+struct Shape {
+    virtual ~Shape() {}
+    virtual double area() const { return 0; }
+    virtual std::string name() const { return "shape"; }
+    int id = 7;
+};
+struct Square : Shape {
+    double side = 3;
+    double area() const override { return side * side; }
+    std::string name() const override { return "square"; }
+};
+
+int sum_of(const std::vector<Person>& people, int Person::*field) {
+    int s = 0;
+    for (const auto& p : people) s += p.*field;
+    return s;
+}
+
+template <typename C, typename T>
+T get(const C& c, T C::*pm) {
+    return c.*pm;
+}
+
+template <typename C, typename R>
+R call(const C& c, R (C::*pf)() const) {
+    return (c.*pf)();
+}
+
+struct Counter {
+    int n = 0;
+    int add(int k) { return n += k; }
+    int add(int a, int b) { return n += a + b; }
+    int value() const { return n; }
+    int value() { return n * 100; }
+};
+
+int main() {
+    std::vector<Person> people{{"Ann", 30, 170}, {"Bob", 40, 180}};
+    int Person::*pm = &Person::age;
+    std::cout << people[0].*pm << ' ' << sum_of(people, pm) << ' ' << sum_of(people, &Person::height) << '\n';
+    pm = &Person::height;
+    Person* pp = &people[1];
+    pp->*pm += 5;
+    std::cout << people[1].height << ' ' << (pm == &Person::height) << (pm != &Person::age) << '\n';
+
+    int (Person::*getter)() const = &Person::get_age;
+    std::cout << (people[0].*getter)() << ' ' << (pp->*getter)() << '\n';
+    getter = &Person::get_height;
+    std::cout << (people[0].*getter)() << '\n';
+    void (Person::*grow)(int) = &Person::grow;
+    (people[0].*grow)(4);
+    std::cout << people[0].height << ' ' << (people[1].*(&Person::greet))("Ann") << '\n';
+
+    using Getter = int (Person::*)() const;
+    Getter table[] = {&Person::get_age, &Person::get_height};
+    for (Getter g : table) std::cout << (people[1].*g)() << ' ';
+    std::cout << '\n';
+
+    // virtual methods dispatch through the object
+    double (Shape::*area)() const = &Shape::area;
+    std::string (Shape::*nm)() const = &Shape::name;
+    Square sq;
+    Shape plain;
+    Shape& ref = sq;
+    std::cout << (sq.*area)() << ' ' << (ref.*area)() << ' ' << (plain.*area)() << ' ' << (ref.*nm)() << '\n';
+    int Shape::*idp = &Shape::id;
+    int Square::*sidp = idp;  // base → derived
+    std::cout << sq.*sidp << ' ' << get(sq, &Square::side) << ' ' << get(people[0], &Person::name) << '\n';
+    std::cout << call(people[1], &Person::get_age) << ' ' << call<Shape, std::string>(sq, &Shape::name) << '\n';
+
+    // null and overloads
+    int Person::*none = nullptr;
+    void (Person::*nofn)(int) = nullptr;
+    std::cout << (none == nullptr) << (pm != nullptr) << !none << (nofn == nullptr) << bool(grow) << '\n';
+    int (Counter::*one)(int) = &Counter::add;
+    int (Counter::*two)(int, int) = &Counter::add;
+    int (Counter::*cv)() const = &Counter::value;
+    int (Counter::*mv)() = &Counter::value;
+    Counter c;
+    (c.*one)(2);
+    (c.*two)(3, 4);
+    const Counter& cc = c;
+    std::cout << (cc.*cv)() << ' ' << (c.*mv)() << '\n';
+    std::cout << sizeof(pm) << '\n';
+}
+)cpp");
+}
+
+TEST(pointers_to_members_in_templates_and_algorithms) {
+    // of class template instances and nested classes, in `?:`, captured by lambdas for `std::sort`
+    // and `std::count_if`, and in arrays
+    like_gpp("pointers_to_members_in_templates_and_algorithms", R"cpp(#include <algorithm>
+#include <iostream>
+#include <string>
+#include <vector>
+
+template <typename T>
+struct Box {
+    T value{};
+    T twice() const { return value + value; }
+};
+
+struct Outer {
+    struct Inner {
+        int v = 9;
+    };
+    Inner in;
+};
+
+struct Point {
+    int x, y;
+};
+struct Line {
+    Point from, to;
+};
+
+struct Employee {
+    std::string name;
+    int age;
+    int salary;
+};
+
+template <typename T>
+void sort_by(std::vector<Employee>& v, T Employee::*key) {
+    std::sort(v.begin(), v.end(), [key](const Employee& a, const Employee& b) { return a.*key < b.*key; });
+}
+
+template <typename T>
+int count_set(const std::vector<T>& v, bool T::*flag) {
+    return static_cast<int>(std::count_if(v.begin(), v.end(), [flag](const T& t) { return t.*flag; }));
+}
+struct Task {
+    bool done;
+};
+
+int main() {
+    Box<int> b{21};
+    int Box<int>::*bv = &Box<int>::value;
+    int (Box<int>::*tw)() const = &Box<int>::twice;
+    std::cout << b.*bv << ' ' << (b.*tw)() << '\n';
+
+    Outer o;
+    int Outer::Inner::*iv = &Outer::Inner::v;
+    std::cout << o.in.*iv << '\n';
+
+    Line l{{1, 2}, {3, 4}};
+    bool end = true;
+    Point Line::*which = end ? &Line::to : &Line::from;
+    std::cout << (l.*which).x << (l.*which).y << '\n';
+    (l.*which).x = 30;
+    std::cout << l.to.x << '\n';
+
+    std::vector<Employee> staff{{"Cy", 50, 3000}, {"Al", 30, 5000}, {"Bo", 40, 4000}};
+    sort_by(staff, &Employee::age);
+    for (const auto& e : staff) std::cout << e.name << ' ';
+    sort_by(staff, &Employee::name);
+    for (const auto& e : staff) std::cout << e.name << ' ';
+    sort_by(staff, &Employee::salary);
+    for (const auto& e : staff) std::cout << e.name << ' ';
+    std::cout << '\n';
+    std::vector<Task> tasks{{true}, {false}, {true}};
+    std::cout << count_set(tasks, &Task::done) << '\n';
+
+    int Employee::*fields[] = {&Employee::age, &Employee::salary};
+    for (auto f : fields) {
+        auto key = [f](const Employee& e) { return e.*f; };
+        std::cout << key(staff[0]) << ' ';
+    }
+    std::cout << '\n';
+}
+)cpp");
+}
+
 TEST(views_filter) {
     like_gpp("views_filter",
              R"cpp(#include <generator>

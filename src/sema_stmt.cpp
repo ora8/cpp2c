@@ -902,6 +902,12 @@ void Sema::var_decl_one(const ast::VarDecl& d, std::vector<TStmt>& out) {
                      "= " +
                      v->s + ";`)",
                  span);
+        if (is_method_set(v))
+            fail("`" + classes_[v->ty.cls].name + "::" + v->s +
+                     "` is overloaded: the type of the pointer is needed to choose one (as in `int (" +
+                     classes_[v->ty.cls].name + "::*p)(int) = &" + classes_[v->ty.cls].name + "::" + v->s +
+                     ";`)",
+                 span);
         if (ty.is_void() || ty.is(TypeKind::NullPtr) || ty.is(TypeKind::Ostream)) {
             fail("type cannot be deduced here", span);
         }

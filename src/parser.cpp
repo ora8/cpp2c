@@ -39,6 +39,8 @@ const char* ast::binop_symbol(BinOp op) {
         case BinOp::BitOr: return "|";
         case BinOp::And: return "&&";
         case BinOp::Or: return "||";
+        case BinOp::PtrMem: return ".*";
+        case BinOp::PtrMemArrow: return "->*";
     }
     return "?";
 }
@@ -71,6 +73,14 @@ bool binop_of(const Token& t, BinOp& op, int& prec) {
         case P::Star: op = BinOp::Mul; prec = 10; return true;
         case P::Slash: op = BinOp::Div; prec = 10; return true;
         case P::Percent: op = BinOp::Rem; prec = 10; return true;
+        case P::DotStar:
+            op = BinOp::PtrMem;
+            prec = 11;
+            return true;  // binds tighter than `*`
+        case P::ArrowStar:
+            op = BinOp::PtrMemArrow;
+            prec = 11;
+            return true;
         default: return false;
     }
 }
@@ -1821,7 +1831,16 @@ private:
         AType t = std::move(base);
         bool cur = konst;
         int levels = 0;
-        while (eat(P::Star)) {
+        for (;;) {
+            if (member_ptr_prefix()) {  // `int S::*pm`
+                AType c = member_class();
+                t = member_ptr(std::move(t), std::move(c), cur);
+                cur = false;
+                bool v = false;
+                cv(cur, v);
+                continue;
+            }
+            if (!eat(P::Star)) break;
             if (++levels > kMaxPointerLevels)
                 error("too many `*` (more than " + std::to_string(kMaxPointerLevels) +
                       " levels of pointers)");
@@ -1837,11 +1856,55 @@ private:
             t.rvalue = true;
             cur = false;
         }
-        if (at(P::LParen) && peek(1).is_p(P::Star) && paren_then_params())
+        if (at(P::LParen) && (peek(1).is_p(P::Star) || member_ptr_prefix(1)) && paren_then_params())
             return {pointer_declarator(t), false};
-        if (at(P::LParen) && peek(1).is_ident() && peek(2).is_p(P::ColonColon) && peek(3).is_p(P::Star))
-            error("pointers to members are not supported");  // `int (S::*pm)(int)`
+        if (t.kind == AType::Ref && member_ptr_prefix())
+            error("there are no pointers to members of reference type (`int& S::*`)");
         return {t, cur};
+    }
+
+    /// At `S::*` (also `ns::S::*`, or `T::*` with a template parameter): the position of the `*`
+    size_t member_ptr_prefix(size_t k = 0) const {
+        const Token& t = peek(k);
+        size_t e = 0;
+        if (is_class_template(t) && peek(k + 1).is_p(P::Lt)) {  // `Box<int>::*`
+            e = skip_angles(k + 1);
+            if (!e) return 0;
+        } else if (is_class(t))
+            e = class_chain(k);
+        else if (is_type_param(t))
+            e = k + 1;
+        else
+            return 0;
+        return peek(e).is_p(P::ColonColon) && peek(e + 1).is_p(P::Star) ? e + 1 : 0;
+    }
+    /// Reads `S::*`: the class
+    AType member_class() {
+        AType c;
+        if (is_type_param(peek())) {
+            c = AType::simple(AType::TParam);
+            c.name = std::string(bump().text);
+        } else if (is_class_template(peek()) && peek(1).is_p(P::Lt)) {
+            c = AType::simple(AType::TemplateId);
+            c.name = template_name();
+            c.targs = template_args();
+        } else {
+            c = AType::simple(AType::Class);
+            c.name = qualified_class();
+        }
+        expect(P::ColonColon);
+        expect(P::Star);
+        return c;
+    }
+    static AType member_ptr(AType member, AType cls, bool konst) {
+        AType m = AType::simple(AType::MemberPtr);
+        m.inner = make_ref_count_ptr<const AType>(std::move(member));
+        TemplateArg c;
+        c.is_type = true;
+        c.type = std::move(cls);
+        m.targs.push_back(std::move(c));
+        m.konst = konst;
+        return m;
     }
 
     /// At `(`: is the matching `)` followed by `(` (as in `(*f)(int)`)?
@@ -1863,20 +1926,22 @@ private:
     /// left for the next `ident()`; an array inside the parentheses is an array of pointers.
     AType pointer_declarator(AType ret) {
         expect(P::LParen);
-        int stars = 0;
-        while (eat(P::Star)) {
+        std::vector<std::optional<AType>> prefixes;  // `*` (nullopt) or `S::*` (the class)
+        for (;;) {
+            if (member_ptr_prefix())
+                prefixes.emplace_back(member_class());
+            else if (eat(P::Star))
+                prefixes.emplace_back(std::nullopt);
+            else
+                break;
             bool c = false, v = false;
             cv(c, v);  // `(* const f)(int)`: a constant pointer (a top-level `const`)
-            if (++stars > kMaxPointerLevels)
+            if (prefixes.size() > static_cast<size_t>(kMaxPointerLevels))
                 error("too many `*` (more than " + std::to_string(kMaxPointerLevels) +
                       " levels of pointers)");
         }
         std::optional<std::string> name;
-        if (peek().is_ident() && !peek(1).is_p(P::ColonColon)) {
-            name = std::string(bump().text);
-        } else if (peek().is_ident()) {
-            error("pointers to members are not supported");
-        }
+        if (peek().is_ident() && !peek(1).is_p(P::ColonColon)) name = std::string(bump().text);
         AType arr = array_suffix(AType::simple(AType::Void));
         if (at(P::LParen))
             error(
@@ -1884,9 +1949,20 @@ private:
                 "(*)(int); F f(…)`)");
         expect(P::RParen);
         AType t = function_type(std::move(ret));
+        bool const_method = eat_kw(Kw::Const);  // `int (S::*)(int) const`
+        if (at(P::Amp) || at(P::AndAnd))
+            error("pointers to methods with `&` or `&&` qualifiers are not supported");
         eat_kw(Kw::Noexcept);
         declarator_name_ = std::move(name);
-        for (int i = 0; i < stars; ++i) t = AType::wrap(AType::Ptr, t, false);
+        if (const_method && (prefixes.empty() || !prefixes.back()))
+            error("only a pointer to a method can have `const` after its parameters");
+        // the innermost (last) prefix applies first: `int (S::**pp)()` is a pointer to a member pointer
+        for (size_t i = prefixes.size(); i-- > 0;) {
+            if (prefixes[i])
+                t = member_ptr(std::move(t), std::move(*prefixes[i]), std::exchange(const_method, false));
+            else
+                t = AType::wrap(AType::Ptr, t, false);
+        }
         if (arr.kind == AType::Array) {
             arr.inner = make_ref_count_ptr<const AType>(std::move(t));
             return arr;
@@ -2573,7 +2649,8 @@ private:
         // also `Point (*make)(int)`: a function pointer (not a constructor call)
         auto decl_follows = [&](size_t k) {
             return decl_follows_tok(peek(k)) ||
-                   (peek(k).is_p(P::LParen) && peek(k + 1).is_p(P::Star) && paren_then_params(k));
+                   (peek(k).is_p(P::LParen) && (peek(k + 1).is_p(P::Star) || member_ptr_prefix(k + 1)) &&
+                    paren_then_params(k));
         };
         // read `A::Unknown x;` as a declaration, so that the message fits
         auto unknown_nested = [&](size_t k) {

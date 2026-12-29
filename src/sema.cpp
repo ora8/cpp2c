@@ -480,6 +480,15 @@ Type Sema::resolve_type(const ast::AType& t, Span span) {
             if (it.is_void() || it.is(TypeKind::Func)) fail("invalid reference type", span);
             return t.rvalue ? Type::rref(it, t.konst) : Type::ref(it, t.konst);
         }
+        case ast::AType::MemberPtr: {  // `int S::*`, `int (S::*)(int) const`
+            Type c = resolve_type(t.targs.at(0).type, span);
+            if (!c.is_class())
+                fail("`" + type_name(c) + "` is not a class: it has no members to point to", span);
+            Type m = resolve_type(*t.inner, span);
+            if (m.is(TypeKind::Ref) || m.is_void())
+                fail("`" + type_name(m) + "` cannot be the type of a member", span);
+            return Type::member(c.cls, std::move(m), t.konst);
+        }
         case ast::AType::Func: {
             Type ret = resolve_type(*t.inner, span);
             std::vector<Type> ps;
@@ -608,6 +617,15 @@ std::string Sema::type_name(const Type& t) const {
         case TypeKind::Array: return type_name(*t.inner) + "[" + std::to_string(t.len) + "]";
         case TypeKind::Ostream: return "std::ostream";
         case TypeKind::NullPtr: return "std::nullptr_t";
+        case TypeKind::Member: {  // `int S::*`, `int (S::*)(int) const`
+            const std::string& c = classes_[t.cls].name;
+            if (!t.inner->is(TypeKind::Func))
+                return (t.konst ? "const " : "") + type_name(*t.inner) + " " + c + "::*";
+            std::string s = type_name(*t.inner->inner) + " (" + c + "::*)(";
+            for (size_t i = 0; i < t.inner->params->size(); ++i)
+                s += (i ? ", " : "") + type_name((*t.inner->params)[i]);
+            return s + ")" + (t.konst ? " const" : "");
+        }
         case TypeKind::Func: {
             std::string s = type_name(*t.inner) + "(";
             for (size_t i = 0; i < t.params->size(); ++i) s += (i ? ", " : "") + type_name((*t.params)[i]);
@@ -1531,6 +1549,8 @@ std::string Sema::type_code(const Type& t) const {
         case TypeKind::Array: return type_code(*t.inner) + "a";
         case TypeKind::Ostream: return "os";
         case TypeKind::NullPtr: return "n";
+        case TypeKind::Member:
+            return "M" + classes_[t.cls].c_name + (t.konst ? "c" : "") + type_code(*t.inner);
         case TypeKind::Func: {
             std::string s = "F" + type_code(*t.inner);
             for (const auto& p : *t.params) s += "_" + type_code(p);

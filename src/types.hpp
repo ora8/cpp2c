@@ -31,7 +31,7 @@ Prim common(Prim a, Prim b);
 /// Is `from → to` a promotion (and not a general conversion)?
 bool promotes_to(Prim from, Prim to);
 
-enum class TypeKind { Void, Prim, Class, Ptr, Ref, Array, Ostream, NullPtr, Func };
+enum class TypeKind { Void, Prim, Class, Ptr, Ref, Array, Ostream, NullPtr, Func, Member };
 
 struct Type;
 using TypeP = ref_count_ptr<const Type>;
@@ -40,10 +40,10 @@ using TypeP = ref_count_ptr<const Type>;
 struct Type {
     TypeKind kind = TypeKind::Void;
     Prim prim = Prim::Int;  // Prim
-    ClassId cls = 0;        // Class
-    TypeP inner;            // Ptr, Ref, Array; Func: return type
+    ClassId cls = 0;        // Class; Member: the class of the member
+    TypeP inner;            // Ptr, Ref, Array; Func: return type; Member: the member's type
     ref_count_ptr<const std::vector<Type>> params;  // Func: parameter types
-    bool konst = false;     // Ptr/Ref: target is `const`
+    bool konst = false;     // Ptr/Ref: target is `const`; Member: a `const` method or member
     bool rvalue = false;    // Ref: rvalue reference `T&&`
     uint64_t len = 0;       // Array (0 = unknown)
     uint32_t enm = 0;       // Prim: an enumeration (index + 1) with the underlying type `prim`; 0 = none
@@ -104,6 +104,15 @@ struct Type {
         t.params = make_ref_count_ptr<const std::vector<Type>>(std::move(params));
         return t;
     }
+    /// Pointer to a member `T C::*`; to a method if `t` is a function type (`int (C::*)(int)`)
+    static Type member(ClassId c, Type t, bool konst) {
+        Type m;
+        m.kind = TypeKind::Member;
+        m.cls = c;
+        m.inner = node(std::move(t));
+        m.konst = konst;
+        return m;
+    }
     static Type nullptr_() {
         Type t;
         t.kind = TypeKind::NullPtr;
@@ -117,7 +126,10 @@ struct Type {
     bool is_arith() const { return kind == TypeKind::Prim; }
     bool is_integer() const { return kind == TypeKind::Prim && cpp2c::is_integer(prim); }
     bool is_pointer() const { return kind == TypeKind::Ptr || kind == TypeKind::NullPtr; }
-    bool is_scalar() const { return is_arith() || is_pointer(); }
+    bool is_scalar() const { return is_arith() || is_pointer() || kind == TypeKind::Member; }
+    /// A pointer to a data member (an offset; -1: null) or to a method
+    bool is_member_ptr() const { return kind == TypeKind::Member; }
+    bool is_method_ptr() const { return kind == TypeKind::Member && inner->kind == TypeKind::Func; }
     bool is_class() const { return kind == TypeKind::Class; }
     /// A function pointer `R (*)(Args...)`
     bool is_fn_ptr() const { return kind == TypeKind::Ptr && inner->kind == TypeKind::Func; }

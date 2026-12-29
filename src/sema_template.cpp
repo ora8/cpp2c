@@ -197,6 +197,7 @@ struct Subst {
             case AType::Nested: r.inner = make_ref_count_ptr<const AType>(type(*t.inner)); return r;
             case AType::TemplateId: r.targs = targs(t.targs); return r;
             case AType::Func:
+            case AType::MemberPtr:
                 r.inner = make_ref_count_ptr<const AType>(type(*t.inner));
                 r.targs = targs(t.targs);  // expands `Args...`
                 return r;
@@ -713,6 +714,7 @@ bool mentions_tparam(const AType& t) {
             return std::ranges::any_of(
                 t.targs, [](const TemplateArg& a) { return a.is_type ? mentions_tparam(a.type) : true; });
         case AType::Func:
+        case AType::MemberPtr:
             return mentions_tparam(*t.inner) ||
                    std::ranges::any_of(t.targs, [](const TemplateArg& a) { return mentions_tparam(a.type); });
         default: return false;
@@ -1849,6 +1851,12 @@ bool Sema::deduce(const AType& pattern, const Type& arg, const std::set<std::str
                 ++i;
             }
             return i == ps.size();
+        }
+        case AType::MemberPtr: {  // `T C::*`, `R (C::*)(Args...) const`: the class and the member's type
+            if (!arg.is_member_ptr()) return !mentions_tparam(pattern);
+            if (arg.is_method_ptr() && pattern.konst != arg.konst) return false;
+            return deduce(pattern.targs.at(0).type, Type::class_(arg.cls), fixed, b, false) &&
+                   deduce(*pattern.inner, *arg.inner, fixed, b, false);
         }
         case AType::Array: {  // `T (&a)[N]`: element type and length of the array
             if (!arg.is(TypeKind::Array)) return !mentions_tparam(pattern);

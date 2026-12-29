@@ -43,6 +43,8 @@ struct AType {
         Enum,        // enumeration (name, qualified)
         Decltype,    // `decltype(expr)`: the expression is in len_expr; paren = `decltype((expr))`
         TypeOp,      // built-in type operator `__remove_reference(T)` (name, targs)
+        MemberPtr,   // pointer to a member `T C::*` (inner = T, targs[0] = C; konst: `const T` or a
+                     // `const` method)
     };
     std::string name;                     // Class, TParam, TemplateId
     std::string len_param;                // array whose length is a template parameter `T a[N]`
@@ -119,7 +121,26 @@ enum class Access { Public, Protected, Private };
 enum class UnOp : uint8_t { Neg, Plus, Not, BitNot, Deref, Addr, PreInc, PreDec, PostInc, PostDec };
 
 enum class BinOp : uint8_t {
-    Mul, Div, Rem, Add, Sub, Shl, Shr, Lt, Le, Gt, Ge, Eq, Ne, BitAnd, BitXor, BitOr, And, Or,
+    Mul,
+    Div,
+    Rem,
+    Add,
+    Sub,
+    Shl,
+    Shr,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eq,
+    Ne,
+    BitAnd,
+    BitXor,
+    BitOr,
+    And,
+    Or,
+    PtrMem,       // `obj.*pm`
+    PtrMemArrow,  // `p->*pm`
 };
 
 const char* binop_symbol(BinOp op);

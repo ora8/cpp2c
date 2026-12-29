@@ -231,11 +231,29 @@ TEST(function_pointers) {
            "only a lambda without captures converts to a function pointer");
     expect(h + "int main() { int (*f)(int) = [](double x) { return 1; }; }",
            "the lambda cannot be converted to `int (*)(int)`: its parameters or its result are different");
-    // pointers to members
-    expect("struct S { int get() { return 1; } };\nint main() { auto p = &S::get; }",
-           "`S::get` is a method: pointers to members are not supported");
-    expect("struct S { int get() { return 1; } };\nint main() { int (S::*p)() = &S::get; }",
-           "pointers to members are not supported");
+}
+
+TEST(pointers_to_members) {
+    const std::string s = "struct S { int x = 1; int f() { return 2; } int g(int); int g(double); };\n";
+    expect(s + "int main() { const S s; int (S::*p)() = &S::f; return (s.*p)(); }",
+           "`int (S::*)()` points to a method that is not `const`: it cannot be called on a `const` object");
+    expect(s + "int main() { S s; int (S::*p)() = &S::f; auto x = s.*p; }",
+           "a pointer to a method can only be called: `(obj.*pm)(args)`");
+    expect(s + "struct T { int y; };\nint main() { T t; int S::*p = &S::x; return t.*p; }",
+           "`int S::*` points to a member of `S`, not of `T`");
+    expect(s + "int main() { auto p = &S::g; }",
+           "`S::g` is overloaded: the type of the pointer is needed to choose one");
+    expect(s + "int main() { long (S::*p)() = &S::f; }", "`int (S::*)()` cannot be converted to `long (S::*)()`");
+    expect(s + "int main() { int S::*p = &S::x; p++; }",
+           "operator is not applicable to the pointer to member `int S::*`");
+    expect(s + "int main() { int S::*p = &S::x; int* q = p; }", "`int S::*` cannot be converted to `int*`");
+    expect(s + "int main() { int S::*p = &S::x; int k = 1; return k->*p; }",
+           "`->*` needs a pointer to an object on its left, not `int`");
+    expect("class S { int x = 0; };\nint main() { int S::*p = &S::x; }", "`S::x` is private");
+    expect("struct S { int& r; };\nint main() { int& S::*p = &S::r; }",
+           "there are no pointers to members of reference type");
+    expect("struct S { int& r; };\nint main() { auto p = &S::r; }",
+           "`S::r` is a reference: there are no pointers to reference members");
 }
 
 TEST(algorithms) {
