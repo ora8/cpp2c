@@ -260,8 +260,10 @@ template <bool B, typename T = void>
 using enable_if_t = __enable_if(B, T);
 
 /// a value of type `T` for `decltype` (`std::declval`; never called); `T` may be an lvalue
-/// reference (`__declval<int&>()` is an lvalue)
+/// reference (`__declval<int&>()` is an lvalue). Through a variable: Clang rejects `*(T *)NULL`
+/// in the C code (`-Wnull-dereference`).
 template <typename T>
 T __declval() {
-    return *static_cast<remove_reference_t<T>*>(nullptr);
+    remove_reference_t<T>* p = nullptr;
+    return *p;
 }
