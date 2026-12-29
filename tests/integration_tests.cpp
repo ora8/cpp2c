@@ -7661,6 +7661,42 @@ int main() {
              "", true, "c++26");
 }
 
+TEST(views_to_input) {
+    // C++26: compared with g++ -std=c++26
+    like_gpp("views_to_input",
+             R"cpp(#include <iostream>
+#include <list>
+#include <print>
+#include <ranges>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+int main() {
+    std::vector<int> v{1, 2, 3};
+    auto r = v | std::views::to_input;
+    for (int& x : r) x *= 2;  // the elements of v, unchanged references
+    std::cout << v[0] << v[1] << v[2] << ' ' << r.size() << r.empty() << '\n';
+    for (auto&& x : std::views::to_input(v)) std::cout << std::is_same_v<decltype(x), int&>;
+    std::cout << '\n';
+    std::list<std::string> words{"one", "two", "three"};
+    for (const std::string& w : words | std::views::to_input | std::views::filter([](const std::string& w) { return w.size() == 3; }))
+        std::cout << w << ' ';
+    std::cout << '\n';
+    for (int x : std::views::iota(1, 10) | std::views::to_input | std::views::transform([](int x) { return x * x; }) |
+                     std::views::take(4))
+        std::cout << x << ' ';
+    std::cout << '\n';
+    for (auto [i, x] : std::vector<int>{7, 8} | std::views::to_input | std::views::enumerate) std::cout << i << x << ' ';
+    std::cout << '\n';
+    auto none = std::vector<int>{} | std::views::to_input;
+    std::cout << none.empty() << none.size() << '\n';
+    std::println("{}", std::views::iota(0, 3) | std::views::to_input);
+}
+)cpp",
+             "", false, "c++26");
+}
+
 TEST(any) {
     like_gpp("any",
              R"cpp(#include <any>
