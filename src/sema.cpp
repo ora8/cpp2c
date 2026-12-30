@@ -144,7 +144,8 @@ TProgram Sema::run(const ast::Program& program) {
         // top-level classes, also those of namespaces (`test::Case`); not nested ones (`Outer::Inner`)
         const std::string& n = item.cls.name;
         if (item.kind == ast::IK::Class && !item.is_template && !class_ids_.count(n) &&
-            (n.find("::") == std::string::npos || namespaces_.count(n.substr(0, n.rfind("::"))))) {
+            (n.find("::") == std::string::npos || namespaces_.count(n.substr(0, n.rfind("::"))) ||
+             item.cls.is_local)) {
             class_ids_[n] = classes_.size();
             Class c;
             c.name = n;
@@ -979,6 +980,15 @@ uint64_t Sema::explicit_align(const std::vector<ref_count_ptr<const ast::Expr>>&
 void Sema::declare_class(const ast::ClassDecl& decl) {
     ClassId id = class_ids_.at(decl.name);
     if (decl.forward) return;
+    if (decl.is_local) {  // `_ZZ4mainE1P`: local to the function, which is declared already
+        for (FnId f = 0; f < funcs_.size(); ++f)
+            if (funcs_[f].span == decl.local_fn ||
+                (funcs_[f].def_span && *funcs_[f].def_span == decl.local_fn)) {
+                classes_[id].lambda_fn = f;
+                break;
+            }
+        classes_[id].local = true;  // named once that function is (`finish_declarations`)
+    }
     // An instantiation may be triggered in the middle of a function; the
     // declaration of the class does not belong to that function's context, though.
     struct CtxGuard {
@@ -1823,6 +1833,16 @@ std::string Sema::type_code(const Type& t) const {
 }
 
 void Sema::finish_declarations() {
+    // a local class is named after its function (`_ZZ4mainE5Point`), that one after its class
+    std::function<void(ClassId)> name_local = [&](ClassId id) {
+        Class& c = classes_[id];
+        if (!c.local || !c.lambda_fn || c.local_named) return;
+        c.local_named = true;
+        if (auto owner = funcs_[*c.lambda_fn].cls) name_local(*owner);
+        guarded([&] { name_function(*c.lambda_fn); });
+        classes_[id].c_name = mangled_class(id);
+    };
+    for (ClassId id = 0; id < classes_.size(); ++id) name_local(id);
     for (ClassId id = 0; id < classes_.size(); ++id) {
         if (!classes_[id].defined) continue;
         guarded([&] {

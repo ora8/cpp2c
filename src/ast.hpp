@@ -456,6 +456,8 @@ struct ClassDecl {
     // `using type = T;` in the class body: each (partial) specialization has its own
     std::map<std::string, AType> member_aliases;
     Span span;
+    bool is_local = false;  // declared in a function (`main()::P`); `local_fn`: where that function is
+    Span local_fn;
 };
 
 enum class IK {

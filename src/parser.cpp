@@ -261,6 +261,14 @@ private:
     void top_item(Program& prog) {
         size_t from = prog.items.size();
         top_item_here(prog);
+        for (auto& c : local_classes_) {
+            Item it;
+            it.kind = IK::Class;
+            it.span = c.span;
+            it.cls = std::move(c);
+            prog.items.push_back(std::move(it));
+        }
+        local_classes_.clear();
         if (local_enums_.empty()) return;
         std::vector<Item> enums;
         for (auto& d : local_enums_) {
@@ -446,6 +454,29 @@ private:
     std::vector<Token> toks_;
     size_t pos_ = 0;
     std::vector<ref_count_ptr<const EnumDecl>> local_enums_;  // of functions and class templates
+    /// the functions whose bodies are being parsed (`main()`, `Shape::area()`), for local classes
+    struct FnScope {
+        std::string name;
+        Span span;
+    };
+    std::vector<FnScope> fn_scopes_;
+    std::set<std::string> fn_scope_names_;
+    std::vector<ClassDecl> local_classes_;  // of functions: after the item that contains them
+    /// `Body` of the function `name` declared at `sp`: its local classes are `name()::C`
+    template <typename Body>
+    auto in_function(const std::string& name, Span sp, Body body) {
+        std::string q =
+            !class_scope_.empty() ? class_scope_.back() + "::" + last_component(name) : qualify(name);
+        std::string s = q + "()";
+        for (int k = 2; fn_scope_names_.count(s); ++k) s = q + "()#" + std::to_string(k);  // overloads
+        fn_scope_names_.insert(s);
+        fn_scopes_.push_back(FnScope{s, sp});
+        struct Pop {
+            std::vector<FnScope>& v;
+            ~Pop() { v.pop_back(); }
+        } pop{fn_scopes_};
+        return body();
+    }
     std::set<std::string> declared_enums_;                    // `enum class E : int;`, not yet defined
     std::map<std::string, size_t> opaque_enums_;              // … and where in the program
     // Hash sets: for large files with thousands of classes the lookup would otherwise be expensive
@@ -581,8 +612,8 @@ private:
     /// Declares an alias. An alias of a class is a class name (in all contexts that take one).
     void declare_alias(const std::string& name, Alias a, Span sp) {
         std::string q = class_scope_.empty() ? qualify(name) : class_scope_.back() + "::" + name;
-        // in a class body (also of a partial specialization, whose `K::type` is shared with
-        // the primary template's): the class's own alias
+        // in a class body (also of a partial specializatiAngelbird AV PRO SE CFexpress v4 MK2 4TB Typ B on,
+        // whose `K::type` is shared with the primary template's): the class's own alias
         if (local_aliases_.empty() && !class_decls_.empty() && !class_scope_.empty() &&
             class_decls_.back()->name == class_scope_.back() && a.tparams.empty())
             class_decls_.back()->member_aliases[name] = a.ty;
@@ -686,6 +717,11 @@ private:
     /// namespaces from the innermost one outwards, with their `using` declarations and directives.
     template <typename Has>
     std::optional<std::string> resolve(std::string_view n, Has has) const {
+        for (auto it = fn_scopes_.rbegin(); it != fn_scopes_.rend(); ++it) {  // local classes
+            std::string q = it->name + "::";
+            q += n;
+            if (has(q)) return q;
+        }
         for (auto it = class_scope_.rbegin(); it != class_scope_.rend(); ++it) {
             std::string q = *it + "::";
             q += n;
@@ -2219,7 +2255,7 @@ private:
         }
         if (eat(P::Semi)) return f;
         if (f.is_pure) error("`;` expected after `= 0`");
-        f.body = std::make_unique<Block>(block());
+        f.body = std::make_unique<Block>(in_function(f.name.display(), sp, [&] { return block(); }));
         return f;
     }
 
@@ -2259,7 +2295,8 @@ private:
             if (!c.inits.empty()) error("initializer list without a body");
             return c;
         }
-        c.body = std::make_unique<Block>(block());
+        std::string cname = class_scope_.empty() ? std::string("") : last_component(class_scope_.back());
+        c.body = std::make_unique<Block>(in_function(cname, sp, [&] { return block(); }));
         return c;
     }
 
@@ -2279,7 +2316,9 @@ private:
             return d;
         }
         if (eat(P::Semi)) return d;
-        d.body = std::make_unique<Block>(block());
+        std::string dname =
+            "~" + (class_scope_.empty() ? std::string("") : last_component(class_scope_.back()));
+        d.body = std::make_unique<Block>(in_function(dname, sp, [&] { return block(); }));
         return d;
     }
 
@@ -3035,6 +3074,29 @@ private:
         if (at_static_assert()) {
             s->kind = SK::StaticAssert;
             s->e = static_assert_rest(s->label);
+            return s;
+        }
+        if ((peek().is_kw(Kw::Class) || peek().is_kw(Kw::Struct) || peek().is_ident("union")) &&
+            peek(1).is_ident() &&
+            (peek(2).is_p(P::LBrace) || peek(2).is_p(P::Colon) || peek(2).is_ident("final"))) {
+            // a local class: `main()::P`, declared after the function's item
+            if (fn_scopes_.empty()) error("a class cannot be declared here");
+            if (classes_.count(fn_scopes_.back().name + "::" + std::string(peek(1).text)))
+                fail("class `" + std::string(peek(1).text) +
+                         "` is defined twice in this function (cpp2c does not support local classes of the "
+                         "same "
+                         "name in different blocks of one function)",
+                     peek(1).span);
+            if (!tparams_.empty())
+                error(
+                    "classes inside templates (function templates, methods of class templates, generic "
+                    "lambdas) are not supported");
+            FnScope f = fn_scopes_.back();
+            ClassDecl c = class_decl(false, f.name);
+            c.is_local = true;
+            c.local_fn = f.span;
+            local_classes_.push_back(std::move(c));
+            s->kind = SK::Empty;
             return s;
         }
         if (at_enum_def()) {

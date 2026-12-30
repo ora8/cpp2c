@@ -268,6 +268,16 @@ TEST(multiple_inheritance) {
            "a pointer to a method of `P` cannot become one of `R` (the base class is not at the start of the object)");
 }
 
+TEST(local_classes) {
+    expect("template <typename T> T f(T x) { struct W { T v; }; return W{x}.v; }\nint main() { return f(1); }",
+           "classes inside templates (function templates, methods of class templates, generic lambdas) are not "
+           "supported");
+    expect("int main() { struct A { int v; }; { struct A { double d; }; } }",
+           "class `A` is defined twice in this function");
+    expect("int main() { int k = 3; struct S { int g() { return k; } }; return S{}.g(); }", "unknown name `k`");
+    expect("int main() { struct S { int v; }; S s{1}; return s.w; }", "`main()::S` has no member `w`");
+}
+
 TEST(string_literal_suffixes_and_nullptr) {
     expect("#include <string>\n#include <string_view>\nusing namespace std::literals;\n"
            "int main() { auto s = \"a\"s \"b\"sv; }",

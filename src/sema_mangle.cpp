@@ -221,6 +221,13 @@ struct Sema::Mangler {
                                [this, id] { return template_args(s.classes_[id].targs, class_params(id)); },
                                true, false});
         } else {
+            if (c.lambda_fn) {  // a local class (`main()::P`): `Z4mainE1P`
+                if (std::string local = local_prefix(id); !local.empty()) {
+                    out.clear();
+                    std_root = false;
+                    out.push_back(Step{"", [local] { return local; }, false, false, true});
+                }
+            }
             std::string uq = last_component(c.name);
             out.push_back(Step{key, [uq] { return source_name(uq); }});
         }

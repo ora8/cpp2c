@@ -1490,6 +1490,35 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
   `typename` in front of `List<T>::Iterator` is allowed
 - methods of nested classes of a class template must be defined in the class body
 
+### Local classes
+
+```cpp
+std::unique_ptr<Shape> make(int kind) {
+    struct Circle : Shape {                  // make(int)::Circle → struct _ZZ4makeiE6Circle
+        std::string name() const override { return "circle"; }
+    };
+    return std::make_unique<Circle>();
+}
+int main() {
+    struct Point { int x, y; bool operator<(const Point& o) const { return x < o.x; } };
+    std::vector<Point> pts = {{3, 1}, {1, 2}};
+    std::sort(pts.begin(), pts.end());
+}
+```
+
+- classes, structs and unions in functions, methods, constructors, destructors and lambdas,
+  with everything a class can have (methods, constructors, destructors, virtual methods and
+  base classes, operators, static methods), also as elements of containers, as keys of a `map`
+  and as function objects (`std::function<int(int)> f = Add{k};`)
+- a local class may have its own local classes in its methods
+- names as in g++: the class and its methods are local to the function
+  (`_ZZ4mainE5Point`, `_ZZ4mainEN5PointC1Eii`); `typeid(p).name()` is `Z4mainE5Point`, and
+  error messages call it `main()::Point`
+- not supported: local classes in templates (function templates, methods of class
+  templates, generic lambdas), two local classes of the same name in different blocks of one
+  function, and names of the enclosing function's static local variables in the methods (C++
+  allows those; its automatic variables are not visible in either)
+
 ## What cpp2c understands about classes
 
 **Basics**
@@ -1621,7 +1650,7 @@ ns::P::count
 
 - with g++'s back references (`S_`, `S0_`, …) and, in function templates, parameters as written
   with the template's parameters (`T_`, `RKT_`, `DpT_` for a pack); lambdas are local to their
-  function and numbered as in g++ (`_ZZ4mainEUliE_`)
+  function and numbered as in g++ (`_ZZ4mainEUliE_`), so are local classes (`_ZZ4mainE5Point`)
 - vtables are `_ZTV…`, the `std::type_info` objects of `typeid` `_ZTI…` (the records that
   match exceptions to `catch` clauses `cpp_exc_…`); constructors and destructors are the
   complete-object ones (`C1`, `D1`); static locals `_ZZ<function>E<name>`

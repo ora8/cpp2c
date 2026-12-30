@@ -218,6 +218,8 @@ struct Class {
     std::optional<ClassId> lambda_scope;  // class whose method contains the lambda (for access rights)
     std::optional<ClassId> lambda_this;   // captured `this` (field `__this`): its class
     std::optional<FnId> lambda_fn;        // the function whose body contains the lambda (mangled name)
+    bool local = false;                   // a class declared in the function `lambda_fn` (`main()::P`)
+    bool local_named = false;
     int lambda_index = 0;                 // ... and its number there among those with the same parameters
     bool lambda_this_const = false;
 };

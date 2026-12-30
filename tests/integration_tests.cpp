@@ -7915,6 +7915,202 @@ int main() {
 )cpp");
 }
 
+TEST(local_classes) {
+    like_gpp("local_classes", R"cpp(#include <algorithm>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace geo {
+double area(double w, double h) {
+    struct Rect {
+        double w, h;
+        double area() const { return w * h; }
+    };
+    Rect r{w, h};
+    return r.area();
+}
+}  // namespace geo
+
+struct Shape {
+    virtual ~Shape() = default;
+    virtual std::string name() const = 0;
+};
+
+std::unique_ptr<Shape> make(int kind) {
+    struct Circle : Shape {
+        std::string name() const override { return "circle"; }
+    };
+    struct Square : Shape {
+        int side;
+        explicit Square(int s) : side(s) {}
+        std::string name() const override { return "square " + std::to_string(side); }
+    };
+    if (kind == 0) return std::make_unique<Circle>();
+    return std::make_unique<Square>(kind);
+}
+
+struct Counter {
+    int total() const {
+        struct Acc {
+            int sum = 0;
+            void add(int x) { sum += x; }
+        };
+        Acc a;
+        for (int x : values) a.add(x);
+        return a.sum;
+    }
+    std::vector<int> values = {1, 2, 3};
+};
+
+int twice(int x) {
+    struct Local {
+        static int twice(int v) { return 2 * v; }
+    };
+    return Local::twice(x);
+}
+int twice(double x) {
+    struct Local {
+        static int twice(double v) { return static_cast<int>(3 * v); }
+    };
+    return Local::twice(x);
+}
+
+int main() {
+    struct Point {
+        int x = 0, y = 0;
+        Point() = default;
+        Point(int a, int b) : x(a), y(b) {}
+        bool operator<(const Point& o) const { return x < o.x; }
+    };
+    struct ByY {
+        bool operator()(const Point& a, const Point& b) const { return a.y < b.y; }
+    };
+    struct Guard {
+        const char* name;
+        ~Guard() { std::cout << "~Guard " << name << "\n"; }
+    };
+    {
+        Guard g1{"one"};
+        Guard g2{"two"};
+    }
+    enum class Mode { Fast, Slow };
+    struct Config {
+        Mode mode = Mode::Slow;
+        Point origin{7, 8};
+    };
+    {
+        std::vector<Point> pts;
+        pts.emplace_back(3, 1);
+        pts.emplace_back(1, 2);
+        pts.emplace_back(2, 0);
+        std::sort(pts.begin(), pts.end());
+        for (const auto& p : pts) std::cout << p.x << "," << p.y << " ";
+        std::cout << "\n";
+        std::sort(pts.begin(), pts.end(), ByY{});
+        for (const auto& p : pts) std::cout << p.x << "," << p.y << " ";
+        std::cout << "\n";
+    }
+    Config c;
+    std::cout << (c.mode == Mode::Slow) << " " << c.origin.x << "\n";
+    std::cout << geo::area(2, 3) << " " << make(0)->name() << " " << make(4)->name() << "\n";
+    std::cout << Counter{}.total() << " " << twice(5) << " " << twice(1.5) << "\n";
+    struct Node {
+        int v;
+        Node* next;
+    };
+    Node b{2, nullptr};
+    Node a{1, &b};
+    for (Node* n = &a; n; n = n->next) std::cout << n->v;
+    std::cout << "\n";
+}
+)cpp");
+}
+
+TEST(local_classes_in_methods_lambdas_and_hierarchies) {
+    like_gpp("local_classes_in_methods_lambdas_and_hierarchies", R"cpp(#include <functional>
+#include <iostream>
+#include <map>
+#include <string>
+#include <typeinfo>
+
+struct Machine {
+    Machine() {
+        struct Boot {
+            int stage = 1;
+        };
+        std::cout << "boot " << Boot{}.stage << "\n";
+    }
+    ~Machine() {
+        struct Halt {
+            const char* msg = "halt";
+        };
+        std::cout << Halt{}.msg << "\n";
+    }
+    int run(int n) const {
+        struct Step {
+            int value;
+            int next() const {
+                struct Inner {
+                    static int bump(int v) { return v + 1; }
+                };
+                return Inner::bump(value);
+            }
+        };
+        Step s{n};
+        return s.next();
+    }
+};
+
+std::function<int(int)> adder(int k) {
+    struct Add {
+        int k;
+        int operator()(int x) const { return x + k; }
+    };
+    return Add{k};
+}
+
+int main() {
+    struct Base {
+        virtual ~Base() = default;
+        virtual int id() const { return 1; }
+    };
+    struct Derived : Base {
+        int id() const override { return 2; }
+    };
+    Derived d;
+    const Base& b = d;
+    std::cout << b.id() << " " << (dynamic_cast<const Derived*>(&b) != nullptr) << " " << typeid(b).name() << "\n";
+    Machine m;
+    std::cout << m.run(41) << " " << adder(10)(5) << "\n";
+    auto make = [](int v) {
+        struct Box {
+            int v;
+        };
+        return Box{v};
+    };
+    std::cout << make(7).v << "\n";
+    struct Key {
+        int a, b;
+        bool operator<(const Key& o) const { return a != o.a ? a < o.a : b < o.b; }
+    };
+    std::map<Key, std::string> names;
+    names[{2, 1}] = "two-one";
+    names[{1, 5}] = "one-five";
+    for (const auto& [k, v] : names) std::cout << k.a << k.b << "=" << v << " ";
+    std::cout << "\n";
+    union Bits {
+        unsigned u;
+        float f;
+    };
+    Bits bits;
+    bits.f = 1.0f;
+    std::cout << bits.u << "\n";
+}
+)cpp");
+}
+
 TEST(views_filter) {
     like_gpp("views_filter",
              R"cpp(#include <generator>
