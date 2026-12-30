@@ -313,6 +313,10 @@ Every instance gets its parameters individually: `print(1, 2.5, "x")` becomes th
   template arguments, base classes and constructor initializer lists:
   `f(args...)`, `f(g(args)...)`, `int a[] = {args...};`, `Tuple<Rest...>`
 - `sizeof...(Ts)` or `sizeof...(args)`, also as a constant (`static const int n = sizeof...(Ts);`)
+- pack indexing (**C++26**): `ts...[0]`, `ts...[sizeof...(Ts) - 1]` (also assignable, `ts...[0] = 1`)
+  and `Ts...[1]` as a type, also in alias templates (`template <typename... Ts> using Second =
+  Ts...[1];`); the index is a constant made of numbers, template parameters, `sizeof...` and
+  `+ - * / %`, and an index out of range is an error
 - fold expressions of all four forms: `(args + ...)`, `(... && args)`, `(args + ... + 0)`,
   `(std::cout << ... << args)`, also with comma: `((std::cout << args << " "), ...)`.
   Empty folds with `&&`, `||` and `,` yield `true`, `false` or nothing, respectively.
@@ -479,7 +483,9 @@ struct Buffer {
 };
 ```
 
-`static_assert(condition, "message")` (the message may be left out) is allowed in namespaces,
+`static_assert(condition, "message")` (the message may be left out; C++26 also allows a
+message the program makes, which cpp2c takes when it is made from a string literal:
+`std::string_view("…")`, `"…"sv`) is allowed in namespaces,
 classes and functions. It is checked once all declarations are known. In a class template or
 a function template it is checked for each instance, and the error names it
 (`... (in the instantiation of Buffer<int, 0>)`); in a discarded `if constexpr` branch it is
@@ -678,8 +684,9 @@ The library needed a few language features, which user code can use as well:
   another class (`const_iterator(const iterator&)`, as in `cit = list.begin();`), unless the
   constructor is `explicit`
 - overloading on `const`: `T& operator[](size_t)` next to `const T& operator[](size_t) const`
-- `= delete` for constructors and methods; implicit copy constructors and assignment operators
-  are deleted when those of a base class or field are
+- `= delete` for functions, function templates, constructors and methods, also with a reason
+  (**C++26** `= delete("use g(double)")`, which the error message repeats); implicit copy
+  constructors and assignment operators are deleted when those of a base class or field are
 - reference fields (`int& r;`, `const std::string& name;`, `std::ostream& out;`): stored as
   pointers, bound in the constructor's initializer list or by an aggregate initializer; such a
   class has no implicit default constructor and no implicit assignment
@@ -924,7 +931,11 @@ if (!seen.insert(name).second) std::cout << "again: " << name << "\n";
 - `unordered_multimap<K, V, Hash, Eq>` and `unordered_multiset<T, Hash, Eq>`: any number of
   equal keys, which follow each other when iterating; `insert`/`emplace` return the iterator
   to the new element, `count`, `equal_range` and `erase` of a key cover all equal elements
-- structured bindings `auto [a, b] = x;`, `auto& [k, v] = *it;`, `for (const auto& [k, v] : m)`
+- structured bindings `auto [a, b] = x;`, `auto& [k, v] = *it;`, `for (const auto& [k, v] : m)`,
+  `if (auto [it, ok] = m.insert(…); ok)`, `constexpr auto [w, h] = Point{3, 5};` (**C++26**; not
+  usable in constant expressions), as the condition of `if`, `while` and `switch` (**C++26**
+  `if (auto [code, text] = check(v))`: the object converted to `bool`), with attributes
+  (`[[maybe_unused]] auto [a, b] = …;`, `auto [a [[maybe_unused]], b] = …;`),
   for classes without a base class (each name refers to one member, in declaration order);
   for "tuple-like" classes (a specialization `tuple_size<E>` with `value`, as `std::tuple` or
   one's own) each name is `get<i>(x)` instead, as in C++ (a copy when `get` returns a value)
@@ -1620,6 +1631,15 @@ int main() {
   objects; of two lvalues of the same type an lvalue, `(c ? a : b) = 0`; `c ? char : char` is a
   `char`; a value that converts to the class of the other side becomes such an object,
   `ok ? name : "none"` is a `string`; of a derived and a base class the base), `auto`, `auto&`, `static_cast`, C casts
+- attributes: `[[nodiscard]]`, `[[nodiscard("reason")]]`, `[[deprecated]]`, `[[fallthrough]]`,
+  `[[likely]]`/`[[unlikely]]`, `[[assume(expr)]]` and the like are accepted and have no effect
+  (cpp2c gives no warnings); `[[maybe_unused]]` on a variable, a loop variable or a structured
+  binding keeps the C compiler from warning that it is unused
+- the placeholder `_` (**C++26**): several variables, structured bindings, fields
+  (`char _; char _;`) and lambda init-captures (`[_ = std::lock_guard(m)]`) named `_` in one block,
+  class or lambda; each is its own object (destroyed in reverse order), a `_` variable is never
+  reported as unused, and naming `_` when there is more than one is an error ("reference to `_`
+  is ambiguous"), as in C++
 - the comma operator: `for (size_t i = 0, j = n - 1; i < j; ++i, --j)`, `while (read(x), x > 0)`,
   `int v = (f(), 10);`; evaluated left to right, the value (and lvalue) of the last operand,
   temporaries until the end of the full expression, also in `&&`/`||`/`?:` operands and
@@ -1810,6 +1830,8 @@ declared without an alias (`int (*pick(char))(int)`), typedefs of function types
 (`typedef int Fn(int);`; `using Fn = int(int);` works), overloaded static methods as values,
 methods of partial specializations outside the class, forward declarations of
 specializations, several packs in one function template, an overloaded `operator,`,
+structured binding packs (C++26 `auto [x, ...rest] = t;`), `static` structured bindings,
+structured bindings of arrays, a range-based `for` with an init statement,
 member class templates (`layout_right::mapping` of `<mdspan>` is
 replaced by the compiler), specializations of member templates,
 methods of nested classes of a class template outside the class,

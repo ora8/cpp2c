@@ -91,6 +91,7 @@ public:
             case EK::Requires: return self.expr_requires(e, args...);
             case EK::Trait: return self.expr_trait(e, args...);
             case EK::VarTemplateId: return self.expr_var_template_id(e, args...);
+            case EK::PackIndex: return self.expr_pack_index(e, args...);
         }
         detail::bad_kind();
     }
@@ -129,6 +130,7 @@ public:
     R expr_requires(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
     R expr_trait(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
     R expr_var_template_id(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
+    R expr_pack_index(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
 };
 
 /// Visitor over statements (`SK`). Handlers: `stmt_<kind>(const Stmt&, Args...)`.

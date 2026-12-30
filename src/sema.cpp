@@ -968,6 +968,8 @@ FnId Sema::declare_free(const ast::FuncDecl& f) {
     func.auto_ref = static_cast<uint8_t>(ar > 1 ? ar - 1 : 0);
     func.ns = f.ns;
     func.extern_c = f.extern_c;
+    func.is_deleted = f.is_deleted;
+    func.delete_reason = f.delete_reason;
     if (f.body) func.body = Body{nullptr, f.body.get()};
     FnId id = add_func(std::move(func));
     free_fns_[name].push_back(id);
@@ -1170,8 +1172,12 @@ void Sema::declare_field(ClassId id, const ast::VarDecl& v, bool is_static, Acce
     }
     if (ty.is(TypeKind::Array) && ty.len == 0) fail("array field needs a length", v.span);
     Class& c = classes_[id];
+    int same = 0;  // C++26: fields named `_` may be declared more than once
     for (const auto& f : c.fields)
-        if (f.name == v.name) fail("field `" + v.name + "` is declared more than once", v.span);
+        if (f.name == v.name && (v.name != "_" || is_static))
+            fail("field `" + v.name + "` is declared more than once", v.span);
+        else if (f.name == v.name)
+            ++same;
     for (const auto& f : c.statics)
         if (f.name == v.name) fail("field `" + v.name + "` is declared more than once", v.span);
     const ast::Init* init = v.init.kind == ast::Init::None ? nullptr : &v.init;
@@ -1200,7 +1206,7 @@ void Sema::declare_field(ClassId id, const ast::VarDecl& v, bool is_static, Acce
     require_complete(base_ty, v.span);
     FieldInfo f;
     f.name = v.name;
-    f.c_name = c_safe(v.name);
+    f.c_name = same ? "_ph" + std::to_string(same) : c_safe(v.name);
     f.ty = ty;
     f.is_ref = is_ref;
     f.konst = v.konst || (v.ty.kind == ast::AType::Resolved && v.ty.konst);  // `T v;` with `T = const K`
@@ -1259,6 +1265,7 @@ FnId Sema::declare_method(ClassId id, const ast::FuncDecl& f, Access access) {
     func.is_virtual = f.is_virtual;
     func.is_pure = f.is_pure;
     func.is_deleted = f.is_deleted;
+    func.delete_reason = f.delete_reason;
     func.is_explicit = f.is_explicit;
     func.is_override = f.is_override;
     func.is_final = f.is_final;
@@ -1291,6 +1298,7 @@ void Sema::declare_ctor(ClassId id, const ast::CtorDecl& c, Access access) {
     f.is_explicit = c.is_explicit;
     f.noexcept_spec = c.noexcept_spec;
     f.is_deleted = c.is_deleted;
+    f.delete_reason = c.delete_reason;
     f.params = std::move(params);
     f.access = access;
     if (c.is_default) {

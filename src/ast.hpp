@@ -35,7 +35,7 @@ struct AType {
         Ptr,
         Ref,
         Array,
-        TParam,      // template type parameter `T` (name)
+        TParam,      // template type parameter `T` (name); with len_expr: C++26 `T...[len_expr]`
         TemplateId,  // `Name<args>` (name, targs)
         Resolved,    // type substituted during instantiation (resolved)
         Nested,      // nested class of a class template: `inner::name`, e.g. `List<T>::Node`
@@ -185,6 +185,7 @@ enum class EK : uint8_t {
     Requires,       // `requires (params) { requirements }` (req): true if all are valid
     Trait,          // `__is_same(T, U)` (s1 = name, targs = types): built-in type trait
     VarTemplateId,  // `name<targs>` of a constant variable template (s1 = qualified name)
+    PackIndex,      // C++26 `pack...[b]` (a = the pack's name)
 };
 
 /// One requirement of a requires expression.
@@ -258,6 +259,7 @@ struct VarDecl {
     bool is_extern = false;  // `extern T x;`: declaration only
     bool is_thread_local = false;  // `thread_local`: one variable per thread (C11 `_Thread_local`)
     bool is_mutable = false;  // `mutable` field: can be modified through a `const` object
+    bool maybe_unused = false;                      // `[[maybe_unused]]`
     std::vector<ref_count_ptr<const Expr>> aligns;  // `alignas(16)`, `alignas(T)` (as `alignof(T)`)
     Init init;
     // structured binding `auto& [a, b] = x;`: the names, each bound to one member of the
@@ -342,6 +344,7 @@ struct FuncDecl {
     bool is_const = false, is_virtual = false, is_override = false, is_pure = false,
          is_static = false;
     bool is_deleted = false;  // `= delete`
+    std::string delete_reason;  // C++26 `= delete("reason")`
     bool is_final = false;    // `final`: cannot be overridden
     bool is_explicit = false;  // `explicit operator bool()`: only in conditions
     ExprP constraint;         // template: its constraints (`requires`, `template <C T>`, `C auto x`)
@@ -365,6 +368,7 @@ struct CtorDecl {
     bool is_explicit = false;  // `explicit`: no implicit conversion through this constructor
     int8_t noexcept_spec = -1;  // -1 none, 1 `noexcept` (`noexcept(true)`), 0 `noexcept(false)`, 2 other
     bool is_deleted = false;   // `= delete`
+    std::string delete_reason;  // C++26 `= delete("reason")`
     ExprP constraint;          // constructor template: its constraints
     Span span;
 };

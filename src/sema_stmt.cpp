@@ -58,9 +58,14 @@ struct ScopeGuard {
 std::string Sema::declare_local(const std::string& name, Type ty, bool konst, LocalMode mode, Span span,
                                 bool is_ref, bool is_rref) {
     auto& scope = cx_.scopes.back();
-    if (scope.count(name)) fail("`" + name + "` is already declared in this block", span);
-    std::string c = c_safe(name);
+    bool again = scope.count(name) != 0;
+    // C++26: `_` may be declared more than once in a block (each its own object); then the
+    // name refers to none of them
+    if (again && name != "_") fail("`" + name + "` is already declared in this block", span);
+    std::string c = again ? "_ph" + std::to_string(++tmp_counter_) : c_safe(name);
     scope[name] = Local{std::move(ty), konst, c, mode, is_ref, is_rref};
+    scope[name].ambiguous = again;
+    if (name == "_") unevaluated_names_.insert(c);  // a placeholder is meant to stay unused
     return c;
 }
 
@@ -500,6 +505,7 @@ void Sema::stmt_for_range(const ast::Stmt& s, std::vector<TStmt>& out, TExprP ra
     var.konst = decl.konst;
     var.span = decl.span;
     var.bindings = decl.bindings;
+    var.maybe_unused = decl.maybe_unused;
     var.init.kind = ast::Init::Assign;
     var.init.expr = ast_node(ast::EK::Unary, var.span);
     var.init.expr->uop = ast::UnOp::Deref;
@@ -941,7 +947,7 @@ void Sema::var_decl_one(const ast::VarDecl& d, std::vector<TStmt>& out) {
         bool constant = d.konst && ty.is_arith();
         if (constant) cx_.scopes.back()[d.name].const_init = &d.init;
         out.push_back(decl_stmt(name, ty, init, destroy));
-        out.back().maybe_unused = constant;
+        out.back().maybe_unused = constant || d.maybe_unused;
         out.back().align = explicit_align(d.aligns, size_align(ty).second, span);
         return;
     }
@@ -990,7 +996,7 @@ void Sema::var_decl_one(const ast::VarDecl& d, std::vector<TStmt>& out) {
     if (constant) cx_.scopes.back()[d.name].const_init = &d.init;
     out.push_back(decl_stmt(name, ty, init, destroy));
     out.back().vol = d.ty.vol;
-    out.back().maybe_unused = constant;
+    out.back().maybe_unused = constant || d.maybe_unused;
     out.back().align = explicit_align(d.aligns, size_align(ty).second, span);
 }
 

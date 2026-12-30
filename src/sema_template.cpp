@@ -119,7 +119,7 @@ struct Subst {
     }
 
     static void names_in(const AType& t, std::set<std::string>& out) {
-        if (t.kind == AType::TParam) out.insert(t.name);
+        if (t.kind == AType::TParam && !t.len_expr) out.insert(t.name);  // `Ts...[i]` expands nothing
         if (!t.len_param.empty()) out.insert(t.len_param);
         if (t.inner) names_in(*t.inner, out);
         if (t.len_expr) names_in(*t.len_expr, out);
@@ -133,6 +133,10 @@ struct Subst {
 
     static void names_in(const Expr& e, std::set<std::string>& out) {
         if (e.kind == EK::SizeofPack) return;  // `sizeof...(Ts)` does not expand anything
+        if (e.kind == EK::PackIndex) {         // nor does `ts...[i]`, only its index may
+            names_in(*e.b, out);
+            return;
+        }
         if (e.kind == EK::Name) out.insert(e.s1);
         names_in(e.type(), out);
         for (const auto& a : e.targs) names_in(a, out);
@@ -173,6 +177,47 @@ struct Subst {
         return s;
     }
 
+    /// The value of the index of `pack...[index]` (a constant), checked against the pack's size.
+    size_t pack_index(const Expr& index, size_t size, const std::string& pack) const {
+        ExprP x = expr(index);
+        std::function<std::optional<int64_t>(const Expr&)> eval =
+            [&](const Expr& e) -> std::optional<int64_t> {
+            switch (e.kind) {
+                case EK::Int:
+                case EK::Char: return static_cast<int64_t>(e.ival);
+                case EK::Bool: return e.flag ? 1 : 0;
+                case EK::Cast: return e.a ? eval(*e.a) : std::nullopt;
+                case EK::Unary:
+                    if (auto v = eval(*e.a); v && e.uop == UnOp::Neg) return -*v;
+                    if (auto v = eval(*e.a); v && e.uop == UnOp::Plus) return *v;
+                    return std::nullopt;
+                case EK::Binary: {
+                    auto l = eval(*e.a), r = eval(*e.b);
+                    if (!l || !r) return std::nullopt;
+                    switch (e.bop) {
+                        case BinOp::Add: return *l + *r;
+                        case BinOp::Sub: return *l - *r;
+                        case BinOp::Mul: return *l * *r;
+                        case BinOp::Div: return *r ? std::optional<int64_t>(*l / *r) : std::nullopt;
+                        case BinOp::Rem: return *r ? std::optional<int64_t>(*l % *r) : std::nullopt;
+                        default: return std::nullopt;
+                    }
+                }
+                default: return std::nullopt;
+            }
+        };
+        std::optional<int64_t> v = eval(*x);
+        if (!v)
+            fail("the index of `" + pack + "...[…]` must be a constant that cpp2c can compute here",
+                 index.span);
+        if (*v < 0 || static_cast<uint64_t>(*v) >= size) {
+            fail("index " + std::to_string(*v) + " is out of bounds for the pack `" + pack + "` of " +
+                     std::to_string(size) + " element" + (size == 1 ? "" : "s"),
+                 index.span);
+        }
+        return static_cast<size_t>(*v);
+    }
+
     static void unexpanded(const std::string& n, Span span) {
         fail("parameter pack `" + n + "` must be expanded with `...`", span);
     }
@@ -186,6 +231,17 @@ struct Subst {
             case AType::TParam: {
                 auto it = b.find(t.name);
                 if (it == b.end()) return r;
+                if (t.len_expr) {  // C++26 `Ts...[i]`
+                    if (!it->second.is_pack)
+                        fail("`" + t.name + "` is not a parameter pack", t.len_expr->span);
+                    size_t i = pack_index(*t.len_expr, it->second.elems.size(), t.name);
+                    const TemplateValue& el = it->second.elems[i];
+                    AType x = AType::simple(AType::Resolved);
+                    x.resolved = make_ref_count_ptr<const Type>(el.type);
+                    x.vol = t.vol;
+                    x.konst = el.konst || t.konst;
+                    return x;
+                }
                 if (it->second.is_pack) unexpanded(t.name, Span{});
                 AType x = AType::simple(AType::Resolved);
                 x.resolved = make_ref_count_ptr<const Type>(it->second.type);
@@ -403,6 +459,17 @@ struct Subst {
             return expr_default(e);
         }
 
+        /// C++26 `ts...[i]`: the `i`-th element of the pack
+        ExprP expr_pack_index(const Expr& e) {
+            const std::string& n = e.a->s1;
+            if (!s.is_pack_name(n)) {
+                if (s.open_packs.count(n)) return expr_default(e);  // expanded by a member template later
+                fail("`" + n + "` is not a parameter pack", e.span);
+            }
+            size_t i = s.pack_index(*e.b, s.pack_size(n), n);
+            return s.element({n}, i).expr(*e.a);
+        }
+
         ExprP expr_fold(const Expr& e) {
             if (ExprP f = s.fold(e)) return f;
             return expr_default(e);
@@ -512,6 +579,7 @@ struct Subst {
         r.is_static = d.is_static;
         r.is_extern = d.is_extern;
         r.is_mutable = d.is_mutable;
+        r.maybe_unused = d.maybe_unused;
         for (const auto& a : d.aligns) r.aligns.push_back(share(expr(*a)));
         r.init = init(d.init);
         r.bindings = d.bindings;
@@ -613,6 +681,7 @@ struct Subst {
         r.is_override = f.is_override;
         r.is_pure = f.is_pure;
         r.is_deleted = f.is_deleted;
+        r.delete_reason = f.delete_reason;
         r.is_static = f.is_static;
         r.is_final = f.is_final;
         if (f.constraint) r.constraint = expr(*f.constraint);
@@ -638,6 +707,7 @@ struct Subst {
         r.is_default = c.is_default;
         r.is_explicit = c.is_explicit;
         r.noexcept_spec = c.noexcept_spec;
+        r.delete_reason = c.delete_reason;
         r.is_deleted = c.is_deleted;
         if (c.constraint) r.constraint = expr(*c.constraint);
         r.span = c.span;
@@ -1810,8 +1880,10 @@ FnId Sema::instantiate_function(const std::string& name, size_t index, const std
     } catch (const CompileError& e) {
         throw with_context(e, ctx);
     }
-    if (!fd.body) fail("function templates must be defined at their declaration", fd.span);
-    f.body = Body{nullptr, fd.body.get()};
+    f.is_deleted = fd.is_deleted;
+    f.delete_reason = fd.delete_reason;
+    if (!fd.body && !fd.is_deleted) fail("function templates must be defined at their declaration", fd.span);
+    if (fd.body) f.body = Body{nullptr, fd.body.get()};
     f.from_template = true;
     f.from_variadic = !tparams.empty() && tparams.back().is_pack;
     f.lazy = true;

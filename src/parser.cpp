@@ -636,6 +636,43 @@ private:
     /// A parameter pack (`packs`) replaces its expansion `Args...` by all its arguments.
     static AType subst_alias(const AType& t, const std::map<std::string, TemplateArg>& b,
                              const std::map<std::string, std::vector<TemplateArg>>& packs = {}) {
+        if (t.kind == AType::TParam && t.len_expr) {  // C++26 `Ts...[i]`
+            auto pk = packs.find(t.name);
+            if (pk == packs.end()) return t;
+            std::function<std::optional<int64_t>(const Expr&)> eval =
+                [&](const Expr& e) -> std::optional<int64_t> {
+                switch (e.kind) {
+                    case EK::Int: return static_cast<int64_t>(e.ival);
+                    case EK::SizeofPack:
+                        if (auto p = packs.find(e.s1); p != packs.end())
+                            return static_cast<int64_t>(p->second.size());
+                        return std::nullopt;
+                    case EK::Name: {
+                        auto it = b.find(e.s1);
+                        if (it == b.end() || it->second.is_type || !it->second.value) return std::nullopt;
+                        return eval(*it->second.value);
+                    }
+                    case EK::Binary: {
+                        auto l = eval(*e.a), r = eval(*e.b);
+                        if (!l || !r) return std::nullopt;
+                        if (e.bop == BinOp::Add) return *l + *r;
+                        if (e.bop == BinOp::Sub) return *l - *r;
+                        if (e.bop == BinOp::Mul) return *l * *r;
+                        if (e.bop == BinOp::Div && *r) return *l / *r;
+                        return std::nullopt;
+                    }
+                    default: return std::nullopt;
+                }
+            };
+            std::optional<int64_t> i = eval(*t.len_expr);
+            if (!i) fail("the index of `" + t.name + "...[…]` must be a constant", t.len_expr->span);
+            if (*i < 0 || static_cast<size_t>(*i) >= pk->second.size() || !pk->second[*i].is_type) {
+                fail("index " + std::to_string(*i) + " is out of bounds for the pack `" + t.name + "` of " +
+                         std::to_string(pk->second.size()) + " element" + (pk->second.size() == 1 ? "" : "s"),
+                     t.len_expr->span);
+            }
+            return pk->second[*i].type;
+        }
         if (t.kind == AType::TParam) {
             auto it = b.find(t.name);
             return it == b.end() || !it->second.is_type ? t : it->second.type;
@@ -1780,6 +1817,15 @@ private:
         } else if (is_type_param(p)) {
             t = AType::simple(AType::TParam);
             t.name = bump().text;
+            if (at(P::Ellipsis) && peek(1).is_p(P::LBracket)) {  // C++26 `Ts...[i]`
+                bump();
+                bump();
+                int saved = no_gt_;
+                no_gt_ = 0;
+                t.len_expr = share(assign());
+                no_gt_ = saved;
+                expect(P::RBracket);
+            }
         } else if (is_class_template(p) && peek(1).is_p(P::Lt)) {
             t = AType::simple(AType::TemplateId);
             t.name = template_name();
@@ -2257,6 +2303,7 @@ private:
         if (eat(P::Assign)) {
             if (eat_kw(Kw::Delete)) {
                 f.is_deleted = true;
+                f.delete_reason = delete_reason();
                 expect(P::Semi);
                 return f;
             }
@@ -2277,9 +2324,10 @@ private:
         c.noexcept_spec = skip_noexcept();
         if (eat_word("requires")) c.constraint = requires_clause();
         if (eat(P::Assign)) {
-            if (eat_kw(Kw::Delete))
+            if (eat_kw(Kw::Delete)) {
                 c.is_deleted = true;
-            else if (eat_kw(Kw::Default))
+                c.delete_reason = delete_reason();
+            } else if (eat_kw(Kw::Default))
                 c.is_default = true;
             else
                 error("only `= default` and `= delete` are allowed here");
@@ -2473,6 +2521,16 @@ private:
         }
     }
 
+    /// C++26 `= delete("reason")`: the reason after `delete`, empty if there is none.
+    std::string delete_reason() {
+        std::string reason;
+        if (!eat(P::LParen)) return reason;
+        if (peek().kind != TokKind::Str) error("the reason of `= delete` must be a string literal");
+        while (peek().kind == TokKind::Str) reason += bump().text;
+        expect(P::RParen);
+        return reason;
+    }
+
     bool at_static_assert() const { return peek().is_ident("static_assert") && peek(1).is_p(P::LParen); }
 
     /// `static_assert(cond, "message");` at peek(0): the condition; the message (with its escapes,
@@ -2482,8 +2540,24 @@ private:
         expect(P::LParen);
         ExprP c = assign();
         if (eat(P::Comma)) {
-            if (peek().kind != TokKind::Str) error("the message of `static_assert` must be a string literal");
-            while (peek().kind == TokKind::Str) msg += bump().text;
+            if (peek().kind == TokKind::Str && peek(1).is_p(P::RParen)) {
+                while (peek().kind == TokKind::Str) msg += bump().text;
+            } else {
+                // C++26: a message made by the program (an object with `size()` and `data()`);
+                // cpp2c takes the text of one made from a string literal
+                Span ms = span();
+                ExprP m = assign();
+                const Expr* e = m.get();
+                while ((e->kind == EK::Construct || e->kind == EK::Call) && e->args.size() == 1)
+                    e = e->args[0].get();
+                if (e->kind != EK::Str) {
+                    fail(
+                        "cpp2c supports a `static_assert` message only from a string literal "
+                        "(`\"…\"`, `std::string_view(\"…\")`, `\"…\"sv`)",
+                        ms);
+                }
+                msg = e->s1;
+            }
         }
         expect(P::RParen);
         expect(P::Semi);
@@ -2904,6 +2978,7 @@ private:
     /// `for_init`: in the parentheses of `for`, where `T x : range` starts a range-based loop.
     StmtP decl_stmt(bool for_init = false) {
         Span ssp = span();
+        bool maybe_unused = peek().maybe_unused;
         Specifiers spec = specifiers();
         bool is_static = spec.is_static || spec.is_thread_local;  // a `thread_local` local is static
         if (is_static && for_init)
@@ -2919,18 +2994,9 @@ private:
         if (at(P::LBracket)) {  // structured binding `auto& [a, b] = x;`
             bool is_auto = ty.kind == AType::Auto || (ty.kind == AType::Ref && ty.inner->kind == AType::Auto);
             if (!is_auto) fail("a structured binding must be declared with `auto`", sp);
-            if (is_static || spec.is_constexpr)
-                fail("a structured binding cannot be `static` or `constexpr`", ssp);
+            if (is_static) fail("a `static` or `thread_local` structured binding is not supported", ssp);
             if (!spec.aligns.empty()) fail("`alignas` is not allowed here", ssp);
-            bump();
-            do {
-                Span bsp = span();
-                std::string b = ident();
-                for (const auto& [other, osp] : bindings)
-                    if (other == b) fail("`" + b + "` appears twice in the structured binding", bsp);
-                bindings.emplace_back(b, bsp);
-            } while (eat(P::Comma));
-            expect(P::RBracket);
+            bindings = binding_names();
             name = "__bind" + std::to_string(++binding_counter_);
         } else {
             name = ident();
@@ -2945,6 +3011,7 @@ private:
             d.name = name;
             d.ty = ty;
             d.konst = k;
+            d.maybe_unused = maybe_unused;
             d.bindings = std::move(bindings);
             d.span = sp;
             s->decls.push_back(std::move(d));
@@ -2957,7 +3024,8 @@ private:
             VarDecl d;
             d.name = name;
             d.ty = ty;
-            d.konst = k;
+            d.konst = k || spec.is_constexpr;  // C++26 `constexpr auto [a, b] = …;`
+            d.maybe_unused = maybe_unused;
             d.span = sp;
             d.bindings = std::move(bindings);
             d.init = init();
@@ -2980,8 +3048,24 @@ private:
             d.is_static = is_static;
             d.is_thread_local = spec.is_thread_local;
             d.aligns = spec.aligns;
+            d.maybe_unused = maybe_unused;
         }
         return s;
+    }
+
+    /// `[a, b, c]` of a structured binding (at `[`); attributes after the names are removed.
+    std::vector<std::pair<std::string, Span>> binding_names() {
+        std::vector<std::pair<std::string, Span>> bindings;
+        expect(P::LBracket);
+        do {
+            Span bsp = span();
+            std::string b = ident();
+            for (const auto& [other, osp] : bindings)
+                if (other == b && b != "_") fail("`" + b + "` appears twice in the structured binding", bsp);
+            bindings.emplace_back(b, bsp);
+        } while (eat(P::Comma));
+        expect(P::RBracket);
+        return bindings;
     }
 
     /// Condition of `if`/`switch` after `(`: `cond`, `T x = v` (the condition is `x`), or with an
@@ -2994,10 +3078,22 @@ private:
             auto [ty, k] = declarator_type(base, k0);
             VarDecl d;
             d.span = sp;
-            d.name = ident();
-            d.ty = ty;
-            d.konst = k;
-            d.init = init();
+            if (at(P::LBracket)) {  // C++26: `if (auto [a, b] = f())`, the condition is the object
+                bool is_auto =
+                    ty.kind == AType::Auto || (ty.kind == AType::Ref && ty.inner->kind == AType::Auto);
+                if (!is_auto) fail("a structured binding must be declared with `auto`", sp);
+                d.bindings = binding_names();
+                d.name = "__bind" + std::to_string(++binding_counter_);
+                d.ty = ty;
+                d.konst = k;
+                d.init = init();
+                if (d.init.kind == Init::None) fail("a structured binding needs an initializer", sp);
+            } else {
+                d.name = ident();
+                d.ty = ty;
+                d.konst = k;
+                d.init = init();
+            }
             pre = make_arena_unique<Stmt>();
             pre->kind = SK::Decl;
             pre->span = sp;
@@ -3581,7 +3677,14 @@ private:
         for (;;) {
             Span sp = span();
             ExprP n;
-            if (eat(P::LParen)) {
+            if (e->kind == EK::Name && !e->has_targs && at(P::Ellipsis) && peek(1).is_p(P::LBracket)) {
+                bump();  // C++26 pack indexing `ts...[i]`
+                bump();
+                n = mk(EK::PackIndex, sp);
+                n->a = std::move(e);
+                n->b = assign();
+                expect(P::RBracket);
+            } else if (eat(P::LParen)) {
                 n = mk(EK::Call, sp);
                 n->a = std::move(e);
                 n->args = call_args();
@@ -4221,6 +4324,29 @@ Program parse(std::vector<Token> raw, std::vector<int> file_tu) {
             continue;
         }
         if (t.is_ident("register")) continue;  // no meaning (removed in C++17; g++ accepts it with a warning)
+        // attributes `[[nodiscard]]`, `[[maybe_unused]]`, `[[fallthrough]]`, … (`[[` starts
+        // nothing else in C++): removed; `[[maybe_unused]]` marks the token after it
+        if (t.is_p(P::LBracket) && i + 1 < raw.size() && raw[i + 1].is_p(P::LBracket)) {
+            size_t j = i + 2;
+            int depth = 0;
+            bool mu = false;
+            for (; j < raw.size() && raw[j].kind != TokKind::Eof; ++j) {
+                if (raw[j].is_p(P::LBracket) || raw[j].is_p(P::LParen))
+                    ++depth;
+                else if ((raw[j].is_p(P::RBracket) || raw[j].is_p(P::RParen)) && depth > 0)
+                    --depth;
+                else if (raw[j].is_p(P::RBracket) && j + 1 < raw.size() && raw[j + 1].is_p(P::RBracket))
+                    break;
+                if (raw[j].is_ident("maybe_unused") && depth == 0) mu = true;
+            }
+            if (j >= raw.size() || raw[j].kind == TokKind::Eof) {
+                reject("`]]` expected at the end of the attribute", t.span);
+                continue;
+            }
+            if (mu && j + 2 < raw.size()) raw[j + 2].maybe_unused = true;
+            i = j + 1;
+            continue;
+        }
         bool sizeof_pack = t.is_ident("sizeof") && i + 1 < raw.size() && raw[i + 1].is_p(P::Ellipsis);
         if (t.is_ident() && is_unsupported_keyword(t.text) && !sizeof_pack) {
             reject("`" + std::string(t.text) + "` is not supported by this C++ subset", t.span);

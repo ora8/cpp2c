@@ -8749,6 +8749,252 @@ int main() {
 )cpp");
 }
 
+TEST(placeholder_variables) {
+    like_gpp("placeholder_variables", R"cpp(#include <iostream>
+#include <map>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+struct T {
+    int n;
+    T(int k) : n(k) { std::cout << "make " << n << "\n"; }
+    T(const T& o) : n(o.n + 10) { std::cout << "copy " << n << "\n"; }
+    ~T() { std::cout << "drop " << n << "\n"; }
+};
+
+std::pair<int, std::string> lookup() { return {404, "not found"}; }
+std::tuple<int, int, int> three() { return {1, 2, 3}; }
+
+int main() {
+    T _(1);
+    T _(2);  // a second placeholder in the same block: both live until the end of the block
+    {
+        auto [code, _] = lookup();
+        auto [_, text] = lookup();
+        std::cout << code << " " << text << "\n";
+    }
+    auto [_, middle, _] = three();
+    std::cout << middle << "\n";
+    std::map<std::string, int> ages{{"ann", 31}, {"bo", 27}};
+    int total = 0;
+    for (const auto& [_, age] : ages) total += age;
+    std::cout << total << "\n";
+    for (const auto& [name, _] : ages) std::cout << name << "\n";
+    std::vector<int> v{4, 5, 6};
+    int count = 0;
+    for (int _ : v) ++count;
+    std::cout << count << "\n";
+    int _ = 7;
+    std::cout << "end\n";
+}
+)cpp");
+}
+
+TEST(placeholder_fields_and_captures) {
+    like_gpp("placeholder_fields_and_captures", R"cpp(#include <iostream>
+#include <string>
+
+// C++26: several fields and init-captures may be named `_`
+struct Packet {
+    int id;
+    char _;  // padding nobody reads
+    char _;
+    int length;
+};
+
+struct Guard {
+    std::string name;
+    explicit Guard(std::string n) : name(std::move(n)) { std::cout << "enter " << name << "\n"; }
+    ~Guard() { std::cout << "leave " << name << "\n"; }
+};
+
+int main() {
+    Packet p{7, 'x', 'y', 64};
+    std::cout << p.id << " " << p.length << " " << sizeof(Packet) << "\n";
+    Packet q = p;
+    std::cout << q.length << "\n";
+    int base = 10;
+    auto add = [_ = Guard("lambda a"), _ = Guard("lambda b"), base](int x) { return base + x; };
+    std::cout << add(5) << "\n";
+    {
+        Guard _("block 1");
+        Guard _("block 2");
+        std::cout << "inside\n";
+    }
+    std::cout << "done\n";
+}
+)cpp");
+}
+
+TEST(pack_indexing) {
+    like_gpp("pack_indexing", R"cpp(#include <iostream>
+#include <string>
+#include <tuple>
+#include <type_traits>
+
+template <typename... Ts>
+auto first(Ts... ts) {
+    return ts...[0];
+}
+
+template <typename... Ts>
+auto last(Ts... ts) {
+    return ts...[sizeof...(Ts) - 1];
+}
+
+template <std::size_t I, typename... Ts>
+auto nth(const Ts&... ts) {
+    return ts...[I];
+}
+
+template <typename... Ts>
+using Second = Ts...[1];
+
+template <typename... Ts>
+struct Row {
+    using Head = Ts...[0];
+    Ts...[0] head;
+    static constexpr std::size_t size = sizeof...(Ts);
+};
+
+template <int... Ns>
+constexpr int middle() {
+    return Ns...[sizeof...(Ns) / 2];
+}
+
+template <typename... Ts>
+void swap_ends(Ts&... ts) {
+    auto tmp = ts...[0];
+    ts...[0] = ts...[sizeof...(Ts) - 1];
+    ts...[sizeof...(Ts) - 1] = tmp;
+}
+
+int main() {
+    std::cout << first(4, 5.5, 'c') << " " << last(4, 5.5, 'c') << "\n";
+    std::cout << nth<1>(std::string("a"), std::string("bc"), 3) << "\n";
+    Second<int, double, char> d = 2.5;
+    std::cout << d << " " << std::is_same_v<Second<int, long>, long> << "\n";
+    Row<std::string, int> r{"head"};
+    std::cout << r.head << " " << Row<int, int, int>::size << " " << std::is_same_v<Row<char>::Head, char> << "\n";
+    static_assert(middle<1, 2, 3, 4, 5>() == 3);
+    std::cout << middle<7, 8>() << "\n";
+    int a = 1, b = 2, c = 3;
+    swap_ends(a, b, c);
+    std::cout << a << b << c << "\n";
+}
+)cpp");
+}
+
+TEST(structured_bindings_cpp26) {
+    like_gpp("structured_bindings_cpp26", R"cpp(#include <array>
+#include <iostream>
+#include <map>
+#include <string>
+#include <utility>
+
+struct Point {
+    int x, y;
+};
+
+std::pair<int, std::string> next_id() {
+    static int n = 0;
+    std::cout << "next_id\n";
+    return {++n, "id" + std::to_string(n)};
+}
+
+
+struct Status {
+    int code;
+    std::string text;
+    explicit operator bool() const { return code == 0; }
+};
+
+Status check(int v) { return {v % 2, v % 2 ? "odd" : "even"}; }
+
+int main() {
+    constexpr Point origin{0, 0};
+    constexpr auto [ox, oy] = origin;
+    std::cout << ox + oy << "\n";
+    constexpr auto [w, h] = Point{3, 5};
+    std::cout << w * h << "\n";
+    auto [id, label] = next_id();
+    std::cout << id << label << "\n";
+    for (int v : {4, 7}) {
+        if (auto [code, text] = check(v)) std::cout << v << " is " << text << "\n";
+        else std::cout << v << " failed with " << code << " (" << text << ")\n";
+    }
+    std::map<std::string, int> m{{"a", 1}};
+    if (auto [it, inserted] = m.insert({"b", 2}); inserted) std::cout << it->first << " inserted\n";
+    [[maybe_unused]] auto [unused_x, unused_y] = Point{1, 2};
+    auto [px [[maybe_unused]], py] = Point{3, 4};
+    std::cout << py << "\n";
+    switch (auto [k, t] = check(3); k) {
+        case 1: std::cout << "switch " << t << "\n"; break;
+        default: break;
+    }
+}
+)cpp");
+}
+
+TEST(attributes) {
+    like_gpp("attributes", R"cpp(#include <iostream>
+#include <string>
+#include <utility>
+#include <vector>
+
+struct [[nodiscard]] Result {
+    int value;
+};
+
+[[nodiscard]] int twice(int x) { return 2 * x; }
+[[nodiscard("check the result")]] Result make(int v) { return {v}; }
+[[deprecated("use twice")]] int old_twice(int x) { return x + x; }
+
+enum class Color { Red, Green [[maybe_unused]], Blue };
+
+class [[deprecated]] Legacy;
+
+int classify(int n) {
+    switch (n) {
+        case 0:
+            return 0;
+        case 1:
+            [[fallthrough]];
+        case 2:
+            return 12;
+        default:
+            break;
+    }
+    if (n > 100) [[unlikely]] {
+        return -1;
+    } else [[likely]] {
+        return n;
+    }
+}
+
+int clamp_positive(int x) {
+    [[assume(x >= 0)]];
+    return x;
+}
+
+void log([[maybe_unused]] const std::string& tag, int v) { std::cout << v << "\n"; }
+
+int main() {
+    [[maybe_unused]] int unused = twice(2);
+    std::vector<int> v{1, 2, 3};
+    std::cout << twice(v[1]) << " " << make(4).value << " " << classify(1) << " " << classify(500) << "\n";
+    log("t", clamp_positive(7));
+    auto f = [] [[nodiscard]] (int a) { return a + 1; };
+    std::cout << f(1) << " " << static_cast<int>(Color::Blue) << "\n";
+    for ([[maybe_unused]] int i : v) {
+    }
+    [[maybe_unused]] auto [a, b] = std::pair(1, 2);
+}
+)cpp");
+}
+
 TEST(views_filter) {
     like_gpp("views_filter",
              R"cpp(#include <generator>

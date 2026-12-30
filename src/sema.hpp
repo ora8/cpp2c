@@ -173,6 +173,7 @@ struct Local {
     bool is_rref = false;    // an rvalue reference `T&&` (`decltype(r)` is `T&&`)
     bool is_static = false;  // static local variable: lambdas use it without capturing it
     const ast::Init* const_init = nullptr;  // `const`/`constexpr` integer: its value in constant expressions
+    bool ambiguous = false;                 // C++26: the placeholder `_` declared more than once in its block
 };
 
 struct Class {
@@ -259,6 +260,7 @@ struct Func {
     bool is_explicit = false;  // constructor: not used for implicit conversions
     int8_t noexcept_spec = -1;  // constructor: as `ast::CtorDecl`
     bool is_deleted = false;   // `= delete`, also implicit members whose base/field member is deleted
+    std::string delete_reason;               // C++26 `= delete("reason")`
     std::set<std::string> constraint_atoms;  // template instance: its constraints (see `atoms_of`)
     bool is_static = false, is_const = false, is_virtual = false, is_pure = false, is_override = false,
          is_final = false;
@@ -825,6 +827,7 @@ private:
     TExprP expr_pack_expand(const ast::Expr& e);
     TExprP expr_fold(const ast::Expr& e);
     TExprP expr_sizeof_pack(const ast::Expr& e);
+    TExprP expr_pack_index(const ast::Expr& e);
     TExprP expr_comma(const ast::Expr& e);
     TExprP expr_lambda(const ast::Expr& e);
     TExprP expr_brace_list(const ast::Expr& e);
@@ -928,6 +931,9 @@ private:
     std::optional<FnId> stream_method(ClassId cls) const;
     bool copy_deleted(ClassId c, bool assign) const;
     void require_copyable(ClassId c, Span span);
+    static std::string reason_suffix(const Func& f);
+    void check_unambiguous(const Local& l, const std::string& name, Span span) const;
+    static std::string deleted_message(const Func& f);
     TExprP as_stream(const TExprP& e, Span span);
     TExprP truth(const TExprP& v, Span span);
     bool implicit_bool(const Type& t) const;

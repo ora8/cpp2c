@@ -211,7 +211,9 @@ TExprP Sema::expr_lambda(const ast::Expr& e) {
             capture_this = true;
             continue;
         }
-        if (captured(c.name)) fail("`" + c.name + "` is captured twice", c.span);
+        // C++26: init-captures named `_` may appear more than once
+        if (captured(c.name) && !(c.name == "_" && c.init))
+            fail("`" + c.name + "` is captured twice", c.span);
         if (c.init) {
             TExprP v = expr(*c.init);
             if (v->ty.is_void()) fail("`" + c.name + "` cannot be initialized with `void`", c.span);
@@ -324,7 +326,7 @@ TExprP Sema::function_value(const std::string& q, Span span) {
 TExprP Sema::function_pointer(FnId f, Span span) {
     ensure_return_type(f, span);
     const Func& fn = funcs_[f];
-    if (fn.is_deleted) fail("`" + fn.name + "` is deleted (`= delete`)", span);
+    if (fn.is_deleted) fail(deleted_message(fn), span);
     if (!fn.is_defined()) fail("`" + fn.name + "` is declared but not defined", span);
     if (fn.ret.is_void() && fn.auto_ret) fail("the return type of `" + fn.name + "` is not known yet", span);
     funcs_[f].used = true;
@@ -485,7 +487,7 @@ TExprP Sema::member_pointer(const ast::Expr& x, Span span) {
 TExprP Sema::method_pointer(FnId m, Span span) {
     ensure_return_type(m, span);
     const Func& fn = funcs_[m];
-    if (fn.is_deleted) fail("`" + fn.name + "` is deleted (`= delete`)", span);
+    if (fn.is_deleted) fail(deleted_message(fn), span);
     check_access(*fn.cls, fn.access, fn.name, span);
     const ClassId c = *fn.cls;
     Type ty = Type::member(c, function_type_of(m), fn.is_const);

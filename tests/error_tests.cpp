@@ -268,6 +268,38 @@ TEST(multiple_inheritance) {
            "a pointer to a method of `P` cannot become one of `R` (the base class is not at the start of the object)");
 }
 
+TEST(cpp26_language) {
+    // `= delete("reason")`
+    expect("int f(int) = delete(\"use g(double)\");\nint main() { return f(1); }",
+           "`f` is deleted (`= delete`): use g(double)");
+    expect("template <typename T> void g(T) = delete(\"only int\");\nvoid g(int) {}\nint main() { g(1.5); }",
+           "`g` is deleted (`= delete`): only int");
+    expect("struct S { S() = default; S(const S&) = delete(\"unique\"); };\nvoid take(S) {}\nint main() { S s; take(s); }",
+           "cannot be copied (its copy constructor is deleted): unique");
+    expect("int f() = delete(42);\nint main() {}", "the reason of `= delete` must be a string literal");
+    // a `static_assert` message made by the program
+    expect("#include <string_view>\nstatic_assert(sizeof(int) == 2, std::string_view(\"int has 2 bytes\"));\nint main() {}",
+           "static assertion failed: int has 2 bytes");
+    expect("int n = 1;\nstatic_assert(false, n);\nint main() {}", "only from a string literal");
+    // the placeholder `_`
+    expect("int main() { int _ = 5; int _ = 6; return _; }", "reference to `_` is ambiguous");
+    expect("struct S { int _; int _; };\nint main() { S s{1, 2}; return s._; }", "reference to `_` is ambiguous");
+    expect("int main() { auto f = [_ = 1, _ = 2] { return _; }; return f(); }", "reference to `_` is ambiguous");
+    expect("int main() { int x = 5; int x = 6; return x; }", "`x` is already declared in this block");
+    // pack indexing
+    expect("template <typename... T> int f(T... t) { return t...[3]; }\nint main() { return f(1, 2); }",
+           "index 3 is out of bounds for the pack `t` of 2 elements");
+    expect("template <typename... T> using A = T...[2];\nint main() { A<int> x = 0; return x; }",
+           "index 2 is out of bounds for the pack `T` of 1 element");
+    expect("template <typename T> int f(T t) { return t...[0]; }\nint main() { return f(1); }",
+           "`t` is not a parameter pack");
+    // structured bindings
+    expect("#include <utility>\nint main() { if (auto [a, b] = std::pair(1, 2)) return a; }",
+           "condition of type `pair<int, int>` is not allowed");
+    expect("struct P { int a, b; };\nint main() { static auto [x, y] = P{1, 2}; return x; }",
+           "a `static` or `thread_local` structured binding is not supported");
+}
+
 TEST(charconv) {
     expect("#include <charconv>\nint main() { char b[8]; std::to_chars(b, b + 8, true); }",
            "`std::to_chars` of a `bool` is deleted");
@@ -776,7 +808,7 @@ TEST(static_assert) {
         "static assertion failed: floats only (in the instantiation of `half<int>`)");
     expect("int main() { int n = 3; static_assert(n > 1); }", "a constant expression is required here");
     expect("static_assert(true, 42);\nint main() {}",
-           "the message of `static_assert` must be a string literal");
+           "a `static_assert` message only from a string literal");
     expect("struct S { static constexpr int k = 0; static_assert(k, \"k is zero\"); };\nint main() {}",
            "static assertion failed: k is zero");
     CHECK(ok("template <int N> struct B { static_assert(N > 0); };\nint main() { B<1> b; (void)b; }"));
@@ -867,7 +899,7 @@ TEST(structured_bindings) {
     expect("struct B { int a; };\nstruct D : B { int b; };\nint main() { auto [x, y] = D{}; }",
            "structured bindings of `D` are not supported");
     expect("struct P { int a, b; };\nint main() { static auto [x, y] = P{1, 2}; }",
-           "a structured binding cannot be `static` or `constexpr`");
+           "a `static` or `thread_local` structured binding is not supported");
     CHECK(ok("#include <utility>\nint main() { auto [a, b] = std::make_pair(1, 2.0); return a; }"));
 }
 

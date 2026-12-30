@@ -187,6 +187,7 @@ struct Token {
     std::string_view udl;  // Int, Float: the suffix of a user-defined literal (`10ms`, `5_km`)
     bool bol = false;      // first token of a line
     bool space = false;    // whitespace before it
+    bool maybe_unused = false;  // follows `[[maybe_unused]]` (the attribute itself is removed)
 
     bool is_p(P x) const { return kind == TokKind::P && p == x; }
     bool is_kw(Kw k) const { return kind == TokKind::Kw && kw == k; }

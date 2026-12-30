@@ -146,6 +146,10 @@ bool Sema::find_field(ClassId cls, const std::string& name, ClassId& owner, Fiel
     if (found.size() > 1) ambiguous_member(cls, name, found, span);
     owner = found[0].first;
     f = *own(owner);
+    if (std::ranges::count_if(classes_[owner].fields, [&](const FieldInfo& x) { return x.name == name; }) > 1)
+        fail("reference to `" + name + "` is ambiguous (it is declared more than once in `" +
+                 classes_[owner].name + "`)",
+             span);
     path = found[0].second.empty() ? f.c_name : found[0].second + "." + f.c_name;
     return true;
 }
@@ -1155,7 +1159,7 @@ TExprP Sema::make_call(FnId f, TExprP obj, const std::vector<TExprP>& args, bool
     }
     ensure_return_type(f, span);
     const Func func = funcs_[f];
-    if (func.is_deleted) fail("`" + func.name + "` is deleted (`= delete`)", span);
+    if (func.is_deleted) fail(deleted_message(func), span);
     bool dispatch = func.is_virtual && !qualified && !func.is_static;
     if (!func.is_defined() && !dispatch) fail("`" + func.name + "` is declared but not defined", span);
     if (func.cls) check_access(*func.cls, func.access, func.name, span);
@@ -1302,7 +1306,9 @@ TExprP Sema::assign_class(const TExprP& dst, const TExprP& src, Span span) {
     // like any other (`std::tie(a, b) = f();`)
     if (!dst->lvalue && funcs_[*f].implicit) fail("assignment to a temporary object", span);
     if (funcs_[*f].is_deleted) {
-        fail("`" + classes_[c].name + "` cannot be assigned (its `operator=` is deleted)", span);
+        fail("`" + classes_[c].name + "` cannot be assigned (its `operator=` is deleted)" +
+                 reason_suffix(funcs_[*f]),
+             span);
     }
     funcs_[*f].used = true;
     if (funcs_[*f].implicit == Implicit::Assign) {
@@ -1319,6 +1325,15 @@ TExprP Sema::assign_class(const TExprP& dst, const TExprP& src, Span span) {
 
 // ----- Initialization of objects ---------------------------------------------------
 
+/// `: reason` of a C++26 `= delete("reason")`, empty without one.
+std::string Sema::reason_suffix(const Func& f) {
+    return f.delete_reason.empty() ? std::string() : ": " + f.delete_reason;
+}
+
+std::string Sema::deleted_message(const Func& f) {
+    return "`" + f.name + "` is deleted (`= delete`)" + reason_suffix(f);
+}
+
 void Sema::require_concrete(ClassId c, Span span) const {
     if (classes_[c].is_abstract) {
         fail("cannot create an object of the abstract class `" + classes_[c].name + "`", span);
@@ -1328,7 +1343,9 @@ void Sema::require_concrete(ClassId c, Span span) const {
 /// Copying an object of class `c` (by-value argument, `auto x = obj;`, `return obj;`).
 void Sema::require_copyable(ClassId c, Span span) {
     if (copy_deleted(c, false))
-        fail("`" + classes_[c].name + "` cannot be copied (its copy constructor is deleted)", span);
+        fail("`" + classes_[c].name + "` cannot be copied (its copy constructor is deleted)" +
+                 (classes_[c].copy_ctor ? reason_suffix(funcs_[*classes_[c].copy_ctor]) : std::string()),
+             span);
     if (classes_[c].copy_ctor) funcs_[*classes_[c].copy_ctor].used = true;  // translated only when needed
 }
 
@@ -1349,7 +1366,7 @@ VarInitP Sema::copy_or_move(const TExprP& v, ClassId c, Span span) {
 VarInitP Sema::ctor_call(FnId f, const std::vector<TExprP>& args, Span span) {
     funcs_[f].used = true;
     const Func func = funcs_[f];
-    if (func.is_deleted) fail("`" + func.name + "` is deleted (`= delete`)", span);
+    if (func.is_deleted) fail(deleted_message(func), span);
     if (func.cls) check_access(*func.cls, func.access, func.name, span);
     if (!func.is_defined()) fail("constructor `" + func.name + "` is declared but not defined", span);
     auto v = vi(VIK::Ctor);
@@ -1902,6 +1919,10 @@ TExprP Sema::expr_fold(const ast::Expr& e) {
     fail("fold expressions are only allowed in templates with parameter packs", e.span);
 }
 
+TExprP Sema::expr_pack_index(const ast::Expr& e) {
+    fail("`" + e.a->s1 + "...[…]` needs a parameter pack", e.span);
+}
+
 TExprP Sema::expr_sizeof_pack(const ast::Expr& e) {
     fail("`sizeof...(" + e.s1 + ")` needs a parameter pack", e.span);
 }
@@ -2182,8 +2203,16 @@ TExprP Sema::cond(const ast::Expr& e) {
     return v;
 }
 
+void Sema::check_unambiguous(const Local& l, const std::string& name, Span span) const {
+    if (l.ambiguous)
+        fail("reference to `" + name + "` is ambiguous (it is declared more than once in its block)", span);
+}
+
 TExprP Sema::name_expr(const std::string& name, Span span) {
-    if (const Local* l = lookup_local(name)) return local_expr(*l);
+    if (const Local* l = lookup_local(name)) {
+        check_unambiguous(*l, name, span);
+        return local_expr(*l);
+    }
     if (cx_.cls) {
         ClassId owner;
         FieldInfo f;
@@ -2364,6 +2393,7 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
         case EK::Name: {
             const std::string& n = callee.s1;
             if (const Local* l = lookup_local(n)) {
+                check_unambiguous(*l, n, span);
                 if ((!l->ty.unref().is_class() && !l->ty.unref().is_fn_ptr()) || callee.has_targs)
                     fail("`" + n + "` is not a function", span);
                 TExprP obj = local_expr(*l);
