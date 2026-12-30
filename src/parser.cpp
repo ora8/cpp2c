@@ -1345,7 +1345,7 @@ private:
         if (!at(p)) error(std::string("`") + p_symbol(p) + "` expected, found " + peek().describe());
         return bump().span;
     }
-    std::string ident() {
+    std::string ident() {Nest
         if (declarator_name_) return take_declarator_name();
         if (!peek().is_ident()) error("identifier expected, found " + peek().describe());
         return std::string(bump().text);

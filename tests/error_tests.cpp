@@ -268,6 +268,14 @@ TEST(multiple_inheritance) {
            "a pointer to a method of `P` cannot become one of `R` (the base class is not at the start of the object)");
 }
 
+TEST(charconv) {
+    expect("#include <charconv>\nint main() { char b[8]; std::to_chars(b, b + 8, true); }",
+           "`std::to_chars` of a `bool` is deleted");
+    expect("#include <charconv>\nint main() { const char* s = \"1\"; bool v; std::from_chars(s, s + 1, v); }",
+           "the constraints of `from_chars<bool>` are not satisfied");
+    expect("int main() { char b[8]; std::to_chars(b, b + 8, 5); }", "unknown function `to_chars`");
+}
+
 TEST(comma_operator) {
     expect("struct S { int v; };\nS operator,(S a, S b) { return b; }\nint main() { S x{1}, y{2}; S z = (x, y); }",
            "operator `,` cannot be overloaded");

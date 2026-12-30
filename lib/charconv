@@ -1,0 +1,127 @@
+// <charconv> of cpp2c: `std::to_chars` and `std::from_chars` (and `std::errc`,
+// `std::chars_format`), written in the C++ subset that cpp2c itself translates. Integers are
+// converted here; floating point numbers by `cpp_to_chars_fp`/`cpp_from_chars_fp` in the C
+// prelude, with libstdc++'s output: the shortest text that reads back as the same value
+// (choosing between fixed and scientific notation as libstdc++ does), or with a precision as
+// `printf` does.
+#pragma once
+
+enum class errc { invalid_argument = 22, result_out_of_range = 34, value_too_large = 75 };
+enum class chars_format { scientific = 1, fixed = 2, hex = 4, general = 3 };
+
+struct to_chars_result {
+    char* ptr;
+    errc ec;
+};
+struct from_chars_result {
+    const char* ptr;
+    errc ec;
+};
+
+template <typename T>
+    requires(__is_integral(T) && !__is_same(T, bool))
+to_chars_result to_chars(char* first, char* last, T value, int base = 10) {
+    char digits[72];
+    int n = 0;
+    bool neg = value < 0;
+    unsigned long long u = static_cast<unsigned long long>(value);
+    if (neg) u = 0ULL - u;
+    do {
+        int d = static_cast<int>(u % static_cast<unsigned long long>(base));
+        digits[n] = static_cast<char>(d < 10 ? '0' + d : 'a' + d - 10);
+        ++n;
+        u /= static_cast<unsigned long long>(base);
+    } while (u != 0);
+    if (last - first < n + (neg ? 1 : 0)) return {last, errc::value_too_large};
+    if (neg) *first++ = '-';
+    while (n > 0) *first++ = digits[--n];
+    return {first, errc()};
+}
+
+/// deleted in C++
+template <typename B>
+    requires __is_same(B, bool)
+to_chars_result to_chars(char* first, char* last, B value, int base = 10) {
+    static_assert(!__is_same(B, bool), "`std::to_chars` of a `bool` is deleted");
+    return {first, errc()};
+}
+
+inline to_chars_result __to_chars_result(char* last, char* p) {
+    if (!p) return {last, errc::value_too_large};
+    return {p, errc()};
+}
+inline to_chars_result to_chars(char* first, char* last, double value) {
+    return __to_chars_result(last, cpp_to_chars_fp(first, last, value, 0, -1, false));
+}
+inline to_chars_result to_chars(char* first, char* last, double value, chars_format fmt) {
+    return __to_chars_result(last, cpp_to_chars_fp(first, last, value, static_cast<int>(fmt), -1, false));
+}
+inline to_chars_result to_chars(char* first, char* last, double value, chars_format fmt, int precision) {
+    return __to_chars_result(last, cpp_to_chars_fp(first, last, value, static_cast<int>(fmt), precision, false));
+}
+inline to_chars_result to_chars(char* first, char* last, float value) {
+    return __to_chars_result(last, cpp_to_chars_fp(first, last, value, 0, -1, true));
+}
+inline to_chars_result to_chars(char* first, char* last, float value, chars_format fmt) {
+    return __to_chars_result(last, cpp_to_chars_fp(first, last, value, static_cast<int>(fmt), -1, true));
+}
+inline to_chars_result to_chars(char* first, char* last, float value, chars_format fmt, int precision) {
+    return __to_chars_result(last, cpp_to_chars_fp(first, last, value, static_cast<int>(fmt), precision, true));
+}
+
+inline int __from_chars_digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'Z') return c - 'A' + 10;
+    return 99;
+}
+
+/// No leading spaces and no `+`, a `-` only for signed types; the value is only changed on success.
+template <typename T>
+    requires(__is_integral(T) && !__is_same(T, bool))
+from_chars_result from_chars(const char* first, const char* last, T& value, int base = 10) {
+    const char* p = first;
+    bool neg = false;
+    if (__is_signed(T) && p != last && *p == '-') {
+        neg = true;
+        ++p;
+    }
+    unsigned long long max_value = static_cast<unsigned long long>(static_cast<T>(~static_cast<T>(0)));
+    if (__is_signed(T)) max_value = (1ULL << (sizeof(T) * 8 - 1)) - 1;
+    unsigned long long limit = neg ? max_value + 1 : max_value;
+    unsigned long long b = static_cast<unsigned long long>(base);
+    unsigned long long acc = 0;
+    bool overflow = false;
+    const char* start = p;
+    for (; p != last; ++p) {
+        int d = __from_chars_digit(*p);
+        if (d >= base) break;
+        unsigned long long ud = static_cast<unsigned long long>(d);
+        if (overflow || acc > (limit - ud) / b) overflow = true;
+        else acc = acc * b + ud;
+    }
+    if (p == start) return {first, errc::invalid_argument};
+    if (overflow) return {p, errc::result_out_of_range};
+    value = neg ? static_cast<T>(0ULL - acc) : static_cast<T>(acc);
+    return {p, errc()};
+}
+
+inline from_chars_result __from_chars_result(const char* p, int ec) {
+    return {p, static_cast<errc>(ec)};
+}
+inline from_chars_result from_chars(const char* first, const char* last, double& value,
+                                    chars_format fmt = chars_format::general) {
+    int ec = 0;
+    double v = value;
+    const char* p = cpp_from_chars_fp(first, last, &v, static_cast<int>(fmt), &ec, false);
+    if (ec == 0) value = v;
+    return __from_chars_result(p, ec);
+}
+inline from_chars_result from_chars(const char* first, const char* last, float& value,
+                                    chars_format fmt = chars_format::general) {
+    int ec = 0;
+    double v = value;
+    const char* p = cpp_from_chars_fp(first, last, &v, static_cast<int>(fmt), &ec, true);
+    if (ec == 0) value = static_cast<float>(v);
+    return __from_chars_result(p, ec);
+}

@@ -65,6 +65,174 @@ static CPP_UNUSED long cpp_clock_ns(bool steady) {
     return (long)ts.tv_sec * 1000000000L + (long)ts.tv_nsec;
 }
 
+/* <charconv>: a floating point number as libstdc++ writes it. `fmt` is `std::chars_format`
+   (0: none), `prec` < 0: the shortest text that reads back as the same value (`is_float`: as a
+   `float`). Returns the end of the text in [first, last), NULL if it does not fit. */
+static CPP_UNUSED char *cpp_to_chars_fp(char *first, char *last, double v, int fmt, int prec, bool is_float) {
+    char *buf = malloc(1200);
+    char *s = buf;
+    bool neg = signbit(v);
+    double a = fabs(v);
+    if (isnan(v)) {
+        strcpy(buf, neg ? "-nan" : "nan");
+    } else if (isinf(v)) {
+        strcpy(buf, neg ? "-inf" : "inf");
+    } else if (prec >= 0 || fmt == 4) {
+        if (neg) *s++ = '-';
+        if (fmt == 4 && prec < 0 && a != 0 && a < 0x1p-1022) { /* subnormal: normalized, `1p-1074` */
+            int e2;
+            double m = frexp(a, &e2) * 2;
+            int k = snprintf(s, 1100, "%a", m);
+            snprintf(s + k - 2, 1100, "%+d", e2 - 1); /* `0x1.8p+0` → `0x1.8p-1070` */
+        } else if (fmt == 4 && prec < 0)
+            snprintf(s, 1100, "%a", a);
+        else if (fmt == 4) snprintf(s, 1100, "%.*a", prec, a);
+        else if (fmt == 2) snprintf(s, 1100, "%.*f", prec, a);
+        else if (fmt == 1) snprintf(s, 1100, "%.*e", prec, a);
+        else snprintf(s, 1100, "%.*g", prec, a);
+        if (fmt == 4) memmove(s, s + 2, strlen(s + 2) + 1); /* without `0x` */
+    } else {
+        /* the shortest digits: the fewest with which the number reads back */
+        char sci[40], digits[24];
+        int x = 0, n = 1;
+        if (a == 0) {
+            strcpy(digits, "0");
+        } else {
+            for (int p = 1; p <= 17; ++p) {
+                snprintf(sci, sizeof sci, "%.*e", p - 1, a);
+                if (is_float ? strtof(sci, NULL) == (float)a : strtod(sci, NULL) == a) break;
+            }
+            n = 0;
+            char *e = sci;
+            for (; *e != 'e'; ++e)
+                if (*e != '.') digits[n++] = *e;
+            digits[n] = 0;
+            x = atoi(e + 1);
+        }
+        /* scientific: d.ddde+XX */
+        char se[48];
+        int k = 0;
+        se[k++] = digits[0];
+        if (n > 1) {
+            se[k++] = '.';
+            memcpy(se + k, digits + 1, (size_t)n - 1);
+            k += n - 1;
+        }
+        snprintf(se + k, sizeof se - (size_t)k, "e%c%02d", x < 0 ? '-' : '+', x < 0 ? -x : x);
+        /* fixed: an integer exactly as `%.0f`, else the digits around the point */
+        char *fx = malloc(1200);
+        if (x >= n - 1) {
+            snprintf(fx, 1200, "%.0f", a);
+        } else if (x >= 0) {
+            memcpy(fx, digits, (size_t)x + 1);
+            fx[x + 1] = '.';
+            strcpy(fx + x + 2, digits + x + 1);
+        } else {
+            strcpy(fx, "0.");
+            for (int i = 0; i < -x - 1; ++i) fx[2 + i] = '0';
+            strcpy(fx + 2 + (-x - 1), digits);
+        }
+        bool fixed = fmt == 2 || (fmt == 0 && strlen(fx) <= strlen(se)) || (fmt == 3 && x >= -4 && x < 6);
+        if (neg) *s++ = '-';
+        strcpy(s, fixed ? fx : se);
+        free(fx);
+    }
+    size_t len = strlen(buf);
+    char *end = NULL;
+    if ((size_t)(last - first) >= len) {
+        memcpy(first, buf, len);
+        end = first + len;
+    }
+    free(buf);
+    return end;
+}
+
+/* <charconv>: reads a floating point number as libstdc++ does (no spaces, no `+`, no `0x`);
+   `*ec`: 0, 22 (no number: `errc::invalid_argument`) or 34 (`errc::result_out_of_range`) */
+static CPP_UNUSED char *cpp_from_chars_fp(const char *first, const char *last, double *out, int fmt, int *ec,
+                                          bool is_float) {
+    const char *p = first;
+    bool neg = p < last && *p == '-';
+    if (neg) ++p;
+    const char *num = p;
+    char word[16];
+    size_t wn = 0;
+    while (p + wn < last && wn < 15 && isalpha((unsigned char)p[wn])) {
+        word[wn] = (char)tolower((unsigned char)p[wn]);
+        ++wn;
+    }
+    word[wn] = 0;
+    if (fmt != 4 && (strncmp(word, "inf", 3) == 0 || strncmp(word, "nan", 3) == 0)) {
+        bool inf = word[0] == 'i';
+        p += strncmp(word, "infinity", 8) == 0 ? 8 : 3;
+        if (!inf && p < last && *p == '(') { /* nan(chars) */
+            const char *q = p + 1;
+            while (q < last && (isalnum((unsigned char)*q) || *q == '_')) ++q;
+            if (q < last && *q == ')') p = q + 1;
+        }
+        *out = inf ? (neg ? -HUGE_VAL : HUGE_VAL) : (neg ? -NAN : NAN);
+        *ec = 0;
+        return (char *)p;
+    }
+    bool hex = fmt == 4;
+    size_t mant = 0;
+    bool nonzero = false;
+    while (p < last && (hex ? isxdigit((unsigned char)*p) : isdigit((unsigned char)*p))) {
+        nonzero = nonzero || *p != '0';
+        ++p, ++mant;
+    }
+    if (p < last && *p == '.') {
+        const char *q = p + 1;
+        size_t frac = 0;
+        while (q < last && (hex ? isxdigit((unsigned char)*q) : isdigit((unsigned char)*q))) {
+            nonzero = nonzero || *q != '0';
+            ++q, ++frac;
+        }
+        if (mant + frac > 0) {
+            p = q;
+            mant += frac;
+        }
+    }
+    if (mant == 0) {
+        *ec = 22;
+        return (char *)first;
+    }
+    char e = hex ? 'p' : 'e';
+    bool has_exp = false;
+    if (fmt != 2 && p < last && (*p == e || *p == e - 32)) {
+        const char *q = p + 1;
+        if (q < last && (*q == '+' || *q == '-')) ++q;
+        if (q < last && isdigit((unsigned char)*q)) {
+            while (q < last && isdigit((unsigned char)*q)) ++q;
+            p = q;
+            has_exp = true;
+        }
+    }
+    if (fmt == 1 && !has_exp) { /* `scientific` needs an exponent */
+        *ec = 22;
+        return (char *)first;
+    }
+    size_t len = (size_t)(p - num);
+    char *text = malloc(len + 4);
+    size_t k = 0;
+    if (neg) text[k++] = '-';
+    if (hex) {
+        text[k++] = '0';
+        text[k++] = 'x';
+    }
+    memcpy(text + k, num, len);
+    text[k + len] = 0;
+    double v = is_float ? (double)strtof(text, NULL) : strtod(text, NULL);
+    free(text);
+    if (isinf(v) || (v == 0 && nonzero)) {
+        *ec = 34;
+        return (char *)p;
+    }
+    *out = v;
+    *ec = 0;
+    return (char *)p;
+}
+
 /* storage without objects (`std::vector`); out of memory ends the program as `std::bad_alloc` does */
 static CPP_UNUSED void *cpp_raw_alloc(unsigned long n) {
     void *p = malloc(n ? n : 1);

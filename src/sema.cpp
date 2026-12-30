@@ -24,18 +24,19 @@ namespace {
 /// POSIX functions that `_POSIX_C_SOURCE` makes visible).
 constexpr std::string_view C_RESERVED[] = {
     // string_view: comparison without strlen
-    "restrict", "_Bool",   "_Noreturn", "NULL",    "EOF",     "stdin",    "stdout",         "stderr",
-    "errno",    "assert",  "printf",    "fprintf", "sprintf", "snprintf", "puts",           "fputs",
-    "putchar",  "fputc",   "getchar",   "fflush",  "fopen",   "fclose",   "remove",         "rename",
-    "malloc",   "calloc",  "realloc",   "free",    "exit",    "abort",    "atoi",           "atol",
-    "atof",     "abs",     "labs",      "div",     "rand",    "srand",    "qsort",          "system",
-    "getenv",   "memset",  "memcpy",    "memcmp",  "strlen",  "strcpy",   "strcmp",         "sqrt",
-    "pow",      "sin",     "cos",       "tan",     "exp",     "log",      "log10",          "floor",
-    "ceil",     "fabs",    "fmod",      "round",   "trunc",   "fmin",     "fmax",           "main",
-    "this",     "signed",  "unsigned",  "inline",  "getline", "getdelim", "open_memstream", "fmemopen",
-    "fileno",   "popen",   "pclose",    "dprintf", "strdup",  "strndup",  "stpcpy",         "strtol",
-    "strtoul",  "strtod",  "ERANGE",    "EDOM",    "isspace", "isdigit",  "isalpha",        "isalnum",
-    "isupper",  "islower", "isprint",   "ispunct", "toupper", "tolower",
+    "restrict", "_Bool",    "_Noreturn", "NULL",    "EOF",     "stdin",    "stdout",         "stderr",
+    "errno",    "assert",   "printf",    "fprintf", "sprintf", "snprintf", "puts",           "fputs",
+    "putchar",  "fputc",    "getchar",   "fflush",  "fopen",   "fclose",   "remove",         "rename",
+    "malloc",   "calloc",   "realloc",   "free",    "exit",    "abort",    "atoi",           "atol",
+    "atof",     "abs",      "labs",      "div",     "rand",    "srand",    "qsort",          "system",
+    "getenv",   "memset",   "memcpy",    "memcmp",  "strlen",  "strcpy",   "strcmp",         "sqrt",
+    "pow",      "sin",      "cos",       "tan",     "exp",     "log",      "log10",          "floor",
+    "ceil",     "fabs",     "fmod",      "round",   "trunc",   "fmin",     "fmax",           "main",
+    "this",     "signed",   "unsigned",  "inline",  "getline", "getdelim", "open_memstream", "fmemopen",
+    "fileno",   "popen",    "pclose",    "dprintf", "strdup",  "strndup",  "stpcpy",         "strtol",
+    "strtoul",  "strtod",   "ERANGE",    "EDOM",    "isspace", "isdigit",  "isalpha",        "isalnum",
+    "isupper",  "islower",  "isprint",   "ispunct", "toupper", "tolower",  "isblank",        "iscntrl",
+    "isgraph",  "isxdigit",
 };
 
 bool starts_with(const std::string& s, const std::string& p) { return s.rfind(p, 0) == 0; }
@@ -221,6 +222,21 @@ void Sema::add_builtins() {
         {"puts", {cstr}, i, false},
         {"putchar", {i}, i, false},
         {"abs", {i}, i, false},
+        // <cctype> (C's <ctype.h>)
+        {"isalnum", {i}, i, false},
+        {"isalpha", {i}, i, false},
+        {"isblank", {i}, i, false},
+        {"iscntrl", {i}, i, false},
+        {"isdigit", {i}, i, false},
+        {"isgraph", {i}, i, false},
+        {"islower", {i}, i, false},
+        {"isprint", {i}, i, false},
+        {"ispunct", {i}, i, false},
+        {"isspace", {i}, i, false},
+        {"isupper", {i}, i, false},
+        {"isxdigit", {i}, i, false},
+        {"tolower", {i}, i, false},
+        {"toupper", {i}, i, false},
         {"sqrt", {d}, d, false},
         {"pow", {d, d}, d, false},
         {"fabs", {d}, d, false},
@@ -334,6 +350,12 @@ void Sema::add_builtins() {
         {"cpp_io_fill", {os, Type::of(Prim::Char), b}, Type::of(Prim::Char), false},
         {"cpp_io_write", {os, cstr, ul}, os, false},  // `std::string`, `std::string_view`
         {"cpp_io_putc", {os, Type::of(Prim::Char)}, os, false},
+        // <charconv>: floating point numbers
+        {"cpp_to_chars_fp",
+         {Type::ptr(Type::of(Prim::Char), false), Type::ptr(Type::of(Prim::Char), false), d, i, i, b},
+         Type::ptr(Type::of(Prim::Char), false),
+         false},
+        {"cpp_from_chars_fp", {cstr, cstr, Type::ptr(d, false), i, Type::ptr(i, false), b}, cstr, false},
         // <generator>: the frame of a coroutine
         {"cpp_co_resume", {vp}, Type::void_(), false},
         {"cpp_co_done", {vp}, b, false},

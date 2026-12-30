@@ -8530,6 +8530,225 @@ int main() {
 )cpp");
 }
 
+TEST(cctype) {
+    like_gpp("cctype", R"cpp(#include <algorithm>
+#include <cctype>
+#include <iostream>
+#include <string>
+
+int main() {
+    std::string s = "Hello, World 42!\t~";
+    int alpha = 0, digit = 0, space = 0, punct = 0, upper = 0, lower = 0, xdig = 0, blank = 0, cntrl = 0, graph = 0;
+    for (char c : s) {
+        unsigned char u = static_cast<unsigned char>(c);
+        alpha += std::isalpha(u) != 0;
+        digit += std::isdigit(u) != 0;
+        space += std::isspace(u) != 0;
+        punct += std::ispunct(u) != 0;
+        upper += std::isupper(u) != 0;
+        lower += std::islower(u) != 0;
+        xdig += std::isxdigit(u) != 0;
+        blank += std::isblank(u) != 0;
+        cntrl += std::iscntrl(u) != 0;
+        graph += std::isgraph(u) != 0;
+    }
+    std::cout << alpha << digit << space << punct << upper << lower << xdig << blank << cntrl << graph << "\n";
+    std::string up = s, low = s;
+    std::transform(up.begin(), up.end(), up.begin(), [](unsigned char c) { return std::toupper(c); });
+    for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    std::cout << up << "|" << low << "\n";
+    std::cout << std::toupper('a') << " " << char(std::toupper('q')) << " " << (std::isalnum('_') != 0) << "\n";
+    // a word counter
+    std::string text = "  the quick  brown\tfox ";
+    int words = 0;
+    bool in = false;
+    for (char c : text) {
+        if (std::isspace(static_cast<unsigned char>(c))) in = false;
+        else if (!in) in = true, ++words;
+    }
+    std::cout << words << "\n";
+    // parsing a number by hand
+    std::string num = "  -1234xyz";
+    size_t i = 0;
+    while (i < num.size() && std::isspace(static_cast<unsigned char>(num[i]))) ++i;
+    int sign = 1;
+    if (num[i] == '-') sign = -1, ++i;
+    long v = 0;
+    while (i < num.size() && std::isdigit(static_cast<unsigned char>(num[i]))) v = v * 10 + (num[i++] - '0');
+    std::cout << sign * v << " rest " << num.substr(i) << "\n";
+    std::cout << (isdigit('7') != 0) << (::isalpha('x') != 0) << "\n";
+}
+)cpp");
+}
+
+TEST(charconv_integers_and_from_chars) {
+    like_gpp("charconv_integers_and_from_chars", R"cpp(#include <charconv>
+#include <cstdint>
+#include <iostream>
+#include <limits>
+#include <string>
+#include <string_view>
+
+template <typename T>
+std::string text(T v, int base = 10) {
+    char buf[80];
+    auto [end, ec] = std::to_chars(buf, buf + sizeof buf, v, base);
+    if (ec != std::errc()) return "error";
+    return std::string(buf, end);
+}
+
+template <typename T>
+void parse(std::string_view s, int base = 10) {
+    T v = 7;
+    auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), v, base);
+    std::cout << "\"" << s << "\" -> ";
+    if (ec == std::errc::invalid_argument) std::cout << "invalid";
+    else if (ec == std::errc::result_out_of_range) std::cout << "out of range";
+    else std::cout << +v;
+    std::cout << " (read " << ptr - s.data() << ", value " << +v << ")\n";
+}
+
+void parse_fp(std::string_view s, std::chars_format fmt = std::chars_format::general) {
+    double v = -1;
+    auto r = std::from_chars(s.data(), s.data() + s.size(), v, fmt);
+    std::cout << "\"" << s << "\" -> " << (r.ec == std::errc() ? "ok " : r.ec == std::errc::invalid_argument ? "invalid " : "range ")
+              << v << " (read " << r.ptr - s.data() << ")\n";
+}
+
+int main() {
+    std::cout << text(0) << " " << text(-42) << " " << text(255, 16) << " " << text(255, 2) << " " << text(-255, 36)
+              << " " << text(std::numeric_limits<long long>::min()) << " "
+              << text(std::numeric_limits<unsigned long long>::max(), 16) << " " << text(static_cast<signed char>(-128))
+              << " " << text(static_cast<unsigned short>(65535), 8) << "\n";
+    char small[3];
+    auto r = std::to_chars(small, small + 3, 1000);
+    std::cout << (r.ec == std::errc::value_too_large) << (r.ptr == small + 3) << "\n";
+    r = std::to_chars(small, small + 3, -12);
+    std::cout << (r.ec == std::errc()) << std::string(small, r.ptr) << "\n";
+
+    parse<int>("123abc");
+    parse<int>("-2147483648");
+    parse<int>("2147483648");
+    parse<int>(" 12");
+    parse<int>("+12");
+    parse<int>("-");
+    parse<int>("ff", 16);
+    parse<int>("FF", 16);
+    parse<int>("0x1f", 16);
+    parse<unsigned>("-5");
+    parse<unsigned>("4294967295");
+    parse<unsigned>("4294967296");
+    parse<signed char>("-129");
+    parse<long long>("9223372036854775807");
+    parse<int>("101", 2);
+    parse<int>("z", 36);
+
+    parse_fp("3.25");
+    parse_fp("-1e3xyz");
+    parse_fp(".5");
+    parse_fp("5.");
+    parse_fp("1e");
+    parse_fp("1e+");
+    parse_fp("inf");
+    parse_fp("-Infinity");
+    parse_fp("nan");
+    parse_fp("1e400");
+    parse_fp("1e-400");
+    parse_fp(" 1");
+    parse_fp("+1");
+    parse_fp("0x10");
+    parse_fp("1.5e3", std::chars_format::fixed);
+    parse_fp("1.5", std::chars_format::scientific);
+    parse_fp("1.5e3", std::chars_format::scientific);
+    parse_fp("1.8p3", std::chars_format::hex);
+    parse_fp("ff", std::chars_format::hex);
+    parse_fp("abc");
+
+    float f = 0;
+    std::string fs = "0.1";
+    auto fr = std::from_chars(fs.data(), fs.data() + fs.size(), f);
+    char out[32];
+    auto tr = std::to_chars(out, out + 32, f);
+    std::cout << (fr.ec == std::errc()) << " " << std::string(out, tr.ptr) << "\n";
+    // round trip
+    for (double d : {0.1, 2.0 / 3, 1e-310, 6.02214076e23}) {
+        char buf[64];
+        auto [end, ec] = std::to_chars(buf, buf + 64, d);
+        double back = 0;
+        std::from_chars(buf, end, back);
+        std::cout << std::string(buf, end) << (back == d ? " same" : " differs") << "\n";
+    }
+    char exact[16];
+    auto [e2, ec2] = std::to_chars(exact, exact + 16, 3.14159, std::chars_format::fixed, 2);
+    std::cout << std::string(exact, e2) << " " << static_cast<int>(ec2) << " " << static_cast<int>(std::errc::value_too_large) << "\n";
+}
+)cpp");
+}
+
+TEST(charconv_shortest_floating_point) {
+    like_gpp("charconv_shortest_floating_point", R"cpp(#include <charconv>
+#include <cstdio>
+#include <iostream>
+#include <string>
+void show(double v) {
+    char b[400];
+    auto r = std::to_chars(b, b + sizeof b, v);
+    std::string plain(b, r.ptr);
+    r = std::to_chars(b, b + sizeof b, v, std::chars_format::general);
+    std::string gen(b, r.ptr);
+    r = std::to_chars(b, b + sizeof b, v, std::chars_format::fixed);
+    std::string fix(b, r.ptr);
+    r = std::to_chars(b, b + sizeof b, v, std::chars_format::scientific);
+    std::string sci(b, r.ptr);
+    r = std::to_chars(b, b + sizeof b, v, std::chars_format::hex);
+    std::string hex(b, r.ptr);
+    std::cout << plain << " | " << gen << " | " << fix << " | " << sci << " | " << hex << "\n";
+}
+int main() {
+    for (double v : {0.0, -0.0, 1.0, 0.1, 0.001, 0.0001, 0.00001, 123456.0, 1234567.0, 1e15, 1e16, 1e17, 1e21, 1e22, 1e23, 123.456, 1.0/3, 2e-7, 5e-324, 1.7976931348623157e308, 100.0, 1e5, 1e6, 12345678901234567890.0})
+        show(v);
+    float f = 0.1f;
+    char b[64];
+    auto r = std::to_chars(b, b + 64, f);
+    std::cout << std::string(b, r.ptr) << "\n";
+    r = std::to_chars(b, b + 64, 1.0f / 3);
+    std::cout << std::string(b, r.ptr) << "\n";
+}
+)cpp");
+}
+
+TEST(charconv_general_and_precision) {
+    like_gpp("charconv_general_and_precision", R"cpp(#include <charconv>
+#include <iostream>
+#include <string>
+int main() {
+    for (double v : {12345678901.234567, 1234567.5, 9999999.0, 123456.7, 999999.0, 999999.5, 1e-4 * 1.5, 0.00012345678, 1.5e-5, 120000.0, 1200000.0})  {
+        char b[400];
+        auto r = std::to_chars(b, b + sizeof b, v, std::chars_format::general);
+        std::string gen(b, r.ptr);
+        r = std::to_chars(b, b + sizeof b, v);
+        std::cout << gen << " | " << std::string(b, r.ptr) << "\n";
+    }
+    char b[10];
+    auto r = std::to_chars(b, b + 3, 12345);
+    std::cout << (r.ec == std::errc::value_too_large) << (r.ptr == b + 3) << "\n";
+    r = std::to_chars(b, b + 3, 1.5);
+    std::cout << (r.ec == std::errc::value_too_large) << (r.ptr == b + 3) << "\n";
+    for (double v : {3.14159, -2.5, 1e10}) {
+        char c[64];
+        auto q = std::to_chars(c, c + 64, v, std::chars_format::fixed, 3);
+        std::string a(c, q.ptr);
+        q = std::to_chars(c, c + 64, v, std::chars_format::scientific, 2);
+        std::string s(c, q.ptr);
+        q = std::to_chars(c, c + 64, v, std::chars_format::general, 4);
+        std::string g(c, q.ptr);
+        q = std::to_chars(c, c + 64, v, std::chars_format::hex, 3);
+        std::cout << a << " " << s << " " << g << " " << std::string(c, q.ptr) << "\n";
+    }
+}
+)cpp");
+}
+
 TEST(views_filter) {
     like_gpp("views_filter",
              R"cpp(#include <generator>

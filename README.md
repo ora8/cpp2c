@@ -162,7 +162,7 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
 
 - `#include "file"` searches relative to the including file, then in the `-I` paths;
   `#include <file>` searches in the `-I` paths. Known standard headers (`<iostream>`,
-  `<cmath>`, …) are skipped, the library is built in. `<string>`, `<vector>`,
+  `<cmath>`, `<cctype>`, …) are skipped, the library is built in. `<string>`, `<vector>`, `<charconv>`,
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
   `<algorithm>`, `<iterator>`, `<numeric>`, `<random>`, `<array>`, `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
@@ -1628,6 +1628,16 @@ int main() {
   (`os << tab` with your own `std::ostream& tab(std::ostream&)`; as in C++ `std::cerr` is tied to
   `std::cout`: what `cout` holds appears before the output to `cerr`), `std::cin` (see above), `printf`, `snprintf`, some functions from
   `<cmath>`/`<cstdlib>`
+- `<cctype>`: `std::isalpha`, `isdigit`, `isalnum`, `isspace`, `isblank`, `isupper`, `islower`,
+  `ispunct`, `isprint`, `isgraph`, `iscntrl`, `isxdigit`, `toupper` and `tolower` (also without
+  `std::`, and as a function pointer: `std::transform(…, ::toupper)`)
+- `<charconv>`: `std::to_chars` and `std::from_chars` for integers (with a base 2–36) and for
+  `double`/`float` (with `std::chars_format` and a precision), `std::errc` and the result
+  structs. The output is libstdc++'s: without a format the shortest text that reads back as the
+  same value, in fixed or scientific notation, whichever is shorter (`1e+16`, `0.0001`,
+  `123456`); `from_chars` takes no spaces, no `+` and no `0x`, leaves the value unchanged on an
+  error and reports `invalid_argument` or `result_out_of_range` as in C++. `long double` is not
+  supported
 - an enum with a fixed underlying type (`enum class E`, `enum E : unsigned char`) from an
   integer in braces (C++17: `E e{3};`, `std::byte b{0x3c};`)
 - enums in namespaces, classes, functions and class templates (`Box<int>::State::Full`), and
