@@ -488,6 +488,16 @@ private:
     std::string const_text(const ConstNum& v, const Type& t, Span span) const;
     /// Type of a value template parameter if it is an enum or unsigned (its values keep that
     /// type: `size_t E = dynamic_extent` is not `-1`), else void.
+    /// … where the type is an earlier parameter (`template <typename T, T V>`): its argument in `b`
+    Type value_type(const ast::TemplateParam& p, const std::map<std::string, TemplateValue>& b) {
+        if (p.value_type.kind == ast::AType::TParam) {
+            auto it = b.find(p.value_type.name);
+            if (it != b.end() && it->second.is_type && !it->second.is_pack &&
+                (it->second.type.is_enum() || it->second.type.is_integer()))
+                return it->second.type;
+        }
+        return value_type(p);
+    }
     Type value_type(const ast::TemplateParam& p) {
         if (p.value_type.kind == ast::AType::Enum) return resolve_type(p.value_type, p.span);
         if (p.value_type.kind == ast::AType::TParam || p.value_type.kind == ast::AType::Auto) return Type{};

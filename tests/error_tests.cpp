@@ -261,6 +261,19 @@ TEST(multiple_inheritance) {
            "a pointer to a method of `P` cannot become one of `R` (the base class is not at the start of the object)");
 }
 
+TEST(random) {
+    const std::string h = "#include <random>\n#include <algorithm>\n#include <vector>\n";
+    expect(h + "int main() { std::uniform_int_distribution<double> d(1, 2); }",
+           "static assertion failed: template argument must be an integral type");
+    expect(h + "int main() { std::mt19937 g; std::uniform_real_distribution<int> d(0, 1); return d(g); }",
+           "static assertion failed: result_type must be a floating point type");
+    expect(h + "int main() { std::random_device a; std::random_device b = a; }",
+           "`random_device` cannot be copied");
+    expect(h + "int main() { std::vector<int> v; std::shuffle(v.begin(), v.end(), 5); }",
+           "`int` has no member type `result_type`");
+    expect("#include <iostream>\nint main() { std::mt19937 g; }", "unknown type `mt19937`");
+}
+
 TEST(pointers_to_members) {
     const std::string s = "struct S { int x = 1; int f() { return 2; } int g(int); int g(double); };\n";
     expect(s + "int main() { const S s; int (S::*p)() = &S::f; return (s.*p)(); }",

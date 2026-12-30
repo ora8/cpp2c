@@ -1,0 +1,471 @@
+// <random> of cpp2c: random number engines (`std::mt19937`, `std::mt19937_64`,
+// `std::minstd_rand`, …), `std::random_device`, `std::seed_seq` and the distributions
+// (`uniform_int_distribution`, `uniform_real_distribution`, `bernoulli_distribution`,
+// `normal_distribution`, `exponential_distribution`, `discrete_distribution`), written in the
+// C++ subset that cpp2c itself translates.
+//
+// Engines, seeding and distributions follow libstdc++ (GCC 16) step by step, so a program with
+// a fixed seed prints the same numbers as with g++. Only `random_device` differs from run to
+// run: it reads the operating system's random source.
+#pragma once
+
+#include <bits/uniform_int>
+#include <cstddef>
+#include <initializer_list>
+#include <limits>
+#include <type_traits>
+#include <vector>
+
+// ----- Seeds ------------------------------------------------------------------------------
+
+/// `std::seed_seq`: spreads a few seed values over the whole state of an engine
+class seed_seq {
+public:
+    using result_type = unsigned int;
+
+    seed_seq() {}
+    seed_seq(std::initializer_list<unsigned long long> il) {
+        for (unsigned long long x : il) v_.push_back(static_cast<unsigned int>(x));
+    }
+    template <typename It>
+    seed_seq(It first, It last) {
+        for (; first != last; ++first) v_.push_back(static_cast<unsigned int>(*first));
+    }
+
+    size_t size() const { return v_.size(); }
+    template <typename Out>
+    void param(Out out) const {
+        for (size_t i = 0; i < v_.size(); ++i) *out++ = v_[i];
+    }
+
+    /// fills [first, last) with 32-bit values (libstdc++'s algorithm)
+    template <typename It>
+    void generate(It first, It last) {
+        if (first == last) return;
+        const size_t n = static_cast<size_t>(last - first);
+        for (size_t i = 0; i < n; ++i) first[i] = 0x8b8b8b8bu;
+        const size_t s = v_.size();
+        const size_t t = (n >= 623) ? 11 : (n >= 68) ? 7 : (n >= 39) ? 5 : (n >= 7) ? 3 : (n - 1) / 2;
+        const size_t p = (n - t) / 2;
+        const size_t q = p + t;
+        const size_t m = s + 1 > n ? s + 1 : n;
+        {
+            unsigned int r1 = 1371501266u;
+            unsigned int r2 = r1 + static_cast<unsigned int>(s);
+            first[p] = static_cast<unsigned int>(first[p]) + r1;
+            first[q] = static_cast<unsigned int>(first[q]) + r2;
+            first[0] = r2;
+        }
+        for (size_t k = 1; k <= s; ++k) {
+            const size_t kn = k % n, kpn = (k + p) % n, kqn = (k + q) % n;
+            unsigned int arg = static_cast<unsigned int>(first[kn]) ^ static_cast<unsigned int>(first[kpn]) ^
+                               static_cast<unsigned int>(first[(k - 1) % n]);
+            unsigned int r1 = 1664525u * (arg ^ (arg >> 27));
+            unsigned int r2 = r1 + static_cast<unsigned int>(kn) + v_[k - 1];
+            first[kpn] = static_cast<unsigned int>(first[kpn]) + r1;
+            first[kqn] = static_cast<unsigned int>(first[kqn]) + r2;
+            first[kn] = r2;
+        }
+        for (size_t k = s + 1; k < m; ++k) {
+            const size_t kn = k % n, kpn = (k + p) % n, kqn = (k + q) % n;
+            unsigned int arg = static_cast<unsigned int>(first[kn]) ^ static_cast<unsigned int>(first[kpn]) ^
+                               static_cast<unsigned int>(first[(k - 1) % n]);
+            unsigned int r1 = 1664525u * (arg ^ (arg >> 27));
+            unsigned int r2 = r1 + static_cast<unsigned int>(kn);
+            first[kpn] = static_cast<unsigned int>(first[kpn]) + r1;
+            first[kqn] = static_cast<unsigned int>(first[kqn]) + r2;
+            first[kn] = r2;
+        }
+        for (size_t k = m; k < m + n; ++k) {
+            const size_t kn = k % n, kpn = (k + p) % n, kqn = (k + q) % n;
+            unsigned int arg = static_cast<unsigned int>(first[kn]) + static_cast<unsigned int>(first[kpn]) +
+                               static_cast<unsigned int>(first[(k - 1) % n]);
+            unsigned int r3 = 1566083941u * (arg ^ (arg >> 27));
+            unsigned int r4 = r3 - static_cast<unsigned int>(kn);
+            first[kpn] = static_cast<unsigned int>(first[kpn]) ^ r3;
+            first[kqn] = static_cast<unsigned int>(first[kqn]) ^ r4;
+            first[kn] = r4;
+        }
+    }
+
+private:
+    std::vector<unsigned int> v_;
+};
+
+/// `std::random_device`: values of the operating system's random source (`/dev/urandom`)
+class random_device {
+public:
+    using result_type = unsigned int;
+    random_device() {}
+    random_device(const random_device&) = delete;
+    random_device& operator=(const random_device&) = delete;
+    static constexpr unsigned int min() { return 0; }
+    static constexpr unsigned int max() { return 0xffffffffu; }
+    double entropy() const { return 32.0; }
+    unsigned int operator()() { return cpp_random_device(); }
+};
+
+// ----- Engines ----------------------------------------------------------------------------
+
+/// `x = (a * x + c) mod m`
+template <typename UIntType, UIntType A, UIntType C, UIntType M>
+class linear_congruential_engine {
+public:
+    using result_type = UIntType;
+    static constexpr UIntType multiplier = A;
+    static constexpr UIntType increment = C;
+    static constexpr UIntType modulus = M;
+    static constexpr UIntType default_seed = 1u;
+
+    linear_congruential_engine() { seed(default_seed); }
+    explicit linear_congruential_engine(UIntType s) { seed(s); }
+    explicit linear_congruential_engine(seed_seq& q) { seed(q); }
+
+    static constexpr UIntType min() { return C == 0u ? 1u : 0u; }
+    static constexpr UIntType max() { return M - 1u; }
+
+    void seed(UIntType s = default_seed) {
+        if (mod(C) == 0 && mod(s) == 0) x_ = 1;
+        else x_ = mod(s);
+    }
+    void seed(seed_seq& q) {
+        unsigned k0 = 0;
+        if (M == 0) {
+            k0 = numeric_limits<UIntType>::digits;
+        } else {
+            for (UIntType v = M; v > 1; v >>= 1) ++k0;
+        }
+        const unsigned k = (k0 + 31) / 32;
+        unsigned int arr[8];
+        q.generate(arr, arr + k + 3);
+        UIntType factor = 1u;
+        UIntType sum = 0u;
+        for (unsigned j = 0; j < k; ++j) {
+            sum += arr[j + 3] * factor;
+            factor *= static_cast<UIntType>(0x100000000UL);
+        }
+        seed(sum);
+    }
+
+    UIntType operator()() {
+        x_ = mod(A * x_ + C);
+        return x_;
+    }
+    void discard(unsigned long long z) {
+        for (; z != 0; --z) (*this)();
+    }
+    bool operator==(const linear_congruential_engine& o) const { return x_ == o.x_; }
+
+private:
+    static UIntType mod(UIntType v) { return M == 0 ? v : v % M; }
+    UIntType x_;
+};
+
+/// The Mersenne twister
+template <typename UIntType, size_t W, size_t N, size_t M, size_t R, UIntType A, size_t U, UIntType D, size_t S,
+          UIntType B, size_t T, UIntType C, size_t L, UIntType F>
+class mersenne_twister_engine {
+public:
+    using result_type = UIntType;
+    static constexpr size_t word_size = W;
+    static constexpr size_t state_size = N;
+    static constexpr size_t shift_size = M;
+    static constexpr size_t mask_bits = R;
+    static constexpr UIntType xor_mask = A;
+    static constexpr UIntType initialization_multiplier = F;
+    static constexpr UIntType default_seed = 5489u;
+
+    mersenne_twister_engine() { seed(default_seed); }
+    explicit mersenne_twister_engine(UIntType sd) { seed(sd); }
+    explicit mersenne_twister_engine(seed_seq& q) { seed(q); }
+
+    static constexpr UIntType min() { return 0; }
+    static constexpr UIntType max() {
+        if constexpr (W >= 64) return ~static_cast<UIntType>(0);
+        else return (static_cast<UIntType>(1) << W) - 1;
+    }
+
+    void seed(UIntType sd = default_seed) {
+        x_[0] = sd & max();
+        for (size_t i = 1; i < N; ++i) {
+            UIntType x = x_[i - 1];
+            x ^= x >> (W - 2);
+            x *= F;
+            x += static_cast<UIntType>(i % N);
+            x_[i] = x & max();
+        }
+        p_ = N;
+    }
+    void seed(seed_seq& q) {
+        const UIntType upper_mask = (~static_cast<UIntType>(0)) << R;
+        const size_t k = (W + 31) / 32;
+        unsigned int arr[N * ((W + 31) / 32)];
+        q.generate(arr, arr + N * k);
+        bool zero = true;
+        for (size_t i = 0; i < N; ++i) {
+            UIntType factor = 1u;
+            UIntType sum = 0u;
+            for (size_t j = 0; j < k; ++j) {
+                sum += arr[k * i + j] * factor;
+                factor *= static_cast<UIntType>(0x100000000UL);
+            }
+            x_[i] = sum & max();
+            if (zero) {
+                if (i == 0) {
+                    if ((x_[0] & upper_mask) != 0u) zero = false;
+                } else if (x_[i] != 0u) {
+                    zero = false;
+                }
+            }
+        }
+        if (zero) x_[0] = static_cast<UIntType>(1) << (W - 1);
+        p_ = N;
+    }
+
+    UIntType operator()() {
+        if (p_ >= N) gen_rand();
+        UIntType z = x_[p_++];
+        z ^= (z >> U) & D;
+        z ^= (z << S) & B;
+        z ^= (z << T) & C;
+        z ^= (z >> L);
+        return z;
+    }
+    void discard(unsigned long long z) {
+        while (z > N - p_) {
+            z -= N - p_;
+            gen_rand();
+        }
+        p_ += static_cast<size_t>(z);
+    }
+    bool operator==(const mersenne_twister_engine& o) const {
+        if (p_ != o.p_) return false;
+        for (size_t i = 0; i < N; ++i)
+            if (x_[i] != o.x_[i]) return false;
+        return true;
+    }
+
+private:
+    void gen_rand() {
+        const UIntType upper_mask = (~static_cast<UIntType>(0)) << R;
+        const UIntType lower_mask = ~upper_mask;
+        for (size_t k = 0; k < N - M; ++k) {
+            UIntType y = (x_[k] & upper_mask) | (x_[k + 1] & lower_mask);
+            x_[k] = x_[k + M] ^ (y >> 1) ^ ((y & 1) ? A : 0);
+        }
+        for (size_t k = N - M; k < N - 1; ++k) {
+            UIntType y = (x_[k] & upper_mask) | (x_[k + 1] & lower_mask);
+            x_[k] = x_[k + M - N] ^ (y >> 1) ^ ((y & 1) ? A : 0);
+        }
+        UIntType y = (x_[N - 1] & upper_mask) | (x_[0] & lower_mask);
+        x_[N - 1] = x_[M - 1] ^ (y >> 1) ^ ((y & 1) ? A : 0);
+        p_ = 0;
+    }
+    UIntType x_[N];
+    size_t p_;
+};
+
+using minstd_rand0 = linear_congruential_engine<unsigned long, 16807UL, 0UL, 2147483647UL>;
+using minstd_rand = linear_congruential_engine<unsigned long, 48271UL, 0UL, 2147483647UL>;
+using mt19937 = mersenne_twister_engine<unsigned long, 32, 624, 397, 31, 0x9908b0dfUL, 11, 0xffffffffUL, 7,
+                                        0x9d2c5680UL, 15, 0xefc60000UL, 18, 1812433253UL>;
+using mt19937_64 = mersenne_twister_engine<unsigned long, 64, 312, 156, 31, 0xb5026f5aa96619e9UL, 29,
+                                           0x5555555555555555UL, 17, 0x71d67fffeda60000UL, 37,
+                                           0xfff7eee000000000UL, 43, 6364136223846793005UL>;
+using default_random_engine = minstd_rand0;
+
+// ----- Distributions ----------------------------------------------------------------------
+
+/// `log`/`sqrt` of the distribution's type (`logf` for `float`, as `std::log(float)`)
+template <typename Real>
+Real __rlog(Real x) {
+    if constexpr (sizeof(Real) == 4) return logf(x);
+    else return log(x);
+}
+template <typename Real>
+Real __rsqrt(Real x) {
+    if constexpr (sizeof(Real) == 4) return sqrtf(x);
+    else return sqrt(x);
+}
+
+template <typename Real = double>
+class uniform_real_distribution {
+    static_assert(is_floating_point_v<Real>, "result_type must be a floating point type");
+
+public:
+    using result_type = Real;
+    struct param_type {
+        param_type() : a_(0), b_(1) {}
+        explicit param_type(Real a, Real b = Real(1)) : a_(a), b_(b) {}
+        Real a() const { return a_; }
+        Real b() const { return b_; }
+        bool operator==(const param_type& o) const { return a_ == o.a_ && b_ == o.b_; }
+        Real a_;
+        Real b_;
+    };
+    uniform_real_distribution() : p_() {}
+    explicit uniform_real_distribution(Real a, Real b = Real(1)) : p_(a, b) {}
+    explicit uniform_real_distribution(const param_type& p) : p_(p) {}
+    void reset() {}
+    Real a() const { return p_.a(); }
+    Real b() const { return p_.b(); }
+    Real min() const { return p_.a(); }
+    Real max() const { return p_.b(); }
+    param_type param() const { return p_; }
+    void param(const param_type& p) { p_ = p; }
+    template <typename G>
+    Real operator()(G& g) {
+        return (*this)(g, p_);
+    }
+    template <typename G>
+    Real operator()(G& g, const param_type& p) {
+        return (__generate_canonical<Real>(g) * (p.b() - p.a())) + p.a();
+    }
+
+private:
+    param_type p_;
+};
+
+class bernoulli_distribution {
+public:
+    using result_type = bool;
+    bernoulli_distribution() : p_(0.5) {}
+    explicit bernoulli_distribution(double p) : p_(p) {}
+    void reset() {}
+    double p() const { return p_; }
+    bool min() const { return false; }
+    bool max() const { return true; }
+    template <typename G>
+    bool operator()(G& g) {
+        return __generate_canonical<double>(g) < p_ * 1.0;
+    }
+
+private:
+    double p_;
+};
+
+/// normal distribution: Marsaglia's polar method, which gives two values at a time
+template <typename Real = double>
+class normal_distribution {
+    static_assert(is_floating_point_v<Real>, "result_type must be a floating point type");
+
+public:
+    using result_type = Real;
+    normal_distribution() : mean_(0), stddev_(1), saved_(0), saved_available_(false) {}
+    explicit normal_distribution(Real mean, Real stddev = Real(1))
+        : mean_(mean), stddev_(stddev), saved_(0), saved_available_(false) {}
+    void reset() { saved_available_ = false; }
+    Real mean() const { return mean_; }
+    Real stddev() const { return stddev_; }
+    Real min() const { return numeric_limits<Real>::lowest(); }
+    Real max() const { return numeric_limits<Real>::max(); }
+    template <typename G>
+    Real operator()(G& g) {
+        Real ret;
+        if (saved_available_) {
+            saved_available_ = false;
+            ret = saved_;
+        } else {
+            Real x, y, r2;
+            do {
+                x = Real(2.0) * __generate_canonical<Real>(g) - 1.0;
+                y = Real(2.0) * __generate_canonical<Real>(g) - 1.0;
+                r2 = x * x + y * y;
+            } while (r2 > 1.0 || r2 == 0.0);
+            const Real mult = __rsqrt<Real>(-2 * __rlog<Real>(r2) / r2);
+            saved_ = x * mult;
+            saved_available_ = true;
+            ret = y * mult;
+        }
+        ret = ret * stddev_ + mean_;
+        return ret;
+    }
+
+private:
+    Real mean_;
+    Real stddev_;
+    Real saved_;
+    bool saved_available_;
+};
+
+template <typename Real = double>
+class exponential_distribution {
+    static_assert(is_floating_point_v<Real>, "result_type must be a floating point type");
+
+public:
+    using result_type = Real;
+    exponential_distribution() : lambda_(1) {}
+    explicit exponential_distribution(Real lambda) : lambda_(lambda) {}
+    void reset() {}
+    Real lambda() const { return lambda_; }
+    Real min() const { return Real(0); }
+    Real max() const { return numeric_limits<Real>::max(); }
+    template <typename G>
+    Real operator()(G& g) {
+        return -__rlog<Real>(Real(1) - __generate_canonical<Real>(g)) / lambda_;
+    }
+
+private:
+    Real lambda_;
+};
+
+/// index `i` with the probability `weights[i] / sum`
+template <typename IntType = int>
+class discrete_distribution {
+    static_assert(is_integral_v<IntType>, "result_type must be an integral type");
+
+public:
+    using result_type = IntType;
+    discrete_distribution() {}
+    discrete_distribution(std::initializer_list<double> weights) {
+        for (double w : weights) prob_.push_back(w);
+        init();
+    }
+    template <typename It>
+    discrete_distribution(It first, It last) {
+        for (; first != last; ++first) prob_.push_back(static_cast<double>(*first));
+        init();
+    }
+    void reset() {}
+    std::vector<double> probabilities() const {
+        if (prob_.empty()) return std::vector<double>(1, 1.0);
+        return prob_;
+    }
+    IntType min() const { return 0; }
+    IntType max() const { return prob_.empty() ? 0 : static_cast<IntType>(prob_.size() - 1); }
+    template <typename G>
+    IntType operator()(G& g) {
+        if (cp_.empty()) return IntType(0);
+        const double p = __generate_canonical<double>(g);
+        size_t lo = 0, n = cp_.size();  // lower_bound
+        while (n > 0) {
+            size_t half = n / 2;
+            if (cp_[lo + half] < p) {
+                lo += half + 1;
+                n -= half + 1;
+            } else {
+                n = half;
+            }
+        }
+        return static_cast<IntType>(lo);
+    }
+
+private:
+    void init() {
+        if (prob_.size() < 2) {
+            prob_.clear();
+            return;
+        }
+        double sum = 0.0;
+        for (size_t i = 0; i < prob_.size(); ++i) sum = sum + prob_[i];
+        for (size_t i = 0; i < prob_.size(); ++i) prob_[i] = prob_[i] / sum;
+        double acc = 0.0;
+        for (size_t i = 0; i < prob_.size(); ++i) {
+            acc = i == 0 ? prob_[0] : acc + prob_[i];
+            cp_.push_back(acc);
+        }
+        cp_[cp_.size() - 1] = 1.0;
+    }
+    std::vector<double> prob_;
+    std::vector<double> cp_;
+};

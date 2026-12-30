@@ -9,6 +9,7 @@
 
 #include <bits/invoke>
 #include <bits/ranges_cmp>
+#include <bits/uniform_int>
 #include <cstddef>
 #include <initializer_list>
 #include <iterator>
@@ -1265,6 +1266,94 @@ bool prev_permutation(It first, It last) {
     return prev_permutation(first, last, ranges::less());
 }
 
+// ----- Random order (libstdc++'s algorithms, so the same seed gives the same order) --------
+
+/// two values in [0, b0) and [0, b1) from one call of the distribution
+template <typename IntType, typename G>
+void __gen_two_uniform_ints(IntType b0, IntType b1, G& g, IntType& x0, IntType& x1) {
+    IntType x = uniform_int_distribution<IntType>(0, (b0 * b1) - 1)(g);
+    x0 = x / b1;
+    x1 = x % b1;
+}
+
+template <typename It, typename G>
+void __shuffle(It first, It last, G& g) {
+    if (first == last) return;
+    using U = unsigned long;  // the common type of `G::result_type` and the iterator's distance
+    const U urngrange = static_cast<U>(G::max()) - static_cast<U>(G::min());
+    const U urange = static_cast<U>(last - first);
+    if (urngrange / urange >= urange) {  // two positions per value of the generator
+        It i = first + 1;
+        if ((urange % 2) == 0) {
+            uniform_int_distribution<unsigned long> d(0, 1);
+            iter_swap(i, first + static_cast<long>(d(g)));
+            ++i;
+        }
+        while (i != last) {
+            const U swap_range = static_cast<U>(i - first) + 1;
+            U p0 = 0, p1 = 0;
+            __gen_two_uniform_ints<U>(swap_range, swap_range + 1, g, p0, p1);
+            iter_swap(i, first + static_cast<long>(p0));
+            ++i;
+            iter_swap(i, first + static_cast<long>(p1));
+            ++i;
+        }
+        return;
+    }
+    uniform_int_distribution<unsigned long> d;
+    using P = typename uniform_int_distribution<unsigned long>::param_type;
+    for (It i = first + 1; i != last; ++i)
+        iter_swap(i, first + static_cast<long>(d(g, P(0, static_cast<unsigned long>(i - first)))));
+}
+template <typename It, typename G>
+void shuffle(It first, It last, G&& g) {
+    __shuffle(first, last, g);
+}
+
+/// `n` elements of [first, last) in their order, each set of `n` equally likely
+template <typename It, typename Out, typename G>
+Out __sample(It first, It last, Out out, long n, G& g) {
+    if (first == last) return out;
+    using U = unsigned long;
+    uniform_int_distribution<long> d;
+    using P = typename uniform_int_distribution<long>::param_type;
+    long unsampled = distance(first, last);
+    if (unsampled < n) n = unsampled;
+    const U urngrange = static_cast<U>(G::max()) - static_cast<U>(G::min());
+    if (urngrange / static_cast<U>(unsampled) >= static_cast<U>(unsampled)) {
+        while (n != 0 && unsampled >= 2) {
+            long p0 = 0, p1 = 0;
+            __gen_two_uniform_ints<long>(unsampled, unsampled - 1, g, p0, p1);
+            --unsampled;
+            if (p0 < n) {
+                *out = *first;
+                ++out;
+                --n;
+            }
+            ++first;
+            if (n == 0) break;
+            --unsampled;
+            if (p1 < n) {
+                *out = *first;
+                ++out;
+                --n;
+            }
+            ++first;
+        }
+    }
+    for (; n != 0; ++first)
+        if (d(g, P(0, --unsampled)) < n) {
+            *out = *first;
+            ++out;
+            --n;
+        }
+    return out;
+}
+template <typename It, typename Out, typename Distance, typename G>
+Out sample(It first, It last, Out out, Distance n, G&& g) {
+    return __sample(first, last, out, static_cast<long>(n), g);
+}
+
 // ----- std::ranges:: versions (C++20/23): a whole range instead of two iterators ------------
 
 // global helpers for the `ranges::` versions (inside `namespace ranges`, `::sort` would be
@@ -1316,6 +1405,14 @@ auto __alg_next_permutation(A... a) {
 template <typename... A>
 void __alg_reverse(A... a) {
     reverse(a...);
+}
+template <typename It, typename G>
+void __alg_shuffle(It first, It last, G& g) {
+    shuffle(first, last, g);
+}
+template <typename It, typename Out, typename G>
+Out __alg_sample(It first, It last, Out out, long n, G& g) {
+    return sample(first, last, out, n, g);
 }
 template <typename... A>
 void __alg_sort(A... a) {
@@ -1419,6 +1516,14 @@ void fill(R& r, const T& value) {
 template <typename R>
 void reverse(R& r) {
     __alg_reverse(r.begin(), r.end());
+}
+template <typename R, typename G>
+void shuffle(R& r, G&& g) {
+    __alg_shuffle(r.begin(), r.end(), g);
+}
+template <typename R, typename Out, typename G>
+Out sample(R& r, Out out, long n, G&& g) {
+    return __alg_sample(r.begin(), r.end(), out, n, g);
 }
 template <typename R1, typename R2>
 bool equal(R1&& a, R2&& b) {

@@ -1,0 +1,208 @@
+// `std::uniform_int_distribution` of cpp2c (for <random> and for `std::shuffle`/`std::sample`
+// of <algorithm>), and `std::generate_canonical`, written in the C++ subset that cpp2c itself
+// translates.
+//
+// Both follow libstdc++ (GCC 16) step by step: which values the generator is asked for and how
+// they become the result. So a program with a fixed seed prints the same numbers as with g++.
+#pragma once
+
+#include <cstddef>
+#include <limits>
+#include <type_traits>
+
+/// 64 × 64 → 128 bits (`hi`, `lo`): libstdc++ uses `unsigned __int128` there
+inline void __mul_64x64(unsigned long a, unsigned long b, unsigned long& hi, unsigned long& lo) {
+    unsigned long a0 = a & 0xffffffffUL, a1 = a >> 32, b0 = b & 0xffffffffUL, b1 = b >> 32;
+    unsigned long p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+    unsigned long mid = (p00 >> 32) + (p01 & 0xffffffffUL) + (p10 & 0xffffffffUL);
+    lo = (mid << 32) | (p00 & 0xffffffffUL);
+    hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+}
+
+/// Lemire's nearly divisionless method: a value of `g` (32 bits) scaled down to [0, range)
+template <typename G>
+unsigned int __nd32(G& g, unsigned int range) {
+    unsigned long product = static_cast<unsigned long>(g()) * static_cast<unsigned long>(range);
+    unsigned int low = static_cast<unsigned int>(product);
+    if (low < range) {
+        unsigned int threshold = static_cast<unsigned int>(0u - range) % range;
+        while (low < threshold) {
+            product = static_cast<unsigned long>(g()) * static_cast<unsigned long>(range);
+            low = static_cast<unsigned int>(product);
+        }
+    }
+    return static_cast<unsigned int>(product >> 32);
+}
+
+/// the same for a generator of 64 bits
+template <typename G>
+unsigned long __nd64(G& g, unsigned long range) {
+    unsigned long hi = 0, low = 0;
+    __mul_64x64(static_cast<unsigned long>(g()), range, hi, low);
+    if (low < range) {
+        unsigned long threshold = (0UL - range) % range;
+        while (low < threshold) __mul_64x64(static_cast<unsigned long>(g()), range, hi, low);
+    }
+    return hi;
+}
+
+template <typename IntType = int>
+class uniform_int_distribution {
+    static_assert(is_integral_v<IntType>, "template argument must be an integral type");
+
+public:
+    using result_type = IntType;
+
+    struct param_type {
+        param_type() : a_(0), b_(numeric_limits<IntType>::max()) {}
+        explicit param_type(IntType a, IntType b = numeric_limits<IntType>::max()) : a_(a), b_(b) {}
+        IntType a() const { return a_; }
+        IntType b() const { return b_; }
+        bool operator==(const param_type& o) const { return a_ == o.a_ && b_ == o.b_; }
+        IntType a_;
+        IntType b_;
+    };
+
+    uniform_int_distribution() : p_() {}
+    explicit uniform_int_distribution(IntType a, IntType b = numeric_limits<IntType>::max()) : p_(a, b) {}
+    explicit uniform_int_distribution(const param_type& p) : p_(p) {}
+
+    void reset() {}
+    IntType a() const { return p_.a(); }
+    IntType b() const { return p_.b(); }
+    IntType min() const { return p_.a(); }
+    IntType max() const { return p_.b(); }
+    param_type param() const { return p_; }
+    void param(const param_type& p) { p_ = p; }
+    bool operator==(const uniform_int_distribution& o) const { return p_ == o.p_; }
+
+    template <typename G>
+    IntType operator()(G& g) {
+        return (*this)(g, p_);
+    }
+
+    template <typename G>
+    IntType operator()(G& g, const param_type& p) {
+        using UT = make_unsigned_t<IntType>;
+        using GR = make_unsigned_t<typename G::result_type>;
+        using U = conditional_t<(sizeof(GR) > sizeof(UT)), GR, UT>;  // their common type
+        const U urngmin = static_cast<U>(G::min());
+        const U urngrange = static_cast<U>(G::max()) - urngmin;
+        const U urange = static_cast<U>(p.b()) - static_cast<U>(p.a());
+        U ret = 0;
+        if (urngrange > urange) {  // scaled down
+            const U uerange = urange + 1;
+            bool done = false;
+            if constexpr (sizeof(U) == 8) {
+                if (urngrange == static_cast<U>(~0UL)) {
+                    ret = static_cast<U>(__nd64(g, static_cast<unsigned long>(uerange)));
+                    done = true;
+                }
+            }
+            if (!done && urngrange == static_cast<U>(0xffffffffU)) {
+                ret = static_cast<U>(__nd32(g, static_cast<unsigned int>(uerange)));
+                done = true;
+            }
+            if (!done) {  // (two divisions)
+                const U scaling = urngrange / uerange;
+                const U past = uerange * scaling;
+                do
+                    ret = static_cast<U>(g()) - urngmin;
+                while (ret >= past);
+                ret /= scaling;
+            }
+        } else if (urngrange < urange) {  // scaled up: several values of the generator
+            U tmp = 0;
+            do {
+                const U uerngrange = urngrange + 1;
+                tmp = uerngrange * static_cast<U>((*this)(g, param_type(0, static_cast<IntType>(urange / uerngrange))));
+                ret = tmp + (static_cast<U>(g()) - urngmin);
+            } while (ret > urange || ret < tmp);
+        } else {
+            ret = static_cast<U>(g()) - urngmin;
+        }
+        return static_cast<IntType>(ret + static_cast<U>(p.a()));
+    }
+
+private:
+    param_type p_;
+};
+
+/// libstdc++'s `generate_canonical` (GCC 16, P0952) for a generator whose range is a power of
+/// two: as many values as the mantissa needs, side by side in an integer
+template <typename Real, typename UInt, typename G>
+Real __canonical_pow2(G& g, unsigned d) {
+    using GR = typename G::result_type;
+    GR range = G::max() - G::min();
+    unsigned log2_r = 0;
+    for (; range != 0; range >>= 1) log2_r += static_cast<unsigned>(range & 1);
+    const unsigned log2_uint_max = sizeof(UInt) * 8;
+    const unsigned k = (d + log2_r - 1) / log2_r;
+    const unsigned log2_rk_max = k * log2_r;
+    const unsigned log2_rk = log2_uint_max < log2_rk_max ? log2_uint_max : log2_rk_max;
+    const Real rd = static_cast<Real>(static_cast<UInt>(1) << (log2_rk - 1)) * static_cast<Real>(2.0);
+    while (true) {
+        UInt sum = static_cast<UInt>(g() - G::min());
+        unsigned shift = 0;
+        for (unsigned i = k - 1; i > 0; --i) {
+            shift += log2_r;
+            sum |= static_cast<UInt>(g() - G::min()) << shift;
+        }
+        const Real ret = static_cast<Real>(sum) / rd;
+        if (ret < static_cast<Real>(1.0)) return ret;
+    }
+}
+
+/// … and for any other range: the values as the digits of a number in base R
+template <typename Real, typename UInt, typename G>
+Real __canonical_any(G& g, unsigned d, unsigned long r) {
+    const UInt rd = static_cast<UInt>(1) << d;
+    unsigned floor_log = 0;
+    UInt floor_pow = 1;
+    if (!(r > static_cast<unsigned long>(rd))) {
+        UInt val = rd;
+        const UInt base = static_cast<UInt>(r);
+        do {
+            val /= base;
+            ++floor_log;
+            floor_pow *= base;
+        } while (val >= base);
+    }
+    const unsigned k = floor_log + (rd > floor_pow ? 1 : 0);
+    const UInt rk = k > floor_log ? static_cast<UInt>(floor_pow * static_cast<UInt>(r)) : floor_pow;
+    const UInt x = rk / rd;
+    while (true) {
+        UInt ri = 1;
+        UInt sum = static_cast<UInt>(g() - G::min());
+        for (int i = static_cast<int>(k) - 1; i > 0; --i) {
+            ri *= static_cast<UInt>(r);
+            sum += static_cast<UInt>(g() - G::min()) * ri;
+        }
+        const Real ret = static_cast<Real>(sum / x) / static_cast<Real>(rd);
+        if (ret < static_cast<Real>(1.0)) return ret;
+    }
+}
+
+/// a value in [0, 1) with the precision of `Real` (`float` or `double`)
+template <typename Real, typename G>
+Real __generate_canonical(G& g, size_t bits = 64) {
+    using GR = typename G::result_type;
+    const unsigned digits = sizeof(Real) == 4 ? 24 : 53;
+    const unsigned d = bits < digits ? static_cast<unsigned>(bits) : digits;
+    const GR range = G::max() - G::min();
+    if ((static_cast<GR>(range + 1) & range) == 0) {
+        if (d <= 32) return __canonical_pow2<Real, unsigned int>(g, d);
+        return __canonical_pow2<Real, unsigned long>(g, d);
+    }
+    const unsigned long r = static_cast<unsigned long>(range) + 1;
+    unsigned log2_r = 0;
+    for (unsigned long v = r; v > 1; v >>= 1) ++log2_r;
+    const unsigned l = (d + log2_r - 1) / log2_r;
+    if ((log2_r + 1) * l <= 32) return __canonical_any<Real, unsigned int>(g, d, r);
+    return __canonical_any<Real, unsigned long>(g, d, r);
+}
+
+template <typename Real, size_t Bits, typename G>
+Real generate_canonical(G& g) {
+    return __generate_canonical<Real>(g, Bits);
+}

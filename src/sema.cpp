@@ -224,6 +224,11 @@ void Sema::add_builtins() {
         {"pow", {d, d}, d, false},
         {"fabs", {d}, d, false},
         {"floor", {d}, d, false},
+        {"log", {d}, d, false},
+        {"exp", {d}, d, false},
+        {"logf", {Type::of(Prim::Float)}, Type::of(Prim::Float), false},  // <random> (`std::log(float)`)
+        {"sqrtf", {Type::of(Prim::Float)}, Type::of(Prim::Float), false},
+        {"cpp_random_device", {}, Type::of(Prim::UInt), false},  // <random>
         {"ceil", {d}, d, false},
         {"rand", {}, i, false},
         {"srand", {Type::of(Prim::UInt)}, Type::void_(), false},

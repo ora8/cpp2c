@@ -29,7 +29,7 @@ const char* const SYSTEM_HEADERS[] = {
 const char* const UNSUPPORTED_HEADERS[] = {
     "fstream", "iosfwd", "ios", "streambuf",
     "compare", "new", "charconv",
-    "filesystem", "regex", "random",
+    "filesystem", "regex",
     "cctype", "cerrno", "cfloat", "ctime", "cstdarg", "source_location",
 };
 // clang-format on

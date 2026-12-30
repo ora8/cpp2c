@@ -1360,7 +1360,7 @@ std::vector<TemplateValue> Sema::template_values(const std::vector<TemplateParam
                     v.konst = atype_const(args[j].type);
                 } else {
                     v.value = const_value(*args[j].value);
-                    v.type = value_type(p);
+                    v.type = value_type(p, s.b);
                 }
                 pack.elems.push_back(v);
             }
@@ -1393,7 +1393,7 @@ std::vector<TemplateValue> Sema::template_values(const std::vector<TemplateParam
             }
             v.is_type = false;
             v.value = const_value(*a.value);
-            v.type = value_type(p);
+            v.type = value_type(p, s.b);
         }
         s.b[p.name] = v;
         vals.push_back(v);
@@ -1981,7 +1981,7 @@ std::optional<std::vector<TemplateValue>> Sema::deduce_args(
                                                   {},   atype_const(targs[i].type)};
             } else {
                 b[params[i].name] =
-                    TemplateValue{false, value_type(params[i]), const_value(*targs[i].value), false, {}};
+                    TemplateValue{false, value_type(params[i], b), const_value(*targs[i].value), false, {}};
             }
             fixed.insert(params[i].name);
         }

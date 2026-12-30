@@ -165,11 +165,11 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   `<cmath>`, …) are skipped, the library is built in. `<string>`, `<vector>`,
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
-  `<algorithm>`, `<iterator>`, `<numeric>`, `<array>`, `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
+  `<algorithm>`, `<iterator>`, `<numeric>`, `<random>`, `<array>`, `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
   `<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `std::views::iota`, `std::views::filter`, `std::views::transform`, `std::views::take`, `std::views::drop`, `std::views::reverse`, `std::views::enumerate`, `std::views::zip`, `std::views::zip_transform`, `std::views::chunk`, `std::views::slide`, `std::views::join`, `std::views::split`, `std::views::stride`, `std::views::adjacent<N>`, `std::views::pairwise`, `std::views::adjacent_transform<N>`, `std::views::pairwise_transform`, `std::views::cartesian_product`, `std::views::chunk_by`, `std::views::as_rvalue`, `std::views::as_const`, `std::views::elements<N>`, `std::views::keys`, `std::views::values`, `std::views::common`, `std::views::take_while`, `std::views::drop_while`, `std::views::counted`, `std::views::istream<T>`, `std::views::repeat`, `std::views::concat` (C++26), `std::views::cache_latest` (C++26), `std::views::as_input` (C++26), `std::ranges::less` and the other `std::ranges::` comparisons, and `std::ranges::elements_of`), `<ratio>`, `<semaphore>`,
   `<stack>`, `<span>`, `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` come from cpp2c's
   own library (see below). Other standard headers
-  (`<regex>`, `<random>`, …) are reported as not supported.
+  (`<regex>`, `<filesystem>`, …) are reported as not supported.
 - `#pragma once` and classic include guards
 - `#define` / `#undef` for object-like and function-like macros, with `#` (stringizing), `##`
   (pasting) and `__VA_ARGS__`. Recursion is prevented with "hide sets" as in the standard
@@ -213,7 +213,8 @@ largest<double>(1, 2.5);    // explicit: → _Z7largestIdET_S0_S0_
 ```
 
 - class and function templates with type parameters (`typename`/`class`) and integral
-  non-type parameters (`int N`), each also with default values
+  non-type parameters (`int N`, also of the type of an earlier parameter:
+  `template <typename T, T V>`), each also with default values
 - deduction of template arguments from the call arguments, also through `T*`, `const T&`,
   references to arrays (`template <typename T, size_t N> size_t len(T (&)[N])`) and template
   IDs (`template <typename T, int N> int length(const Array<T, N>&)`)
@@ -940,12 +941,13 @@ std::ranges::sort(v);
   `set_intersection`, `set_difference`, `set_symmetric_difference`; `make_heap`, `push_heap`,
   `pop_heap`, `sort_heap`, `is_heap(_until)`; `min`, `max`, `minmax` (also of a brace list:
   `std::max({a, b, c})`), `min_element`, `max_element`, `minmax_element`, `clamp`;
-  `next_permutation`, `prev_permutation`. Each also with its own comparator or predicate.
+  `next_permutation`, `prev_permutation`; `shuffle` and `sample` with a generator of
+  `<random>`. Each also with its own comparator or predicate.
 - `std::ranges::` versions for a whole range (also a view): `sort`, `stable_sort`, `find`,
   `find_if(_not)`, `count(_if)`, `contains` (C++23), `all_of`/`any_of`/`none_of`,
   `for_each`, `copy(_if)`, `transform`, `fill`, `reverse`, `equal`, `is_sorted`,
   `min`/`max`, `min_element`/`max_element`, `lower_bound`/`upper_bound`, `binary_search`,
-  `next_permutation`, `iota` and `fold_left` (C++23).
+  `next_permutation`, `shuffle`, `sample`, `iota` and `fold_left` (C++23).
 - Projections (C++20): the algorithm compares or tests `std::invoke(proj, x)` instead of each
   element, a pointer to a data member, a method or any callable: `std::ranges::sort(people, {},
   &Person::age)`, `std::ranges::find(people, "Bo", &Person::name)`,
@@ -969,6 +971,41 @@ in the same order as with g++; so do `nth_element`, `partial_sort` and the heap 
 `stable_sort`, `stable_partition` and `inplace_merge` sort in place without a buffer
 (merging with `rotate`); their result is the same as in C++, as it is fully specified.
 `minmax` returns copies, not references.
+
+## Random numbers: `<random>`
+
+```cpp
+std::mt19937 gen(42);
+std::uniform_int_distribution<int> die(1, 6);
+std::normal_distribution<double> height(170.0, 10.0);
+int roll = die(gen);
+double h = height(gen);
+std::shuffle(deck.begin(), deck.end(), gen);
+std::mt19937 seeded(std::random_device{}());
+```
+
+- Engines: `std::mt19937`, `std::mt19937_64`, `std::minstd_rand`, `std::minstd_rand0`,
+  `std::default_random_engine` (as in libstdc++ `minstd_rand0`), and the templates
+  `mersenne_twister_engine` and `linear_congruential_engine`; with `seed(…)`, `discard(n)`,
+  `min()`, `max()` and `==`. `std::seed_seq` seeds an engine from several values.
+- `std::random_device` reads `/dev/urandom`.
+- Distributions: `uniform_int_distribution`, `uniform_real_distribution`,
+  `bernoulli_distribution`, `normal_distribution`, `exponential_distribution`,
+  `discrete_distribution`, and `std::generate_canonical`.
+- `std::shuffle`, `std::sample` and their `std::ranges::` versions (`<algorithm>`).
+
+Engines, seeding, distributions, `shuffle` and `sample` follow libstdc++ (GCC 16) step by
+step: which values a distribution asks the engine for and how it turns them into the result
+(Lemire's method for integers, `generate_canonical` of C++26, the polar method of
+`normal_distribution` with its saved second value). So a program with a fixed seed prints
+the same numbers as with g++. The 128-bit product that libstdc++ uses for 64-bit engines is
+computed in two halves.
+
+Not supported: the other engines and adaptors (`ranlux24`, `knuth_b`,
+`subtract_with_carry_engine`, `discard_block_engine`, …), the other distributions
+(`binomial_distribution`, `poisson_distribution`, `gamma_distribution`, …),
+`param()` of the distributions other than `uniform_int_distribution` and
+`uniform_real_distribution`, and reading or writing engines and distributions with `<<`/`>>`.
 
 ## Lambdas and `<functional>`
 
@@ -1668,12 +1705,12 @@ UndefinedBehaviorSanitizer.
 Not supported: the standard library apart from `<string>`, `<vector>`, `<initializer_list>`,
 `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`, `<istream>`, `<optional>`,
 `<memory>`, `<exception>`, `<stdexcept>`, `<concepts>`, `<type_traits>`, `<utility>`, `<algorithm>`, `<iterator>`,
-`<numeric>`, `<array>`,
+`<numeric>`, `<random>` (no other engines or distributions than listed there), `<array>`,
 `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
 `<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `views::iota`, `views::filter`, `views::transform`, `views::take`, `views::drop`, `views::reverse`, `views::enumerate`, `views::zip`, `views::zip_transform`, `views::chunk`, `views::slide`, `views::join`, `views::split`, `views::stride`, `views::adjacent<N>`, `views::pairwise`, `views::adjacent_transform<N>`, `views::pairwise_transform`, `views::cartesian_product`, `views::chunk_by`, `views::as_rvalue`, `views::as_const`, `views::elements<N>`, `views::keys`, `views::values`, `views::common`, `views::take_while`, `views::drop_while`, `views::counted`, `views::istream<T>`, `views::repeat`, `views::concat` (C++26), `views::cache_latest` (C++26), `views::as_input` (C++26), `ranges::less` etc. and `elements_of`), `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
 `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` (no views, …),
 `std::ostream_iterator`, the parallel algorithms (execution policies), `std::invoke` with
-`std::reference_wrapper` or a smart pointer as the object, `std::shuffle` and `std::sample` (no `<random>`), the calendar and time zones of `<chrono>`,
+`std::reference_wrapper` or a smart pointer as the object, the calendar and time zones of `<chrono>`,
 `thread_local` objects (classes) and `thread_local` with an initializer that is not constant,
 conversion of `std::reference_wrapper` to `T&` (use `get()`; thread arguments are unwrapped),
 `std::atomic<T>` and `atomic_ref<T>` for classes, `wait`/`notify` of atomics other than by spinning,

@@ -1057,8 +1057,9 @@ private:
                 if (peek().is_ident() && peek(1).is_ident() && !looks_like_type())
                     fail("unknown concept `" + std::string(peek().text) + "`", p.span);
                 AType bt = base_type(false).first;
+                // `template <typename T, T V>`: the type of an earlier parameter
                 if ((bt.kind != AType::PrimT || is_floating(bt.prim)) && bt.kind != AType::Enum &&
-                    bt.kind != AType::TypeOp) {
+                    bt.kind != AType::TypeOp && bt.kind != AType::TParam) {
                     fail("non-type template parameters must be integral", p.span);
                 }
                 p.is_type = false;

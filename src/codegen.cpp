@@ -65,6 +65,20 @@ static CPP_UNUSED long cpp_clock_ns(bool steady) {
     return (long)ts.tv_sec * 1000000000L + (long)ts.tv_nsec;
 }
 
+/* <random>: `std::random_device`, from the operating system's random source */
+static CPP_UNUSED unsigned cpp_random_device(void) {
+    unsigned v = 0;
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (!f || fread(&v, sizeof v, 1, f) != 1) {
+        fputs("terminate called after throwing an instance of 'std::runtime_error'\n"
+              "  what():  random_device::random_device(const std::string&): device not available\n",
+              stderr);
+        abort();
+    }
+    fclose(f);
+    return v;
+}
+
 /* `new`: allocate memory or abort with an error message */
 static CPP_UNUSED void *cpp_new(size_t size) {
     void *p = malloc(size);

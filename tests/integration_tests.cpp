@@ -7405,6 +7405,209 @@ int main(int argc, char**) {
 )cpp");
 }
 
+TEST(value_parameter_of_a_parameter_type) {
+    // `template <typename T, T V>`: the value has the type of the earlier parameter
+    like_gpp("value_parameter_of_a_parameter_type", R"cpp(#include <iostream>
+template <typename T, T V>
+struct Constant {
+    static constexpr T value = V;
+    T twice() const { return V * 2; }
+};
+template <typename T, T Mul, T Add>
+T step(T x) { return Mul * x + Add; }
+int main() {
+    Constant<unsigned long, 0xb5026f5aa96619e9UL> big;
+    std::cout << big.value << " " << big.twice() << "\n";
+    Constant<int, -7> neg;
+    std::cout << neg.value << " " << neg.twice() << "\n";
+    std::cout << Constant<char, 'x'>::value << "\n";
+    std::cout << step<unsigned, 4000000000u, 1u>(3) << " " << step<long, 3, -1>(5) << "\n";
+}
+)cpp");
+}
+
+TEST(random_engines_and_distributions) {
+    like_gpp("random_engines_and_distributions", R"cpp(#include <algorithm>
+#include <iostream>
+#include <random>
+#include <vector>
+
+int main() {
+    std::mt19937 g;  // default seed 5489
+    for (int i = 0; i < 3; ++i) std::cout << g() << " ";
+    std::cout << "\n";
+    std::mt19937 g2(42);
+    std::uniform_int_distribution<int> die(1, 6);
+    for (int i = 0; i < 12; ++i) std::cout << die(g2) << " ";
+    std::cout << "\n";
+    std::uniform_int_distribution<long> big(-1000000000000L, 1000000000000L);
+    for (int i = 0; i < 3; ++i) std::cout << big(g2) << " ";
+    std::cout << "\n";
+    std::uniform_real_distribution<double> u(0.0, 10.0);
+    for (int i = 0; i < 4; ++i) std::cout << u(g2) << " ";
+    std::cout << "\n";
+    std::uniform_real_distribution<float> uf(-1.0f, 1.0f);
+    for (int i = 0; i < 4; ++i) std::cout << uf(g2) << " ";
+    std::cout << "\n";
+    std::normal_distribution<double> n(100.0, 15.0);
+    for (int i = 0; i < 5; ++i) std::cout << n(g2) << " ";
+    std::cout << "\n";
+    std::bernoulli_distribution coin(0.3);
+    for (int i = 0; i < 10; ++i) std::cout << coin(g2);
+    std::cout << "\n";
+    std::exponential_distribution<double> e(2.0);
+    for (int i = 0; i < 3; ++i) std::cout << e(g2) << " ";
+    std::cout << "\n";
+    std::discrete_distribution<int> dd{1, 2, 3, 4};
+    for (int i = 0; i < 12; ++i) std::cout << dd(g2) << " ";
+    std::cout << "\n";
+
+    std::mt19937_64 g64(7);
+    std::cout << g64() << " " << g64() << "\n";
+    std::uniform_int_distribution<unsigned long> any64;
+    std::cout << any64(g64) << " " << die(g64) << " " << u(g64) << " " << uf(g64) << "\n";
+
+    std::minstd_rand m(3);
+    std::cout << m() << " " << die(m) << " " << u(m) << " " << uf(m) << "\n";
+    std::default_random_engine def;
+    std::cout << def() << " " << die(def) << "\n";
+    std::minstd_rand0 m0(0);
+    std::cout << m0() << "\n";
+
+    std::seed_seq seq{1, 2, 3};
+    std::mt19937 gs(seq);
+    std::cout << gs() << " " << gs() << "\n";
+    std::seed_seq seq2{10, 20};
+    std::mt19937_64 gs64(seq2);
+    std::cout << gs64() << "\n";
+    std::seed_seq seq3{5};
+    std::minstd_rand ms(seq3);
+    std::cout << ms() << "\n";
+
+    g.discard(1000);
+    std::cout << g() << "\n";
+
+    std::vector<int> v(10);
+    for (int i = 0; i < 10; ++i) v[i] = i;
+    std::mt19937 sg(1);
+    std::shuffle(v.begin(), v.end(), sg);
+    for (int x : v) std::cout << x << " ";
+    std::cout << "\n";
+    std::vector<int> w(9);
+    for (int i = 0; i < 9; ++i) w[i] = i;
+    std::ranges::shuffle(w, sg);
+    for (int x : w) std::cout << x << " ";
+    std::cout << "\n";
+    std::minstd_rand sm(9);
+    std::shuffle(w.begin(), w.end(), sm);
+    for (int x : w) std::cout << x << " ";
+    std::cout << "\n";
+    std::vector<int> big_v(100000);
+    for (int i = 0; i < 100000; ++i) big_v[i] = i;
+    std::shuffle(big_v.begin(), big_v.end(), sg);
+    std::cout << big_v[0] << " " << big_v[99999] << "\n";
+
+    std::vector<int> out;
+    std::sample(v.begin(), v.end(), std::back_inserter(out), 4, sg);
+    for (int x : out) std::cout << x << " ";
+    std::cout << "\n";
+    std::vector<int> out2;
+    std::ranges::sample(big_v, std::back_inserter(out2), 3, sg);
+    for (int x : out2) std::cout << x << " ";
+    std::cout << "\n";
+    std::cout << (g == g) << " " << std::mt19937::min() << " " << std::mt19937::max() << "\n";
+    std::cout << std::generate_canonical<double, 53>(g2) << "\n";
+}
+)cpp");
+}
+
+TEST(random_shuffle_sample_and_seeds) {
+    like_gpp("random_shuffle_sample_and_seeds", R"cpp(#include <algorithm>
+#include <iostream>
+#include <list>
+#include <random>
+#include <string>
+#include <vector>
+
+struct Card {
+    std::string name;
+    int value;
+};
+
+int main() {
+    std::minstd_rand m(11);
+    std::uniform_int_distribution<long> wide(0, 100000000000L);  // more than one value of minstd
+    for (int i = 0; i < 4; ++i) std::cout << wide(m) << " ";
+    std::cout << "\n";
+    std::uniform_int_distribution<unsigned> all32;
+    std::cout << all32(m) << " " << all32(m) << "\n";
+    std::uniform_int_distribution<short> sh(-5, 5);
+    for (int i = 0; i < 8; ++i) std::cout << sh(m) << " ";
+    std::cout << "\n";
+    std::normal_distribution<float> nf(0.0f, 1.0f);
+    for (int i = 0; i < 4; ++i) std::cout << nf(m) << " ";
+    std::cout << "\n";
+    std::vector<double> weights = {0.5, 0.0, 2.5, 1.0};
+    std::discrete_distribution<int> d(weights.begin(), weights.end());
+    std::mt19937 g(2024);
+    int hist[4] = {0, 0, 0, 0};
+    for (int i = 0; i < 1000; ++i) ++hist[d(g)];
+    std::cout << hist[0] << " " << hist[1] << " " << hist[2] << " " << hist[3] << "\n";
+    for (double p : d.probabilities()) std::cout << p << " ";
+    std::cout << "\n";
+    std::discrete_distribution<int> one{7.0};
+    std::cout << one(g) << " " << one.max() << "\n";
+
+    g.seed(99);
+    std::cout << g() << "\n";
+    m.seed(5);
+    m.discard(3);
+    std::cout << m() << "\n";
+    std::mt19937 h(99);
+    std::cout << (g == h) << "\n";
+    h();
+    std::cout << (g == h) << "\n";
+
+    std::seed_seq big_seq{1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u};
+    std::mt19937_64 g64(big_seq);
+    std::cout << g64() << "\n";
+    std::vector<unsigned> out(5);
+    big_seq.generate(out.begin(), out.end());
+    for (unsigned x : out) std::cout << x << " ";
+    std::cout << big_seq.size() << "\n";
+
+    std::list<std::string> names = {"ann", "bo", "cy", "dee", "ed", "flo", "gus"};
+    std::vector<std::string> picked;
+    std::sample(names.begin(), names.end(), std::back_inserter(picked), 3, g);
+    for (const auto& s : picked) std::cout << s << " ";
+    std::cout << "\n";
+    std::vector<std::string> all;
+    std::sample(names.begin(), names.end(), std::back_inserter(all), 10, g);
+    std::cout << all.size() << "\n";
+
+    std::vector<Card> deck;
+    for (int i = 1; i <= 13; ++i) deck.push_back({"card" + std::to_string(i), i});
+    std::shuffle(deck.begin(), deck.end(), g);
+    for (const auto& c : deck) std::cout << c.value << " ";
+    std::cout << "\n";
+    int arr[6] = {1, 2, 3, 4, 5, 6};
+    std::shuffle(arr, arr + 6, std::mt19937(3));
+    for (int x : arr) std::cout << x << " ";
+    std::cout << "\n";
+    std::uniform_int_distribution<int> die(1, 6);
+    std::uniform_int_distribution<int>::param_type p(10, 20);
+    std::cout << die(g, p) << " " << die.min() << " " << die.max() << "\n";
+    std::uniform_real_distribution<double> ur;
+    std::cout << ur.a() << " " << ur.b() << " " << ur(g) << "\n";
+
+    std::random_device rd;
+    std::mt19937 seeded(rd());
+    int r = std::uniform_int_distribution<int>(1, 100)(seeded);
+    std::cout << (r >= 1 && r <= 100) << " " << rd.min() << " " << rd.max() << "\n";
+}
+)cpp");
+}
+
 TEST(views_filter) {
     like_gpp("views_filter",
              R"cpp(#include <generator>
