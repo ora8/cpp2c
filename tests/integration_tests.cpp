@@ -8789,7 +8789,7 @@ int main() {
     int _ = 7;
     std::cout << "end\n";
 }
-)cpp");
+)cpp", "", false, "c++26");
 }
 
 TEST(placeholder_fields_and_captures) {
@@ -8825,7 +8825,7 @@ int main() {
     }
     std::cout << "done\n";
 }
-)cpp");
+)cpp", "", false, "c++26");
 }
 
 TEST(pack_indexing) {
@@ -8884,7 +8884,7 @@ int main() {
     swap_ends(a, b, c);
     std::cout << a << b << c << "\n";
 }
-)cpp");
+)cpp", "", false, "c++26");
 }
 
 TEST(structured_bindings_cpp26) {
@@ -8935,7 +8935,7 @@ int main() {
         default: break;
     }
 }
-)cpp");
+)cpp", "", false, "c++26");
 }
 
 TEST(attributes) {
@@ -8992,7 +8992,263 @@ int main() {
     }
     [[maybe_unused]] auto [a, b] = std::pair(1, 2);
 }
+)cpp", "", false, "c++26");
+}
+
+TEST(optional_as_range_and_string_plus_view) {
+    like_gpp("optional_as_range_and_string_plus_view", R"cpp(#include <iostream>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+#include <algorithm>
+
+std::optional<int> parse(std::string_view s) {
+    if (s.empty() || s[0] < '0' || s[0] > '9') return std::nullopt;
+    return s[0] - '0';
+}
+
+int main() {
+    std::optional<int> some = 4, none;
+    for (int x : some) std::cout << "some " << x << "\n";
+    for (int x : none) std::cout << "none " << x << "\n";
+    for (int& x : some) x *= 10;
+    std::cout << *some << " " << (some.end() - some.begin()) << (none.end() - none.begin()) << "\n";
+    std::vector<int> found;
+    for (std::string_view s : {"7", "x", "3"})
+        for (int v : parse(s)) found.push_back(v);
+    for (int v : found) std::cout << v;
+    std::cout << "\n";
+    std::optional<std::string> name = "ada";
+    for (const auto& n : name) std::cout << n.size() << "\n";
+    std::string s = "abc";
+    std::string_view sv = "def";
+    std::string t = s + sv;
+    std::string u = sv + s;
+    std::cout << t << " " << u << " " << (s + sv + s).size() << "\n";
+}
+)cpp", "", false, "c++26");
+}
+
+TEST(saturation_arithmetic_and_views_indices) {
+    like_gpp("saturation_arithmetic_and_views_indices", R"cpp(#include <cstdint>
+#include <iostream>
+#include <limits>
+#include <numeric>
+#include <ranges>
+#include <vector>
+
+int main() {
+    constexpr int imax = std::numeric_limits<int>::max();
+    constexpr int imin = std::numeric_limits<int>::min();
+    std::cout << std::add_sat(imax, 1) << " " << std::add_sat(imin, -1) << " " << std::add_sat(2, 3) << "\n";
+    std::cout << std::sub_sat(imin, 1) << " " << std::sub_sat(imax, -1) << " " << std::sub_sat(3u, 5u) << "\n";
+    std::cout << std::mul_sat(100000, 100000) << " " << std::mul_sat(-100000, 100000) << " "
+              << std::mul_sat(-100000, -100000) << " " << std::mul_sat(7, -6) << "\n";
+    std::cout << std::div_sat(imin, -1) << " " << std::div_sat(9, 2) << "\n";
+    std::cout << +std::saturate_cast<unsigned char>(300) << " " << +std::saturate_cast<unsigned char>(-5) << " "
+              << +std::saturate_cast<signed char>(-300) << " " << std::saturate_cast<int>(5000000000LL) << " "
+              << std::saturate_cast<unsigned>(-1) << " " << std::saturate_cast<long long>(42u) << "\n";
+    unsigned long long big = std::numeric_limits<unsigned long long>::max();
+    std::cout << std::add_sat(big, 1ull) << " " << std::saturate_cast<long long>(big) << " "
+              << std::mul_sat<short>(300, 300) << " " << std::add_sat<unsigned short>(65000, 1000) << "\n";
+    static_assert(std::add_sat(imax, 5) == imax);
+    static_assert(std::saturate_cast<unsigned char>(1000) == 255);
+
+    std::vector<std::string> names{"ann", "bo", "cy"};
+    for (auto i : std::views::indices(names.size())) std::cout << i << ":" << names[i] << " ";
+    std::cout << "\n";
+    int sum = 0;
+    for (int i : std::views::indices(5)) sum += i;
+    std::cout << sum << " " << std::ranges::size(std::views::indices(4)) << "\n";
+}
+)cpp", "", false, "c++26");
+}
+
+TEST(ranges_size_and_distance) {
+    like_gpp("ranges_size_and_distance", R"cpp(#include <iostream>
+#include <list>
+#include <ranges>
+#include <vector>
+
+int main() {
+    std::vector<int> v{1, 2, 3, 4, 5};
+    std::list<int> l{1, 2, 3};
+    auto evens = v | std::views::filter([](int x) { return x % 2 == 0; });
+    std::cout << std::ranges::size(v) << " " << std::ranges::size(l) << " " << std::ranges::distance(evens) << " "
+              << std::ranges::distance(l) << " " << std::ranges::distance(v.begin() + 1, v.end()) << " "
+              << std::ranges::distance(l.begin(), l.end()) << " " << std::ranges::size(std::views::iota(3, 10)) << "\n";
+}
 )cpp");
+}
+
+TEST(inplace_vector) {
+    like_gpp("inplace_vector", R"cpp(#include <algorithm>
+#include <inplace_vector>
+#include <iostream>
+#include <new>
+#include <stdexcept>
+#include <string>
+
+struct Tracer {
+    int id;
+    Tracer(int i) : id(i) { std::cout << "make " << id << "\n"; }
+    Tracer(const Tracer& o) : id(o.id) { std::cout << "copy " << id << "\n"; }
+    Tracer(Tracer&& o) noexcept : id(o.id) { std::cout << "move " << id << "\n"; }
+    Tracer& operator=(const Tracer& o) {
+        id = o.id;
+        std::cout << "assign " << id << "\n";
+        return *this;
+    }
+    Tracer& operator=(Tracer&& o) noexcept {
+        id = o.id;
+        std::cout << "move-assign " << id << "\n";
+        return *this;
+    }
+    ~Tracer() { std::cout << "drop " << id << "\n"; }
+};
+
+template <typename V>
+void show(const V& v) {
+    std::cout << "[";
+    for (const auto& x : v) std::cout << " " << x;
+    std::cout << " ] size " << v.size() << "\n";
+}
+
+int main() {
+    std::inplace_vector<int, 5> v{3, 1, 2};
+    show(v);
+    v.push_back(9);
+    v.emplace_back(7);
+    show(v);
+    std::cout << "capacity " << v.capacity() << " " << decltype(v)::max_size() << "\n";
+    try {
+        v.push_back(4);
+    } catch (const std::bad_alloc& e) {
+        std::cout << "full: " << e.what() << "\n";
+    }
+    std::cout << (v.try_push_back(4) == nullptr) << "\n";
+    try {
+        std::cout << v.at(7) << "\n";
+    } catch (const std::out_of_range& e) {
+        std::cout << e.what() << "\n";
+    }
+    std::sort(v.begin(), v.end());
+    show(v);
+    v.erase(v.begin() + 1);
+    v.insert(v.begin(), 0);
+    show(v);
+    v.erase(v.begin() + 1, v.begin() + 3);
+    show(v);
+    std::erase_if(v, [](int x) { return x > 8; });
+    show(v);
+    v.resize(4, 5);
+    show(v);
+    v.resize(2);
+    show(v);
+    auto w = v;
+    std::cout << (w == v) << (w < v) << "\n";
+    w.insert(w.end(), {6, 6});
+    show(w);
+    w.pop_back();
+    std::cout << w.front() << w.back() << w[1] << " " << w.empty() << "\n";
+    w.clear();
+    std::cout << w.empty() << "\n";
+
+    std::inplace_vector<std::string, 3> names;
+    names.emplace_back(3, 'x');
+    names.push_back("bo");
+    if (auto* p = names.try_emplace_back("cy")) *p += "!";
+    if (names.try_emplace_back("dee") == nullptr) std::cout << "no room for dee\n";
+    show(names);
+
+    std::cout << "--- tracers\n";
+    {
+        std::inplace_vector<Tracer, 4> t;
+        t.emplace_back(1);
+        t.push_back(Tracer(2));
+        Tracer three(3);
+        t.push_back(three);
+        std::cout << "copy all\n";
+        auto u = t;
+        std::cout << "assign 1 element\n";
+        std::inplace_vector<Tracer, 4> one;
+        one.emplace_back(8);
+        u = one;
+        std::cout << "pop\n";
+        t.pop_back();
+        std::cout << "end\n";
+    }
+}
+)cpp", "", false, "c++26");
+}
+
+TEST(function_ref_copyable_and_move_only_function) {
+    like_gpp("function_ref_copyable_and_move_only_function", R"cpp(#include <functional>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+int twice(int x) { return 2 * x; }
+
+int apply_all(const std::vector<int>& v, std::function_ref<int(int)> f) {
+    int sum = 0;
+    for (int x : v) sum += f(x);
+    return sum;
+}
+
+struct Counter {
+    int calls = 0;
+    int operator()(int x) {
+        ++calls;
+        return x + 100;
+    }
+};
+
+void each(std::function_ref<void(const std::string&)> visit) {
+    for (const char* s : {"a", "bb", "ccc"}) visit(s);
+}
+
+int main() {
+    std::vector<int> v{1, 2, 3};
+    int k = 10;
+    auto add_k = [&k](int x) { return x + k; };
+    std::cout << apply_all(v, add_k) << " " << apply_all(v, twice) << " "
+              << apply_all(v, [](int x) { return x * x; }) << "\n";
+    Counter c;
+    std::cout << apply_all(v, c) << " calls " << c.calls << "\n";  // refers to `c`: its count changes
+    k = 20;
+    std::function_ref<int(int)> r = add_k;
+    std::cout << r(1) << "\n";
+    std::size_t total = 0;
+    each([&total](const std::string& s) { total += s.size(); });
+    std::cout << total << "\n";
+
+    std::copyable_function<int(int)> cf = [k](int x) { return x * k; };
+    auto cf2 = cf;
+    std::cout << cf(2) << " " << cf2(3) << " " << static_cast<bool>(cf) << "\n";
+    std::copyable_function<int(int)> empty;
+    std::cout << static_cast<bool>(empty) << "\n";
+    empty = std::move(cf2);
+    std::cout << empty(1) << " " << static_cast<bool>(cf2) << "\n";
+    std::vector<std::copyable_function<std::string(const std::string&)>> steps;
+    steps.push_back([](const std::string& s) { return s + "!"; });
+    steps.push_back([](const std::string& s) { return "<" + s + ">"; });
+    std::string text = "hi";
+    for (auto& step : steps) text = step(text);
+    std::cout << text << "\n";
+
+    auto owned = std::make_unique<int>(41);
+    std::move_only_function<int()> mo = [p = std::move(owned)]() { return *p + 1; };
+    std::cout << mo() << " " << (owned == nullptr) << "\n";
+    std::move_only_function<int()> mo2 = std::move(mo);
+    std::cout << mo2() << " " << static_cast<bool>(mo) << "\n";
+    mo2 = nullptr;
+    std::cout << static_cast<bool>(mo2) << "\n";
+}
+)cpp", "", false, "c++26");
 }
 
 TEST(views_filter) {

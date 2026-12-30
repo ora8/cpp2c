@@ -69,6 +69,12 @@ public:
     T* operator->() { return &value_; }
     const T* operator->() const { return &value_; }
 
+    /// C++26: an optional is a range of zero or one element (`for (int x : opt)`)
+    T* begin() { return &value_; }
+    const T* begin() const { return &value_; }
+    T* end() { return has_ ? &value_ + 1 : &value_; }
+    const T* end() const { return has_ ? &value_ + 1 : &value_; }
+
     T value_or(const T& fallback) const {
         if (has_) return value_;
         return fallback;

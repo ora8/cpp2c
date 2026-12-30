@@ -299,6 +299,19 @@ inline string operator+(const string& a, const char* b) {
 inline string operator+(const char* a, const string& b) {
     return string(a) + b;
 }
+/// C++26: `string + string_view` and `string_view + string`
+template <__string_view_like View>
+string operator+(const string& a, const View& b) {
+    string r(a);
+    r.append(b);
+    return r;
+}
+template <__string_view_like View>
+string operator+(const View& a, const string& b) {
+    string r(a.data(), a.size());
+    r += b;
+    return r;
+}
 inline string operator+(const string& a, char c) {
     string r(a);
     r += c;

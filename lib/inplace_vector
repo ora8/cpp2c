@@ -1,0 +1,290 @@
+// <inplace_vector> of cpp2c: C++26 `std::inplace_vector<T, N>`, written in the C++ subset that
+// cpp2c itself translates. A vector whose elements live in the object itself, with room for at
+// most `N` of them: nothing is allocated. As in libstdc++ (GCC 16), objects exist only where
+// there are elements (constructed in place, destroyed one by one); `push_back`, `emplace_back`
+// and `insert` throw `std::bad_alloc` when there is no room, `try_push_back` and
+// `try_emplace_back` return a null pointer instead, and `at` throws `std::out_of_range` with
+// libstdc++'s message.
+#pragma once
+
+#include <algorithm>
+#include <exception>
+#include <initializer_list>
+#include <stdexcept>
+#include <string>
+
+template <typename T, size_t N>
+class inplace_vector {
+public:
+    using value_type = T;
+    using size_type = size_t;
+    using reference = T&;
+    using const_reference = const T&;
+    using pointer = T*;
+    using const_pointer = const T*;
+    using iterator = T*;
+    using const_iterator = const T*;
+
+    inplace_vector() : size_(0) {}
+    explicit inplace_vector(size_t n) : size_(0) {
+        reserve(n);
+        for (; size_ < n; ++size_) new (data() + size_) T();
+    }
+    inplace_vector(size_t n, const T& value) : size_(0) {
+        reserve(n);
+        for (; size_ < n; ++size_) new (data() + size_) T(value);
+    }
+    template <typename It>
+        requires requires(It i) {
+            *i;
+            ++i;
+        }
+    inplace_vector(It first, It last) : size_(0) {
+        for (; first != last; ++first) emplace_back(*first);
+    }
+    inplace_vector(initializer_list<T> il) : size_(0) {
+        reserve(il.size());
+        for (const T& x : il) new (data() + size_++) T(x);
+    }
+    inplace_vector(const inplace_vector& other) : size_(0) {
+        for (; size_ < other.size_; ++size_) new (data() + size_) T(other.data()[size_]);
+    }
+    inplace_vector(inplace_vector&& other) noexcept : size_(0) {
+        for (; size_ < other.size_; ++size_) new (data() + size_) T(std::move(other.data()[size_]));
+    }
+    ~inplace_vector() { clear(); }
+
+    inplace_vector& operator=(const inplace_vector& other) {
+        if (this != &other) assign_from_(other.data(), other.size_, false);
+        return *this;
+    }
+    inplace_vector& operator=(inplace_vector&& other) noexcept {
+        if (this != &other) assign_from_(other.data(), other.size_, true);
+        return *this;
+    }
+    inplace_vector& operator=(initializer_list<T> il) {
+        reserve(il.size());
+        assign_from_(il.begin(), il.size(), false);
+        return *this;
+    }
+    void assign(size_t n, const T& value) {
+        reserve(n);
+        size_t i = 0;
+        for (; i < size_ && i < n; ++i) data()[i] = value;
+        for (; i < n; ++i) new (data() + i) T(value);
+        destroy_from_(n);
+        size_ = n;
+    }
+    void assign(initializer_list<T> il) { *this = il; }
+
+    // ----- elements ------------------------------------------------------------------
+    T& operator[](size_t i) { return data()[i]; }
+    const T& operator[](size_t i) const { return data()[i]; }
+    T& at(size_t i) {
+        check_(i);
+        return data()[i];
+    }
+    const T& at(size_t i) const {
+        check_(i);
+        return data()[i];
+    }
+    T& front() { return data()[0]; }
+    const T& front() const { return data()[0]; }
+    T& back() { return data()[size_ - 1]; }
+    const T& back() const { return data()[size_ - 1]; }
+    T* data() { return reinterpret_cast<T*>(buf_); }
+    const T* data() const { return reinterpret_cast<const T*>(buf_); }
+
+    T* begin() { return data(); }
+    T* end() { return data() + size_; }
+    const T* begin() const { return data(); }
+    const T* end() const { return data() + size_; }
+    const T* cbegin() const { return data(); }
+    const T* cend() const { return data() + size_; }
+
+    // ----- size ----------------------------------------------------------------------
+    bool empty() const { return size_ == 0; }
+    size_t size() const { return size_; }
+    static constexpr size_t max_size() { return N; }
+    static constexpr size_t capacity() { return N; }
+    /// no room for `n` elements: `std::bad_alloc` (nothing else to do, the room is fixed)
+    static void reserve(size_t n) {
+        if (n > N) throw bad_alloc();
+    }
+    static void shrink_to_fit() {}
+    void resize(size_t n) {
+        reserve(n);
+        if (n > size_) {
+            for (size_t i = size_; i < n; ++i) new (data() + i) T();
+        } else {
+            destroy_from_(n);
+        }
+        size_ = n;
+    }
+    void resize(size_t n, const T& value) {
+        reserve(n);
+        if (n > size_) {
+            for (size_t i = size_; i < n; ++i) new (data() + i) T(value);
+        } else {
+            destroy_from_(n);
+        }
+        size_ = n;
+    }
+
+    // ----- modifiers -----------------------------------------------------------------
+    template <typename... Args>
+    T& emplace_back(Args&&... args) {
+        if (size_ >= N) throw bad_alloc();
+        return unchecked_emplace_back(std::forward<Args>(args)...);
+    }
+    T& push_back(const T& x) { return emplace_back(x); }
+    T& push_back(T&& x) { return emplace_back(std::move(x)); }
+
+    /// no room: a null pointer, and nothing happens
+    template <typename... Args>
+    T* try_emplace_back(Args&&... args) {
+        if (size_ >= N) return nullptr;
+        return &unchecked_emplace_back(std::forward<Args>(args)...);
+    }
+    T* try_push_back(const T& x) {
+        if (size_ >= N) return nullptr;
+        return &unchecked_emplace_back(x);
+    }
+    T* try_push_back(T&& x) {
+        if (size_ >= N) return nullptr;
+        return &unchecked_emplace_back(std::move(x));
+    }
+
+    /// there must be room (as in C++, not checked)
+    template <typename... Args>
+    T& unchecked_emplace_back(Args&&... args) {
+        T* p = new (data() + size_) T(std::forward<Args>(args)...);
+        ++size_;
+        return *p;
+    }
+    T& unchecked_push_back(const T& x) { return unchecked_emplace_back(x); }
+    T& unchecked_push_back(T&& x) { return unchecked_emplace_back(std::move(x)); }
+
+    void pop_back() {
+        --size_;
+        data()[size_].~T();
+    }
+    void clear() {
+        for (size_t i = 0; i < size_; ++i) data()[i].~T();
+        size_ = 0;
+    }
+
+    template <typename... Args>
+    T* emplace(const T* pos, Args&&... args) {
+        size_t b = static_cast<size_t>(pos - data());
+        if (size_ >= N) throw bad_alloc();
+        T* p = data() + b;
+        new (data() + size_) T(std::forward<Args>(args)...);
+        if (size_++) rotate(p, end() - 1, end());
+        return p;
+    }
+    T* insert(const T* pos, const T& x) { return emplace(pos, x); }
+    T* insert(const T* pos, T&& x) { return emplace(pos, std::move(x)); }
+    T* insert(const T* pos, size_t n, const T& x) {
+        size_t b = static_cast<size_t>(pos - data());
+        if (N - size_ < n) throw bad_alloc();
+        T* p = data() + b;
+        for (size_t i = 0; i < n; ++i) new (data() + size_ + i) T(x);
+        size_ += n;
+        if (n) rotate(p, end() - n, end());
+        return p;
+    }
+    T* insert(const T* pos, initializer_list<T> il) {
+        size_t b = static_cast<size_t>(pos - data());
+        if (N - size_ < il.size()) throw bad_alloc();
+        T* p = data() + b;
+        for (const T& x : il) new (data() + size_++) T(x);
+        if (il.size()) rotate(p, end() - il.size(), end());
+        return p;
+    }
+
+    T* erase(const T* pos) {
+        T* p = data() + (pos - data());
+        for (T* q = p; q + 1 != end(); ++q) *q = std::move(q[1]);
+        pop_back();
+        return p;
+    }
+    T* erase(const T* first, const T* last) {
+        T* p = data() + (first - data());
+        size_t n = static_cast<size_t>(last - first);
+        T* out = p;
+        for (T* q = p + n; q != end(); ++q, ++out) *out = std::move(*q);
+        destroy_from_(static_cast<size_t>(out - data()));
+        size_ -= n;
+        return p;
+    }
+
+    void swap(inplace_vector& other) {
+        inplace_vector tmp(std::move(other));
+        other = std::move(*this);
+        *this = std::move(tmp);
+    }
+
+private:
+    alignas(T) unsigned char buf_[(N == 0 ? 1 : N) * sizeof(T)];
+    size_t size_;
+
+    void check_(size_t i) const {
+        if (i >= size_) {
+            throw out_of_range("inplace_vector::at: __n (which is " + to_string(i) + ") >= size() (which is " +
+                               to_string(size_) + ")");
+        }
+    }
+    /// destroys the elements from index `n` on (the size is not changed)
+    void destroy_from_(size_t n) {
+        for (size_t i = n; i < size_; ++i) data()[i].~T();
+    }
+    /// as libstdc++'s `assign`: assigns over the existing elements, constructs the others
+    void assign_from_(const T* src, size_t n, bool move_elems) {
+        size_t i = 0;
+        for (; i < size_ && i < n; ++i) {
+            if (move_elems) data()[i] = std::move(const_cast<T*>(src)[i]);
+            else data()[i] = src[i];
+        }
+        for (; i < n; ++i) {
+            if (move_elems) new (data() + i) T(std::move(const_cast<T*>(src)[i]));
+            else new (data() + i) T(src[i]);
+        }
+        destroy_from_(n);
+        size_ = n;
+    }
+};
+
+template <typename T, size_t N>
+bool operator==(const inplace_vector<T, N>& a, const inplace_vector<T, N>& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+        if (!(a[i] == b[i])) return false;
+    return true;
+}
+template <typename T, size_t N>
+bool operator!=(const inplace_vector<T, N>& a, const inplace_vector<T, N>& b) {
+    return !(a == b);
+}
+template <typename T, size_t N>
+bool operator<(const inplace_vector<T, N>& a, const inplace_vector<T, N>& b) {
+    return lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
+}
+
+template <typename T, size_t N>
+void swap(inplace_vector<T, N>& a, inplace_vector<T, N>& b) {
+    a.swap(b);
+}
+
+/// C++26 `std::erase_if(v, pred)` and `std::erase(v, value)`
+template <typename T, size_t N, typename Pred>
+size_t erase_if(inplace_vector<T, N>& v, Pred pred) {
+    T* out = remove_if(v.begin(), v.end(), pred);
+    size_t n = static_cast<size_t>(v.end() - out);
+    v.erase(out, v.end());
+    return n;
+}
+template <typename T, size_t N, typename U>
+size_t erase(inplace_vector<T, N>& v, const U& value) {
+    return erase_if(v, [&](const T& x) { return x == value; });
+}

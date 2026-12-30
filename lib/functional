@@ -76,6 +76,156 @@ private:
     __callable<R, Args...>* c_;
 };
 
+// ----- move_only_function (C++23), copyable_function and function_ref (C++26) ------------
+// `move_only_function` keeps its target by move, so it can hold a lambda that owns a
+// `unique_ptr`; it cannot be copied. `copyable_function` is a `function` without the
+// `bad_function_call` check (calling an empty one is undefined, as in C++). `function_ref`
+// owns nothing: it refers to a callable that must outlive it (a function, a lambda, a
+// function object), and calls it through a pointer to a small function.
+
+template <typename R, typename... Args>
+class __mo_callable {
+public:
+    virtual ~__mo_callable() {}
+    virtual R call(Args... args) = 0;
+};
+
+template <typename F, typename R, typename... Args>
+class __mo_callable_impl : public __mo_callable<R, Args...> {
+public:
+    __mo_callable_impl(F&& f) : f_(std::move(f)) {}
+    __mo_callable_impl(const F& f) : f_(f) {}
+    R call(Args... args) override { return f_(std::forward<Args>(args)...); }
+
+private:
+    F f_;
+};
+
+template <typename Signature>
+class move_only_function;
+
+template <typename R, typename... Args>
+class move_only_function<R(Args...)> {
+public:
+    move_only_function() : c_(nullptr) {}
+    move_only_function(nullptr_t) : c_(nullptr) {}
+    template <typename F>
+        requires(!__is_same(__remove_cvref(F), move_only_function<R(Args...)>) && !__is_same(__remove_cvref(F), nullptr_t))
+    move_only_function(F&& f) : c_(new __mo_callable_impl<__remove_cvref(F), R, Args...>(std::forward<F>(f))) {}
+    move_only_function(move_only_function&& other) noexcept : c_(other.c_) { other.c_ = nullptr; }
+    move_only_function(const move_only_function&) = delete("a move_only_function cannot be copied");
+    ~move_only_function() { delete c_; }
+
+    move_only_function& operator=(move_only_function&& other) noexcept {
+        if (this != &other) {
+            delete c_;
+            c_ = other.c_;
+            other.c_ = nullptr;
+        }
+        return *this;
+    }
+    move_only_function& operator=(nullptr_t) {
+        delete c_;
+        c_ = nullptr;
+        return *this;
+    }
+    move_only_function& operator=(const move_only_function&) = delete("a move_only_function cannot be copied");
+
+    R operator()(Args... args) { return c_->call(std::forward<Args>(args)...); }
+    explicit operator bool() const { return c_ != nullptr; }
+    void swap(move_only_function& other) {
+        __mo_callable<R, Args...>* t = c_;
+        c_ = other.c_;
+        other.c_ = t;
+    }
+
+private:
+    __mo_callable<R, Args...>* c_;
+};
+
+template <typename Signature>
+class copyable_function;
+
+template <typename R, typename... Args>
+class copyable_function<R(Args...)> {
+public:
+    copyable_function() : c_(nullptr) {}
+    copyable_function(nullptr_t) : c_(nullptr) {}
+    template <typename F>
+        requires(!__is_same(__remove_cvref(F), copyable_function<R(Args...)>) && !__is_same(__remove_cvref(F), nullptr_t))
+    copyable_function(F f) : c_(new __callable_impl<F, R, Args...>(f)) {}
+    copyable_function(const copyable_function& other) : c_(other.c_ ? other.c_->clone() : nullptr) {}
+    copyable_function(copyable_function&& other) noexcept : c_(other.c_) { other.c_ = nullptr; }
+    ~copyable_function() { delete c_; }
+
+    copyable_function& operator=(const copyable_function& other) {
+        if (this != &other) {
+            __callable<R, Args...>* copy = other.c_ ? other.c_->clone() : nullptr;
+            delete c_;
+            c_ = copy;
+        }
+        return *this;
+    }
+    copyable_function& operator=(copyable_function&& other) noexcept {
+        if (this != &other) {
+            delete c_;
+            c_ = other.c_;
+            other.c_ = nullptr;
+        }
+        return *this;
+    }
+    copyable_function& operator=(nullptr_t) {
+        delete c_;
+        c_ = nullptr;
+        return *this;
+    }
+
+    R operator()(Args... args) { return c_->call(args...); }
+    explicit operator bool() const { return c_ != nullptr; }
+    void swap(copyable_function& other) {
+        __callable<R, Args...>* t = c_;
+        c_ = other.c_;
+        other.c_ = t;
+    }
+
+private:
+    __callable<R, Args...>* c_;
+};
+
+/// calls the object behind `p` (a `function_ref`'s callable)
+template <typename F, typename R, typename... Args>
+struct __fn_ref_thunk {
+    static R call(void* p, R (*)(Args...), Args... args) { return (*static_cast<F*>(p))(std::forward<Args>(args)...); }
+};
+/// calls the plain function a `function_ref` holds
+template <typename R, typename... Args>
+struct __fn_ref_fp_thunk {
+    static R call(void*, R (*fp)(Args...), Args... args) { return fp(std::forward<Args>(args)...); }
+};
+
+template <typename Signature>
+class function_ref;
+
+template <typename R, typename... Args>
+class function_ref<R(Args...)> {
+public:
+    function_ref(R (*fp)(Args...)) : obj_(nullptr), fp_(fp), thunk_(&__fn_ref_fp_thunk<R, Args...>::call) {}
+    template <typename F>
+        requires(!__is_same(__remove_cvref(F), function_ref<R(Args...)>))
+    function_ref(F&& f)
+        : obj_(const_cast<void*>(static_cast<const void*>(&f))),
+          fp_(nullptr),
+          thunk_(&__fn_ref_thunk<__remove_reference(F), R, Args...>::call) {}
+    function_ref(const function_ref& other) : obj_(other.obj_), fp_(other.fp_), thunk_(other.thunk_) {}
+
+    R operator()(Args... args) const { return thunk_(obj_, fp_, std::forward<Args>(args)...); }
+
+private:
+    void* obj_;
+    R (*fp_)(Args...);
+    R (*thunk_)(void*, R (*)(Args...), Args...);
+};
+
 // ----- reference_wrapper ---------------------------------------------------------------
 // `std::ref(x)` passes `x` by reference where a copy would be made (`std::thread`): there
 // it is unwrapped again (`__unwrap`); elsewhere `get()` gives the `T&` (cpp2c has no

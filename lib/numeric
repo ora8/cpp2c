@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <iterator>
+#include <limits>
 #include <type_traits>
 #include <utility>
 
@@ -230,4 +231,80 @@ T midpoint(T a, T b) {
     if (abs_a < lo) return a + b / 2;
     if (abs_b < lo) return a / 2 + b;
     return a / 2 + b / 2;
+}
+
+// ----- C++26 saturation arithmetic -------------------------------------------------
+// `add_sat`, `sub_sat`, `mul_sat`, `div_sat` and `saturate_cast` for the signed and unsigned
+// integer types (not `bool` and not the character types): the result is clamped to the
+// type's range instead of overflowing.
+
+template <typename T>
+concept __sat_integer = __is_integral(T) && !__is_same(T, bool) && !__is_same(T, char);
+
+template <__sat_integer T>
+constexpr T add_sat(T x, T y) noexcept {
+    T hi = numeric_limits<T>::max();
+    T lo = numeric_limits<T>::min();
+    if (__is_signed(T)) {
+        if (y > 0 && x > hi - y) return hi;
+        if (y < 0 && x < lo - y) return lo;
+    } else if (x > hi - y) {
+        return hi;
+    }
+    return static_cast<T>(x + y);
+}
+
+template <__sat_integer T>
+constexpr T sub_sat(T x, T y) noexcept {
+    T hi = numeric_limits<T>::max();
+    T lo = numeric_limits<T>::min();
+    if (__is_signed(T)) {
+        if (y < 0 && x > hi + y) return hi;
+        if (y > 0 && x < lo + y) return lo;
+    } else if (x < y) {
+        return 0;
+    }
+    return static_cast<T>(x - y);
+}
+
+template <__sat_integer T>
+constexpr T mul_sat(T x, T y) noexcept {
+    T hi = numeric_limits<T>::max();
+    T lo = numeric_limits<T>::min();
+    if (x == 0 || y == 0) return 0;
+    if (!__is_signed(T)) return x > hi / y ? hi : static_cast<T>(x * y);
+    if (x > 0) {
+        if (y > 0) {
+            if (x > hi / y) return hi;
+        } else if (y < lo / x) {
+            return lo;
+        }
+    } else if (y > 0) {
+        if (x < lo / y) return lo;
+    } else if (y < hi / x) {
+        return hi;
+    }
+    return static_cast<T>(x * y);
+}
+
+/// `y` must not be 0 (as in C++)
+template <__sat_integer T>
+constexpr T div_sat(T x, T y) noexcept {
+    if (__is_signed(T) && x == numeric_limits<T>::min() && y == static_cast<T>(-1))
+        return numeric_limits<T>::max();
+    return static_cast<T>(x / y);
+}
+
+/// `x` as an `R`, clamped to the range of `R`
+template <__sat_integer R, __sat_integer T>
+constexpr R saturate_cast(T x) noexcept {
+    if (__is_signed(T) && x < 0) {
+        if (!__is_signed(R)) return 0;
+        if (static_cast<long long>(x) < static_cast<long long>(numeric_limits<R>::min()))
+            return numeric_limits<R>::min();
+        return static_cast<R>(x);
+    }
+    if (static_cast<unsigned long long>(x) > static_cast<unsigned long long>(numeric_limits<R>::max()))
+        return numeric_limits<R>::max();
+    return static_cast<R>(x);
 }

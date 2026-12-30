@@ -300,6 +300,16 @@ TEST(cpp26_language) {
            "a `static` or `thread_local` structured binding is not supported");
 }
 
+TEST(cpp26_library) {
+    expect("#include <functional>\nint main() { std::move_only_function<int()> a = [] { return 1; }; auto b = a; return b(); }",
+           "a move_only_function cannot be copied");
+    expect("#include <numeric>\nint main() { return std::add_sat(true, false); }",
+           "the constraints of `add_sat<bool>` are not satisfied");
+    expect("#include <numeric>\nint main() { return std::add_sat(1, 2L); }", "no matching overload of `add_sat`");
+    expect("#include <ranges>\nint main() { for (int i : std::views::indices(2.5)) return i; }",
+           "no matching overload of `ranges::views::indices`");
+}
+
 TEST(charconv) {
     expect("#include <charconv>\nint main() { char b[8]; std::to_chars(b, b + 8, true); }",
            "`std::to_chars` of a `bool` is deleted");

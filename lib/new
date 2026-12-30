@@ -1,0 +1,5 @@
+// <new> of cpp2c: `std::bad_alloc` (from <exception>); `new`, placement `new (p) T(...)` and
+// `delete` are built into the compiler.
+#pragma once
+
+#include <exception>

@@ -25,7 +25,42 @@
 template <typename T>
 class __generator_iterator;  // of <generator> (which includes this header)
 
+/// `last - first` where it can be computed, otherwise counted step by step
+template <typename It, typename S>
+long __range_distance(It first, S last) {
+    if constexpr (requires { last - first; }) {
+        return static_cast<long>(last - first);
+    } else {
+        long n = 0;
+        for (; first != last; ++first) ++n;
+        return n;
+    }
+}
+
 namespace ranges {
+/// `std::ranges::size(r)`: `r.size()`, or the distance from `r.begin()` to `r.end()`
+template <typename R>
+auto size(R&& r) {
+    if constexpr (requires { r.size(); }) {
+        return r.size();
+    } else {
+        return static_cast<unsigned long>(r.end() - r.begin());
+    }
+}
+/// `std::ranges::distance(first, last)` and `std::ranges::distance(r)`
+template <typename It, typename S>
+long distance(It first, S last) {
+    return __range_distance(first, last);
+}
+template <typename R>
+long distance(R&& r) {
+    if constexpr (requires { r.size(); }) {
+        return static_cast<long>(r.size());
+    } else {
+        return __range_distance(r.begin(), r.end());
+    }
+}
+
 /// `co_yield std::ranges::elements_of(g);` in a coroutine yields all values of the generator
 /// `g`. cpp2c translates it as `for (auto&& x : g) co_yield x;`, so the type itself is only
 /// needed for other uses.
@@ -155,6 +190,12 @@ iota_view<W, unreachable_sentinel_t> iota(W value) {
 template <typename W, typename B>
 iota_view<W, B> iota(W value, B bound) {
     return iota_view<W, B>(value, bound);
+}
+/// C++26 `std::views::indices(n)`: 0, 1, …, n - 1 of the type of `n`
+template <typename T>
+    requires __is_integral(T)
+iota_view<T, T> indices(T n) {
+    return iota_view<T, T>(T(0), n);
 }
 }  // namespace views
 

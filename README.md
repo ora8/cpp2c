@@ -163,6 +163,7 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
 - `#include "file"` searches relative to the including file, then in the `-I` paths;
   `#include <file>` searches in the `-I` paths. Known standard headers (`<iostream>`,
   `<cmath>`, `<cctype>`, …) are skipped, the library is built in. `<string>`, `<vector>`, `<charconv>`,
+  `<inplace_vector>`, `<new>`,
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
   `<algorithm>`, `<iterator>`, `<numeric>`, `<random>`, `<array>`, `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
@@ -612,7 +613,8 @@ methods that are used.
   `find_first_not_of`/`find_last_not_of`, `string_view::npos`, `==`/`!=`/`<`/… (also with a
   `string` or `const char*` on either side), `<<`, `std::format`, and `hash` (the same value as
   for the equal `string`, so `unordered_map<string_view, int>` works). `std::string(sv)` is
-  explicit, as in C++; `s += sv` and `s.append(sv)` append a view. `"abc"sv` is a
+  explicit, as in C++; `s += sv` and `s.append(sv)` append a view, and `s + sv` / `sv + s`
+  make a new `string` (**C++26**). `"abc"sv` is a
   `string_view` (`std::string_view_literals`). Your own `operator""_x(const char*, size_t)`
   works for string literals as well.
 - `vector<T>`: `vector()`, `vector(n)`, `vector(n, value)`, brace lists (`{1, 2, 3}`),
@@ -790,7 +792,10 @@ if (!seen.insert(name).second) std::cout << "again: " << name << "\n";
 - `std::views::iota(a, b)` (`<ranges>`): the values `a, a + 1, …` up to `b` (excluded),
   `std::views::iota(a)` without end; `std::ranges::iota_view<W, Bound>` with random-access
   iterators, `size`, `empty`, `front`, `back` and `[]`. As in C++ formatted by `std::print`
-  as `[1, 2, 3]`.
+  as `[1, 2, 3]`. `std::views::indices(n)` (**C++26**) is `0, 1, …, n - 1` of the type of `n`
+  (`for (auto i : std::views::indices(v.size()))`).
+- `std::ranges::size(r)` (`r.size()`, or the distance from `begin` to `end`) and
+  `std::ranges::distance(r)` / `std::ranges::distance(first, last)`
 - `std::views::filter(pred)` (`<ranges>`): `v | std::views::filter(pred)` or
   `std::views::filter(v, pred)` iterates the elements with `pred(x)`; also chained
   (`… | filter(a) | filter(b)`) and over `views::iota` and generators. As in C++ a variable is
@@ -999,7 +1004,10 @@ std::ranges::sort(v);
   `transform`, `min`/`max`, `min_element`/`max_element`, `lower_bound`/`upper_bound` and
   `binary_search`.
 - `<numeric>`: `accumulate`, `reduce`, `transform_reduce`, `inner_product`, `partial_sum`,
-  `inclusive_scan`, `exclusive_scan`, `adjacent_difference`, `iota`, `gcd`, `lcm`, `midpoint`.
+  `inclusive_scan`, `exclusive_scan`, `adjacent_difference`, `iota`, `gcd`, `lcm`, `midpoint`,
+  and the saturation arithmetic of **C++26**: `add_sat`, `sub_sat`, `mul_sat`, `div_sat` and
+  `saturate_cast<R>` for the signed and unsigned integer types (`std::add_sat(INT_MAX, 1)` is
+  `INT_MAX`, `std::saturate_cast<unsigned char>(300)` is 255), also in constant expressions.
 - `<iterator>`: `distance`, `advance`, `next`, `prev`, `iter_swap`, `back_inserter`,
   `front_inserter`, `inserter`, `ostream_iterator` (`std::copy(v.begin(), v.end(),
   std::ostream_iterator<int>(std::cout, " "))`), and `std::begin`/`end`/`cbegin`/`cend`/`size`/`ssize`/
@@ -1080,6 +1088,14 @@ static void _ZZ4mainENKUliE_clEi(struct _ZZ4mainEUliE_ *this, int x) { (*this->t
 - `std::function<R(Args...)>`: from lambdas and function objects, copy and assignment, `if (f)`;
   calling an empty one ends the program like `std::bad_function_call`. It is ordinary C++ in
   `lib/functional`: type erasure with a virtual base class `__callable<R, Args...>`.
+- `std::move_only_function<R(Args...)>` (C++23): keeps its target by move, so it can hold a
+  lambda that owns a `unique_ptr` (`[p = std::move(ptr)] { … }`); it cannot be copied.
+  `std::copyable_function<R(Args...)>` (**C++26**): like `std::function` (copy, move,
+  `= nullptr`, `if (f)`). `std::function_ref<R(Args...)>` (**C++26**): owns nothing, refers to a
+  function, lambda or function object that must outlive it (a parameter type for callbacks:
+  `int apply_all(const std::vector<int>& v, std::function_ref<int(int)> f)`); a function object
+  is called itself, not a copy. Not supported: `const`, `noexcept` and reference qualifiers in
+  their signatures
 - `std::plus`, `minus`, `multiplies`, `divides`, `modulus`, `negate`, `equal_to`, `not_equal_to`,
   `less`, `greater`, `less_equal`, `greater_equal` (also as `std::plus<>`), `logical_and`/`or`/`not`
 - `std::invoke(f, args...)` of functions, function objects, lambdas and pointers to members:
@@ -1203,7 +1219,17 @@ try {
   class converts to one to its base class
 - `<optional>`: `optional<T>` with the value inside the object (an anonymous union, placement
   `new` and an explicit destructor call `value_.~T()`), `nullopt`, `has_value`, `value`,
-  `value_or`, `*`, `->`, `emplace`, `reset`, comparisons, `make_optional`
+  `value_or`, `*`, `->`, `emplace`, `reset`, comparisons, `make_optional`; as in **C++26** an
+  `optional` is a range of zero or one element (`for (int x : opt)`, `begin`/`end`)
+- `<inplace_vector>` (**C++26**): `inplace_vector<T, N>` keeps up to `N` elements inside the
+  object, without allocating; as in libstdc++ objects exist only where there are elements, and
+  constructions, copies, moves and destructions happen in the same order. `push_back`,
+  `emplace_back`, `insert` and `resize` beyond `N` throw `std::bad_alloc`; `try_push_back` /
+  `try_emplace_back` return a null pointer instead, `unchecked_push_back` does not check; `at`
+  throws `std::out_of_range` with libstdc++'s message. Also `[]`, `front`, `back`, `data`,
+  iterators, `pop_back`, `clear`, `emplace`, `erase`, `assign`, `swap`, `==`/`<`, and
+  `std::erase`/`std::erase_if`. `capacity()` and `max_size()` are `N`
+- `<new>`: `std::bad_alloc` (placement `new` is built in)
 - `<any>`: `any` with type erasure through a virtual class: it owns a heap object
   `__any_holder<T>` that holds the value and copies itself; `any_cast<T>` checks the type with
   `dynamic_cast`. Construction and assignment from any copyable value (an array is stored as a

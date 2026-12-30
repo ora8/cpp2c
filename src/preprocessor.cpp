@@ -29,7 +29,7 @@ const char* const SYSTEM_HEADERS[] = {
 // clang-format off
 const char* const UNSUPPORTED_HEADERS[] = {
     "fstream", "iosfwd", "streambuf",
-    "compare", "new",
+    "compare",
     "filesystem", "regex",
     "cerrno", "cfloat", "ctime", "cstdarg", "source_location",
 };
@@ -471,7 +471,7 @@ private:
             if (!quoted && is_unsupported_header(name)) {
                 fail("standard header <" + name +
                          "> is not supported: cpp2c's library has <iostream>, <iomanip>, <string>, <vector>, "
-                         "<charconv>, "
+                         "<inplace_vector>, <charconv>, <new>, "
                          "<initializer_list>, <sstream>, <format>, <print>, <functional>, <optional>, "
                          "<memory>, <utility>, <any>, <array>, <atomic>, <barrier>, <bitset>, <chrono>, "
                          "<condition_variable>, "

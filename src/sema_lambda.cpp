@@ -107,14 +107,15 @@ struct FreeNames {
         }
     }
 
-    /// A (nested) lambda: what it captures by name is used here.
-    void lambda(const ast::Lambda& l) {
+    /// A (nested) lambda: what it captures by name is used here. `outer`: the lambda being
+    /// translated itself, whose init-captures (`[p = std::move(q)]`) are evaluated outside it.
+    void lambda(const ast::Lambda& l, bool outer = false) {
         for (const auto& c : l.captures) {
             if (c.is_this) {
                 if (!uses_this) this_span = c.span;
                 uses_this = true;
             } else if (c.init) {
-                expr(*c.init);
+                if (!outer) expr(*c.init);
             } else {
                 use(c.name, c.span);
             }
@@ -157,7 +158,7 @@ TExprP Sema::captured_this() const {
 TExprP Sema::expr_lambda(const ast::Expr& e) {
     const ast::Lambda& l = *e.lambda;
     FreeNames free;
-    free.lambda(l);
+    free.lambda(l, true);
 
     // Where does a captured name come from? A local variable, or a capture of the
     // lambda whose body is being checked (nested lambdas capture its copy).
