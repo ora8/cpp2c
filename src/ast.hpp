@@ -175,7 +175,7 @@ enum class EK : uint8_t {
     Fold,           // fold expression; ival: 0 = (a op ...), 1 = (... op a), 2 = (a op ... op b);
                     // bop, or flag = comma operator
     SizeofPack,     // sizeof...(s1)
-    Comma,          // a, b (only from fold expressions)
+    Comma,          // a, b
     Lambda,         // [captures](params) -> ret { body } (lambda)
     Throw,          // throw a; `throw;` (rethrow) without a
     BraceList,      // `{args}` as a function argument: initializes the parameter (`v.push_back({1, "a"})`)

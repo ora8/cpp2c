@@ -64,7 +64,7 @@ enum class TKind {
     Delete,       // delete a; del = kind, s = destructor/slot, cls/cls2 as for VCall
     Print,        // stream a << ...; print = kind, s = format/text, b = value
     ClassAssign,  // a = b (implicitly generated operator of class cls)
-    Comma,        // a, b (from fold expressions)
+    Comma,        // a, b
     InitList,     // std::initializer_list (class cls) over a hidden array of args (element type args[i].ty)
     Destroy,      // explicit destructor call `a.~T()` (class cls)
     BraceArgs,    // `{args}` as an argument: only during overload resolution, replaced by convert_arg

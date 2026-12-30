@@ -8421,6 +8421,115 @@ int main() {
 )cpp");
 }
 
+TEST(comma_operator) {
+    like_gpp("comma_operator", R"cpp(#include <iostream>
+#include <string>
+#include <vector>
+
+int calls = 0;
+int next_id() { return ++calls; }
+
+struct Counter {
+    int n = 0;
+    Counter& operator++() {
+        ++n;
+        return *this;
+    }
+};
+
+int main() {
+    // two indices in one loop
+    std::string s = "abcdef";
+    for (size_t i = 0, j = s.size() - 1; i < j; ++i, --j) {
+        char t = s[i];
+        s[i] = s[j];
+        s[j] = t;
+    }
+    std::cout << s << "\n";
+    // class objects in the step
+    Counter a, b;
+    for (int k = 0; k < 3; ++k, ++a, ++b, ++b) {
+    }
+    std::cout << a.n << " " << b.n << "\n";
+    // value of the last operand
+    int x = (next_id(), next_id(), 10);
+    std::cout << x << " " << calls << "\n";
+    // as an lvalue
+    int p = 1, q = 2;
+    (p, q) = 7;
+    std::cout << p << q << "\n";
+    // in conditions: evaluated each time, left to right
+    int n = 0;
+    while (++n, n < 4) std::cout << n;
+    std::cout << "\n";
+    int m = 5;
+    do --m;
+    while (std::cout << m, m > 2);
+    std::cout << "\n";
+    // short-circuit and ?: keep their operands' order
+    int r = 0;
+    bool f = false;
+    if (f && (++r, true)) std::cout << "never";
+    int c = f ? (++r, 1) : (r += 10, 2);
+    std::cout << r << c << "\n";
+    // in an index and in a return
+    std::vector<int> v = {4, 5, 6};
+    std::cout << v[(++r, 1)] << " " << r << "\n";
+    auto last = [](int u, int w) { return u++, u + w; };
+    std::cout << last(1, 2) << "\n";
+    // function arguments are not a comma operator, parentheses make one
+    auto two = [](int u, int w) { return u * 10 + w; };
+    std::cout << two((1, 2), 3) << "\n";
+    // in a for initializer of expressions
+    int i, j;
+    for (i = 0, j = 10; i < j; i += 3, j -= 3) std::cout << i << ":" << j << " ";
+    std::cout << "\n";
+    int z = 0;
+    z = (z += 2, z * 3);
+    std::cout << z << "\n";
+}
+)cpp");
+}
+
+TEST(comma_operator_with_objects_and_templates) {
+    like_gpp("comma_operator_with_objects_and_templates", R"cpp(#include <iostream>
+#include <list>
+#include <string>
+
+struct Noisy {
+    int v;
+    Noisy(int x) : v(x) { std::cout << "N" << v << " "; }
+    ~Noisy() { std::cout << "~N" << v << " "; }
+    int get() const { return v; }
+};
+
+template <typename T>
+T pick(T a, T b) {
+    return a, b;
+}
+
+constexpr int twice_last(int a, int b) { return (a * 2, b * 2); }
+static_assert(twice_last(1, 4) == 8);
+
+int main() {
+    // temporaries of the left part live until the end of the full expression
+    int r = (Noisy(1).get(), Noisy(2).get());
+    std::cout << "| " << r << "\n";
+    std::list<int> l = {1, 2, 3, 4};
+    auto it = l.begin();
+    int i = 0;
+    for (; it != l.end(); ++it, ++i) std::cout << i << *it << " ";
+    std::cout << "\n";
+    std::string a = "x", b = "y";
+    a += "1", b += "2";
+    std::cout << a << b << " " << pick(3, 4) << " " << pick(std::string("p"), std::string("q")) << "\n";
+    int k = 0;
+    ++k, --it;
+    std::cout << k << (it == l.end()) << "\n";
+}
+)cpp");
+}
+
 TEST(views_filter) {
     like_gpp("views_filter",
              R"cpp(#include <generator>

@@ -1620,6 +1620,10 @@ int main() {
   objects; of two lvalues of the same type an lvalue, `(c ? a : b) = 0`; `c ? char : char` is a
   `char`; a value that converts to the class of the other side becomes such an object,
   `ok ? name : "none"` is a `string`; of a derived and a base class the base), `auto`, `auto&`, `static_cast`, C casts
+- the comma operator: `for (size_t i = 0, j = n - 1; i < j; ++i, --j)`, `while (read(x), x > 0)`,
+  `int v = (f(), 10);`; evaluated left to right, the value (and lvalue) of the last operand,
+  temporaries until the end of the full expression, also in `&&`/`||`/`?:` operands and
+  `constexpr` functions. Overloading `operator,` is not supported
 - `std::cout`/`std::cerr`/`std::clog` with `<<`, `std::endl`, `std::flush` and manipulators
   (`os << tab` with your own `std::ostream& tab(std::ostream&)`; as in C++ `std::cerr` is tied to
   `std::cout`: what `cout` holds appears before the output to `cerr`), `std::cin` (see above), `printf`, `snprintf`, some functions from
@@ -1795,8 +1799,8 @@ members), pointers to members of anonymous unions, a function returning a functi
 declared without an alias (`int (*pick(char))(int)`), typedefs of function types
 (`typedef int Fn(int);`; `using Fn = int(int);` works), overloaded static methods as values,
 methods of partial specializations outside the class, forward declarations of
-specializations, several packs in one function template, the general comma operator
-(only in fold expressions), member class templates (`layout_right::mapping` of `<mdspan>` is
+specializations, several packs in one function template, an overloaded `operator,`,
+member class templates (`layout_right::mapping` of `<mdspan>` is
 replaced by the compiler), specializations of member templates,
 methods of nested classes of a class template outside the class,
 virtual inheritance (a base shared by several paths),

@@ -3303,8 +3303,17 @@ private:
 
     ExprP expr() {
         if (at(P::Comma)) error("expression expected");
-        ExprP e = assign();
-        if (at(P::Comma)) error("the comma operator is not supported");
+        return comma_rest(assign());
+    }
+
+    /// `e, b, c`: the comma operator (where a full expression may stand; not in argument lists)
+    ExprP comma_rest(ExprP e) {
+        while (at(P::Comma)) {
+            ExprP c = mk(EK::Comma, bump().span);
+            c->a = std::move(e);
+            c->b = assign();
+            e = std::move(c);
+        }
         return e;
     }
 
@@ -3832,7 +3841,7 @@ private:
             no_gt_ = 0;
             if (at(P::Comma)) error("expression expected");
             ExprP e = paren_or_fold(sp);
-            if (at(P::Comma)) error("the comma operator is not supported");
+            if (e->kind != EK::Fold) e = comma_rest(std::move(e));
             no_gt_ = saved;
             expect(P::RParen);
             return e;

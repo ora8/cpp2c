@@ -2398,11 +2398,22 @@ private:
             cv = cond_text(v, s.e);
         }
         if (s.step) {
-            // `++it` of an iterator object: `*It_op_inc(&it)` – only the call matters
-            TExprP step = s.step;
-            if (step->kind == TKind::Deref && step->a &&
-                (step->a->kind == TKind::Call || step->a->kind == TKind::VCall))
-                step = step->a;
+            // `++it` of an iterator object: `*It_op_inc(&it)` – only the call matters (also as the
+            // last part of `++i, ++it`)
+            auto only_call = [](const TExprP& e) {
+                if (e->kind == TKind::Deref && e->a &&
+                    (e->a->kind == TKind::Call || e->a->kind == TKind::VCall))
+                    return e->a;
+                return e;
+            };
+            TExprP step = only_call(s.step);
+            if (step->kind == TKind::Comma && only_call(step->b) != step->b) {
+                TExprP c = mk(TKind::Comma, step->b->a->ty);
+                *c = *step;
+                c->b = only_call(step->b);
+                c->ty = c->b->ty;
+                step = c;
+            }
             auto [pre, v] = capture(1, [&] {
                 std::string x = expr(step);
                 if (temps_.empty()) return x;

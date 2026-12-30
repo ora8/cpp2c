@@ -268,6 +268,12 @@ TEST(multiple_inheritance) {
            "a pointer to a method of `P` cannot become one of `R` (the base class is not at the start of the object)");
 }
 
+TEST(comma_operator) {
+    expect("struct S { int v; };\nS operator,(S a, S b) { return b; }\nint main() { S x{1}, y{2}; S z = (x, y); }",
+           "operator `,` cannot be overloaded");
+    expect("int main() { int a = 1; int b = (a, ); }", "expected");
+}
+
 TEST(stream_manipulators) {
     expect("#include <iostream>\nint main() { std::cout << std::setw(4) << 1; }",
            "`std::setw` needs `#include <iomanip>`");
