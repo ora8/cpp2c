@@ -637,6 +637,7 @@ struct Subst {
         fn_packs = saved;
         r.is_default = c.is_default;
         r.is_explicit = c.is_explicit;
+        r.noexcept_spec = c.noexcept_spec;
         r.is_deleted = c.is_deleted;
         if (c.constraint) r.constraint = expr(*c.constraint);
         r.span = c.span;
@@ -2581,6 +2582,16 @@ bool Sema::trait_value(const Expr& e) {
         const Class& k = classes_[b.cls];
         return k.trivial_copy && k.trivial_assign && k.trivial_dtor;
     }
+    if (n == "__is_nothrow_move_constructible") return nothrow_move(t, e.span);
+    if (n == "__is_copy_constructible") {
+        Type b = t;
+        while (b.is(TypeKind::Array)) b = b.elem();
+        if (t.is(TypeKind::Ref)) return !t.rvalue;
+        if (!b.is_class()) return !b.is_void() && !b.is(TypeKind::Func);
+        require_complete(b, e.span);
+        const Class& k = classes_[b.cls];
+        return k.copy_ctor && !funcs_[*k.copy_ctor].is_deleted;
+    }
     if (n == "__is_default_constructible") {
         if (!t.is_class()) return !t.is(TypeKind::Ref) && !t.is_void();
         for (FnId f : classes_[t.cls].ctors)
@@ -2590,6 +2601,26 @@ bool Sema::trait_value(const Expr& e) {
         return false;
     }
     fail("unknown type trait `" + n + "`", e.span);
+}
+
+bool Sema::nothrow_move(const Type& t, Span sp) {
+    if (t.is(TypeKind::Ref)) return true;
+    if (t.is(TypeKind::Array)) return nothrow_move(t.elem(), sp);
+    if (!t.is_class()) return !t.is_void() && !t.is(TypeKind::Func);
+    require_complete(t, sp);
+    const Class& k = classes_[t.cls];
+    std::optional<FnId> c = k.move_ctor ? k.move_ctor : k.copy_ctor;
+    if (!c || funcs_[*c].is_deleted) return false;
+    const Func& f = funcs_[*c];
+    if (f.noexcept_spec == 1) return true;
+    if (f.noexcept_spec == 0) return false;
+    if (!f.implicit && !(f.noexcept_spec == 2 || in_library(f.span))) return false;
+    // implicit (or `= default`), or of the library: as its bases and fields
+    for (ClassId b : k.decl_bases)
+        if (!nothrow_move(Type::class_(b), sp)) return false;
+    for (const auto& fl : k.fields)
+        if (!fl.is_ref && !nothrow_move(fl.ty, sp)) return false;
+    return true;
 }
 
 /// Normal form of a constraint for the choice between overloads: the conjunction of its

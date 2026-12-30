@@ -268,6 +268,14 @@ TEST(multiple_inheritance) {
            "a pointer to a method of `P` cannot become one of `R` (the base class is not at the start of the object)");
 }
 
+TEST(vector_needs_only_what_is_used) {
+    expect("#include <vector>\nstruct N { N(int) {} };\nint main() { std::vector<N> v; v.emplace_back(1); v.resize(3); }",
+           "`N` has no default constructor (in the instantiation of `vector<N>`)");
+    expect("#include <vector>\nstruct N { N(int) {} N& operator=(const N&) = delete; };\n"
+           "int main() { std::vector<N> v; v.emplace_back(1); v.emplace_back(2); v.erase(v.begin()); }",
+           "`N` cannot be assigned (its `operator=` is deleted)");
+}
+
 TEST(local_classes) {
     expect("template <typename T> T f(T x) { struct W { T v; }; return W{x}.v; }\nint main() { return f(1); }",
            "classes inside templates (function templates, methods of class templates, generic lambdas) are not "

@@ -147,6 +147,17 @@ template <typename T>
 constexpr bool is_default_constructible_v = __is_default_constructible(T);
 
 template <typename T>
+struct is_copy_constructible : bool_constant<__is_copy_constructible(T)> {};
+template <typename T>
+constexpr bool is_copy_constructible_v = __is_copy_constructible(T);
+
+/// as in g++: the constructor from `T&&` is `noexcept` (or implicit, with only such members)
+template <typename T>
+struct is_nothrow_move_constructible : bool_constant<__is_nothrow_move_constructible(T)> {};
+template <typename T>
+constexpr bool is_nothrow_move_constructible_v = __is_nothrow_move_constructible(T);
+
+template <typename T>
 struct remove_reference {
     using type = __remove_reference(T);
 };

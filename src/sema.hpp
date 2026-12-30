@@ -257,6 +257,7 @@ struct Func {
     std::vector<Param> params;
     Type ret;
     bool is_explicit = false;  // constructor: not used for implicit conversions
+    int8_t noexcept_spec = -1;  // constructor: as `ast::CtorDecl`
     bool is_deleted = false;   // `= delete`, also implicit members whose base/field member is deleted
     std::set<std::string> constraint_atoms;  // template instance: its constraints (see `atoms_of`)
     bool is_static = false, is_const = false, is_virtual = false, is_pure = false, is_override = false,
@@ -875,6 +876,11 @@ private:
     bool concept_satisfied(const std::string& name, const std::vector<TemplateValue>& vals, Span span);
     bool requires_satisfied(const ast::RequiresExpr& r);
     bool trait_value(const ast::Expr& e);
+    /// `std::is_nothrow_move_constructible<T>` as in g++: a constructor from `T&&` (the copy
+    /// constructor without a move constructor) that is `noexcept` or implicit with only such
+    /// members. The library's own constructors count as `noexcept` when their members are
+    /// (libstdc++'s are, `deque`'s excepted: `noexcept(false)`).
+    bool nothrow_move(const Type& t, Span sp);
     void atoms_of(const ast::Expr& e, const void* subst, const std::string& key, std::set<std::string>& out);
     std::set<std::string> constraint_atoms(const ast::Expr* c, const std::vector<ast::TemplateParam>& params,
                                            const std::vector<TemplateValue>& vals);

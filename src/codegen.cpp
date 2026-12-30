@@ -65,6 +65,17 @@ static CPP_UNUSED long cpp_clock_ns(bool steady) {
     return (long)ts.tv_sec * 1000000000L + (long)ts.tv_nsec;
 }
 
+/* storage without objects (`std::vector`); out of memory ends the program as `std::bad_alloc` does */
+static CPP_UNUSED void *cpp_raw_alloc(unsigned long n) {
+    void *p = malloc(n ? n : 1);
+    if (!p) {
+        fputs("terminate called after throwing an instance of 'std::bad_alloc'\n  what():  std::bad_alloc\n", stderr);
+        abort();
+    }
+    return p;
+}
+static CPP_UNUSED void cpp_raw_free(void *p) { free(p); }
+
 /* <random>: `std::random_device`, from the operating system's random source */
 static CPP_UNUSED unsigned cpp_random_device(void) {
     unsigned v = 0;

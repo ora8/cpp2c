@@ -2200,10 +2200,20 @@ private:
     }
 
     /// Rest of a function starting at `(`: parameters, qualifiers, body.
-    /// `noexcept` or `noexcept(expr)` after the parameters: accepted and ignored (a function
-    /// that throws anyway is not terminated, unlike in C++).
-    void skip_noexcept() {
-        if (!eat_kw(Kw::Noexcept) || !at(P::LParen)) return;
+    /// `noexcept` or `noexcept(expr)` after the parameters: a function that throws anyway is not
+    /// terminated, unlike in C++. Only `std::is_nothrow_move_constructible` looks at it (`std::vector`
+    /// moves its elements when it grows only if that does not throw): -1 none, 1 `noexcept` or
+    /// `noexcept(true)`, 0 `noexcept(false)`, 2 another expression.
+    int8_t skip_noexcept() {
+        if (!eat_kw(Kw::Noexcept)) return -1;
+        if (!at(P::LParen)) return 1;
+        if (peek(2).is_p(P::RParen) && (peek(1).is_kw(Kw::True) || peek(1).is_kw(Kw::False))) {
+            bool v = peek(1).is_kw(Kw::True);
+            bump();
+            bump();
+            bump();
+            return v ? 1 : 0;
+        }
         int depth = 0;
         do {
             if (at(P::LParen))
@@ -2214,6 +2224,7 @@ private:
                 error("`)` expected");
             bump();
         } while (depth > 0);
+        return 2;
     }
 
     bool literal_params_ = false;  // in the parameters of `operator""suffix`
@@ -2263,7 +2274,7 @@ private:
         CtorDecl c;
         c.span = sp;
         c.params = params();
-        skip_noexcept();
+        c.noexcept_spec = skip_noexcept();
         if (eat_word("requires")) c.constraint = requires_clause();
         if (eat(P::Assign)) {
             if (eat_kw(Kw::Delete))

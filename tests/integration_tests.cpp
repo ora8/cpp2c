@@ -8111,6 +8111,242 @@ int main() {
 )cpp");
 }
 
+TEST(vector_constructs_elements_as_libstdcxx) {
+    like_gpp("vector_constructs_elements_as_libstdcxx", R"cpp(#include <iostream>
+#include <string>
+#include <utility>
+#include <vector>
+
+// moves are `noexcept`: when the vector grows, elements are moved
+struct Fast {
+    int id;
+    Fast(int i) : id(i) { std::cout << "F" << id << " "; }
+    Fast(const Fast& o) : id(o.id) { std::cout << "Fc" << id << " "; }
+    Fast(Fast&& o) noexcept : id(o.id) { std::cout << "Fm" << id << " "; o.id = -o.id; }
+    Fast& operator=(const Fast& o) { std::cout << "F=c" << o.id << " "; id = o.id; return *this; }
+    Fast& operator=(Fast&& o) noexcept { std::cout << "F=m" << o.id << " "; id = o.id; return *this; }
+    ~Fast() { std::cout << "~F" << id << " "; }
+};
+// moves may throw: when the vector grows, elements are copied
+struct Slow {
+    int id;
+    Slow(int i) : id(i) { std::cout << "S" << id << " "; }
+    Slow(const Slow& o) : id(o.id) { std::cout << "Sc" << id << " "; }
+    Slow(Slow&& o) : id(o.id) { std::cout << "Sm" << id << " "; o.id = -o.id; }
+    Slow& operator=(const Slow& o) { std::cout << "S=c" << o.id << " "; id = o.id; return *this; }
+    Slow& operator=(Slow&& o) { std::cout << "S=m" << o.id << " "; id = o.id; return *this; }
+    ~Slow() { std::cout << "~S" << id << " "; }
+};
+// no default constructor, no assignment
+struct Named {
+    std::string name;
+    explicit Named(const char* n) : name(n) {}
+    Named(const Named&) = default;
+    Named& operator=(const Named&) = delete;
+};
+
+template <typename T>
+void run(const char* title) {
+    std::cout << "== " << title << "\n";
+    {
+        std::vector<T> v;
+        for (int i = 1; i <= 5; ++i) {
+            v.emplace_back(i);
+            std::cout << "| cap " << v.capacity() << "\n";
+        }
+        T x(9);
+        v.push_back(x);
+        std::cout << "| push_back copy\n";
+        v.insert(v.begin() + 1, T(7));
+        std::cout << "| insert rvalue\n";
+        v.insert(v.begin(), x);
+        std::cout << "| insert copy\n";
+        v.emplace(v.begin() + 2, 8);
+        std::cout << "| emplace\n";
+        v.erase(v.begin() + 1);
+        std::cout << "| erase\n";
+        v.erase(v.begin() + 1, v.begin() + 3);
+        std::cout << "| erase range\n";
+        v.pop_back();
+        std::cout << "| pop_back\n";
+        v.reserve(20);
+        std::cout << "| reserve " << v.size() << " " << v.capacity() << "\n";
+        v.shrink_to_fit();
+        std::cout << "| shrink_to_fit " << v.capacity() << "\n";
+        v.resize(7, x);
+        std::cout << "| resize up " << v.capacity() << "\n";
+        v.resize(3, x);
+        std::cout << "| resize down\n";
+        std::vector<T> w = v;
+        std::cout << "| copy\n";
+        std::vector<T> m = std::move(w);
+        std::cout << "| move " << w.size() << "\n";
+        w = v;
+        std::cout << "| copy assign to empty\n";
+        w = m;
+        std::cout << "| copy assign same size\n";
+        m.emplace_back(4);
+        std::cout << "| grow\n";
+        v = m;
+        std::cout << "| copy assign bigger " << v.capacity() << "\n";
+        m = std::move(w);
+        std::cout << "| move assign\n";
+        v.clear();
+        std::cout << "| clear " << v.capacity() << "\n";
+    }
+    std::cout << "| end\n";
+}
+
+int main() {
+    run<Fast>("noexcept moves");
+    run<Slow>("throwing moves");
+    std::vector<Named> names;
+    names.emplace_back("ann");
+    names.push_back(Named("bob"));
+    names.emplace_back("cy");
+    std::vector<Named> copy(names);
+    copy.pop_back();
+    for (const auto& n : names) std::cout << n.name << " ";
+    std::cout << copy.size() << "\n";
+    std::vector<int> ints(3);
+    ints.resize(5);
+    std::vector<int> fill(4, 7);
+    fill.assign(2, 3);
+    fill.assign({1, 2, 3, 4, 5, 6});
+    for (int i : ints) std::cout << i;
+    for (int i : fill) std::cout << i;
+    std::cout << " " << ints.capacity() << " " << fill.capacity() << "\n";
+    std::vector<int> grow;
+    for (int i = 0; i < 9; ++i) {
+        grow.push_back(i);
+        std::cout << grow.capacity() << " ";
+    }
+    std::cout << "\n";
+    std::vector<std::string> words = {"a", "b"};
+    words.insert(words.begin(), words[1]);
+    words.insert(words.end(), words[0]);
+    for (const auto& s : words) std::cout << s;
+    std::cout << "\n";
+}
+)cpp");
+}
+
+TEST(vector_of_elements_without_default_constructor) {
+    like_gpp("vector_of_elements_without_default_constructor", R"cpp(#include <algorithm>
+#include <deque>
+#include <iostream>
+#include <list>
+#include <map>
+#include <memory>
+#include <ranges>
+#include <string>
+#include <vector>
+
+struct Tracer {
+    int v;
+    Tracer(int x) : v(x) {}
+    Tracer(const Tracer& o) : v(o.v) { std::cout << "c"; }
+    Tracer(Tracer&& o) noexcept : v(o.v) { std::cout << "m"; }
+    Tracer& operator=(const Tracer& o) { v = o.v; std::cout << "="; return *this; }
+    Tracer& operator=(Tracer&& o) noexcept { v = o.v; std::cout << "M"; return *this; }
+    ~Tracer() { std::cout << "~"; }
+    bool operator<(const Tracer& o) const { return v < o.v; }
+};
+// implicit members: `noexcept` as its members' are
+struct Record {
+    std::string name;
+    Tracer t;
+};
+struct Point {
+    int x, y;
+    Point(int a, int b) : x(a), y(b) {}
+};
+
+int main() {
+    std::vector<Tracer> v;
+    v.reserve(6);
+    for (int x : {5, 2, 8, 1, 9, 3}) v.emplace_back(x);
+    std::cout << "\n";
+    std::sort(v.begin(), v.end());
+    std::cout << "\n";
+    for (const auto& t : v) std::cout << t.v;
+    std::cout << "\n";
+    std::vector<Record> recs;
+    recs.push_back({"a", Tracer(1)});
+    std::cout << "\n";
+    recs.push_back({"b", Tracer(2)});
+    std::cout << "\n";
+    recs.push_back({"c", Tracer(3)});
+    std::cout << " " << recs.capacity() << "\n";
+    std::list<int> l = {4, 5, 6};
+    std::vector<int> from_list(l.begin(), l.end());
+    std::map<int, char> m = {{1, 'x'}, {2, 'y'}};
+    std::vector<std::pair<int, char>> from_map(m.begin(), m.end());
+    std::cout << from_list.size() << from_list.capacity() << from_map.size() << from_map.capacity() << "\n";
+    auto evens = std::views::iota(1, 10) | std::views::filter([](int i) { return i % 2 == 0; }) | std::views::common;
+    std::vector<int> ev(evens.begin(), evens.end());
+    std::cout << ev.size() << " " << ev.capacity() << "\n";
+    std::vector<std::vector<int>> grid(2, std::vector<int>(3, 1));
+    grid.emplace_back(4, 2);
+    grid[0].push_back(7);
+    for (const auto& row : grid) {
+        for (int x : row) std::cout << x;
+        std::cout << "|";
+    }
+    std::cout << "\n";
+    std::vector<std::unique_ptr<int>> ptrs;
+    for (int i = 0; i < 5; ++i) ptrs.push_back(std::make_unique<int>(i * i));
+    ptrs.erase(ptrs.begin() + 1);
+    ptrs.insert(ptrs.begin(), std::make_unique<int>(100));
+    ptrs.resize(6);
+    for (const auto& p : ptrs) std::cout << (p ? *p : -1) << " ";
+    std::cout << "\n";
+    std::vector<std::deque<int>> dq;
+    dq.emplace_back(2, 1);
+    dq.emplace_back(1, 2);
+    dq.emplace_back(3, 3);
+    std::cout << dq.size() << dq[2].size() << "\n";
+    std::vector<Point> pts;
+    pts.emplace_back(1, 2);
+    pts.emplace_back(3, 4);
+    pts.insert(pts.begin(), Point(0, 0));
+    pts.erase(pts.begin() + 1);
+    for (const auto& p : pts) std::cout << p.x << p.y << " ";
+    std::cout << "\n";
+    std::vector<bool> flags(3);
+    flags.push_back(true);
+    std::cout << flags.size() << flags[3] << flags[0] << "\n";
+}
+)cpp");
+}
+
+TEST(is_nothrow_move_constructible) {
+    like_gpp("is_nothrow_move_constructible", R"cpp(#include <deque>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <type_traits>
+#include <vector>
+struct A { int x; };
+struct B { B(B&&) {} };
+struct C { C(C&&) noexcept {} };
+struct D { D(const D&) {} };
+struct E { std::string s; std::vector<int> v; };
+struct F { D d; };
+struct G { G(G&&) = default; std::string s; };
+struct H { H(H&&) noexcept(false) {} };
+struct I { I(I&&) = delete; };
+#define T(...) std::cout << #__VA_ARGS__ << " " << std::is_nothrow_move_constructible_v<__VA_ARGS__> << std::is_copy_constructible_v<__VA_ARGS__> << "\n";
+int main() {
+    T(int) T(int*) T(A) T(B) T(C) T(D) T(E) T(F) T(G) T(H) T(I) T(std::string) T(std::vector<int>) T(std::deque<int>)
+    T(std::map<int, int>) T(std::unique_ptr<int>) T(std::shared_ptr<int>) T(std::optional<std::string>) T(std::optional<D>)
+    T(std::pair<int, std::string>) T(std::pair<int, D>)
+}
+)cpp");
+}
+
 TEST(views_filter) {
     like_gpp("views_filter",
              R"cpp(#include <generator>

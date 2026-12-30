@@ -230,6 +230,9 @@ void Sema::add_builtins() {
         {"logf", {Type::of(Prim::Float)}, Type::of(Prim::Float), false},  // <random> (`std::log(float)`)
         {"sqrtf", {Type::of(Prim::Float)}, Type::of(Prim::Float), false},
         {"cpp_random_device", {}, Type::of(Prim::UInt), false},  // <random>
+        // storage without objects (`std::vector`: elements are constructed in it one by one)
+        {"cpp_raw_alloc", {Type::of(Prim::ULong)}, Type::ptr(Type::void_(), false), false},
+        {"cpp_raw_free", {Type::ptr(Type::void_(), false)}, Type::void_(), false},
         {"ceil", {d}, d, false},
         {"rand", {}, i, false},
         {"srand", {Type::of(Prim::UInt)}, Type::void_(), false},
@@ -1253,6 +1256,7 @@ void Sema::declare_ctor(ClassId id, const ast::CtorDecl& c, Access access) {
     f.self_class = id;
     f.span = c.span;
     f.is_explicit = c.is_explicit;
+    f.noexcept_spec = c.noexcept_spec;
     f.is_deleted = c.is_deleted;
     f.params = std::move(params);
     f.access = access;

@@ -444,8 +444,9 @@ int main() {
 `is_base_of`, `is_convertible`, `is_void`, `is_null_pointer`, `is_integral`, `is_floating_point`,
 `is_arithmetic`, `is_fundamental`, `is_scalar`, `is_object`, `is_signed`, `is_unsigned`,
 `is_array`, `is_pointer`, `is_reference`, `is_lvalue_reference`, `is_rvalue_reference`,
-`is_class`, `is_enum`, `is_polymorphic`, `is_abstract`, `is_trivially_copyable` and
-`is_default_constructible` (each with
+`is_class`, `is_enum`, `is_polymorphic`, `is_abstract`, `is_trivially_copyable`,
+`is_default_constructible`, `is_copy_constructible` and `is_nothrow_move_constructible` (as in
+g++: `noexcept` on a constructor counts, an implicit one is `noexcept` if its members' are) (each with
 `::value` and `_v`) and the type traits `remove_reference`, `remove_cv`, `remove_const`,
 `remove_volatile`, `remove_cvref`, `remove_pointer`, `remove_extent`, `add_pointer`,
 `add_lvalue_reference`, `add_rvalue_reference`, `add_const`, `decay`, `conditional`,
@@ -608,11 +609,17 @@ methods that are used.
   `string_view` (`std::string_view_literals`). Your own `operator""_x(const char*, size_t)`
   works for string literals as well.
 - `vector<T>`: `vector()`, `vector(n)`, `vector(n, value)`, brace lists (`{1, 2, 3}`),
-  `vector(first, last)` (iterators of another container or of a view), copy,
-  `push_back`/`pop_back`, `[]`, `front`/`back`, `size`/`empty`/`capacity`,
-  `reserve`/`resize`/`clear` (also of elements that can only be moved, `vector<unique_ptr<T>>`),
-  `begin`/`end` (pointers), `insert`/`erase` at a position, `erase(first, last)`, `swap`,
-  `==`/`!=`/`<`
+  `vector(first, last)` (iterators of another container or of a view), copy and move (also
+  assignment, and `= {…}`), `assign(n, value)`/`assign({…})`, `push_back`/`emplace_back`/
+  `pop_back`, `[]`, `front`/`back`, `data`, `size`/`empty`/`capacity`,
+  `reserve`/`resize`/`clear`/`shrink_to_fit`, `begin`/`end` (pointers), `insert`/`emplace`/`erase`
+  at a position, `erase(first, last)`, `swap`, `==`/`!=`/`<`. As in libstdc++, elements are
+  constructed in place only where there are elements, so `T` needs no default constructor and
+  no assignment operator unless a function that uses them is called (`vector<Named>` with only
+  `Named(const char*)` works, so does `vector<unique_ptr<T>>`). The capacity grows as in
+  libstdc++ (1, 2, 4, …), and constructions, copies, moves and destructions happen in the same
+  order as with g++: when the storage grows, the elements are moved if their move constructor
+  is `noexcept` (or implicit, and its members' are), and copied otherwise.
 - `initializer_list<T>`: for a brace list the compiler puts the elements into a hidden array
   that lives until the end of the full expression, as in C++
 - `ostringstream`, `istringstream`, `stringstream`: `<<` (everything that works on `std::cout`,
@@ -637,10 +644,7 @@ methods that are used.
   to `const void*`), locales (`L`). `stdout`/`stderr` are the streams of `std::cout` and
   `std::cerr`, so `print(stderr, …)` is tied to `cout` (with g++ only `std::cerr` is).
 
-Differences to the real library: the elements of a vector live in an array from `new T[n]`,
-so all `capacity()` slots hold constructed objects. `T` therefore needs a default constructor
-and an assignment operator, and constructors of the elements run at other moments than with
-g++ (the output of "noisy" constructors differs). Iterators are plain pointers.
+Differences to the real library: iterators of a vector are plain pointers, and `at` is missing.
 
 The library needed a few language features, which user code can use as well:
 
@@ -1324,7 +1328,9 @@ changed before a `longjmp`. Programs without `throw` and `try` get none of this.
   objects of the library (`std::cin`) exist only if they are used
 - placement `new (address) T(...)` and explicit destructor calls `x.~T()`
 - overloaded unary `*` and `->` (`operator->` is applied repeatedly, as in C++)
-- `noexcept` is accepted (and ignored), `override` on destructors
+- `noexcept` is accepted; a function that throws anyway is not terminated. On constructors
+  it decides `std::is_nothrow_move_constructible`, and so whether a growing `vector` moves or
+  copies its elements, as in g++. `override` on destructors
 - `std::exception_ptr`, `std::current_exception()`, `std::rethrow_exception(p)` (the same
   object again, also in another thread) and `std::make_exception_ptr(e)`: the exception's
   record of the run time counts its owners (atomically)

@@ -1,12 +1,13 @@
 // <vector> of cpp2c: `std::vector<T>`, written in the C++ subset that cpp2c itself
 // translates. Every element type gets its own instance: `vector<int>` becomes
-// `struct vector_i` with functions such as `vector_i_push_back`.
+// `struct _ZSt6vectorIiE` with functions such as `_ZNSt6vectorIiE9push_backERKi`.
 //
-// Difference to the standard library: the storage is an array from `new T[n]`, so all
-// `capacity()` slots hold constructed objects. `T` needs a default constructor and an
-// assignment operator; removed elements are overwritten with `T()` to free their resources.
-// Elements are moved where possible (`std::move`), so `vector<unique_ptr<T>>` works;
-// such a vector can be moved, but not copied.
+// As in libstdc++, the storage holds objects only where there are elements: they are
+// constructed in place (`new (p) T(...)`) and destroyed one by one, so `T` needs no default
+// constructor and no assignment unless a function that uses them is called. Growth, and the
+// order of constructions, moves and destructions, follow libstdc++ (GCC 16): the capacity
+// doubles (1, 2, 4, …); when the storage grows, elements are moved only if their move
+// constructor is `noexcept` (or they cannot be copied), otherwise copied.
 #pragma once
 
 #include <initializer_list>
@@ -19,8 +20,12 @@ public:
     using const_iterator = const T*;
 
     vector() : data_(nullptr), size_(0), cap_(0) {}
-    explicit vector(size_t n) : data_(nullptr), size_(0), cap_(0) { resize(n); }
-    vector(size_t n, const T& value) : data_(nullptr), size_(0), cap_(0) { resize(n, value); }
+    explicit vector(size_t n) : data_(alloc_(n)), size_(0), cap_(n) {
+        for (; size_ < n; ++size_) new (data_ + size_) T();
+    }
+    vector(size_t n, const T& value) : data_(alloc_(n)), size_(0), cap_(n) {
+        for (; size_ < n; ++size_) new (data_ + size_) T(value);
+    }
     /// the elements of `[first, last)`: iterators of another container or of a view
     /// (`std::vector<int> v(r.begin(), r.end())` of `r = ... | std::views::common`)
     template <typename It>
@@ -29,53 +34,73 @@ public:
             ++i;
         }
     vector(It first, It last) : data_(nullptr), size_(0), cap_(0) {
-        for (; first != last; ++first) push_back(*first);
+        if constexpr (__is_copy_constructible(It)) {  // can be gone through twice: storage at once
+            size_t n = 0;
+            for (It i = first; i != last; ++i) ++n;
+            data_ = alloc_(n);
+            cap_ = n;
+            for (; first != last; ++first) {
+                new (data_ + size_) T(*first);
+                ++size_;
+            }
+        } else {
+            for (; first != last; ++first) emplace_back(*first);
+        }
     }
-    vector(initializer_list<T> list) : data_(nullptr), size_(0), cap_(0) {
-        reserve(list.size());
-        for (const T& x : list) push_back(x);
+    vector(initializer_list<T> list) : data_(alloc_(list.size())), size_(0), cap_(list.size()) {
+        for (const T& x : list) {
+            new (data_ + size_) T(x);
+            ++size_;
+        }
     }
-    vector(const vector& other) : data_(nullptr), size_(0), cap_(0) {
-        reserve(other.size_);
-        for (size_t i = 0; i < other.size_; ++i) data_[i] = other.data_[i];
-        size_ = other.size_;
+    vector(const vector& other) : data_(alloc_(other.size_)), size_(0), cap_(other.size_) {
+        for (; size_ < other.size_; ++size_) new (data_ + size_) T(other.data_[size_]);
     }
-    vector(vector&& other) : data_(other.data_), size_(other.size_), cap_(other.cap_) {
+    vector(vector&& other) noexcept : data_(other.data_), size_(other.size_), cap_(other.cap_) {
         other.data_ = nullptr;
         other.size_ = 0;
         other.cap_ = 0;
     }
     ~vector() {
-        // as in libstdc++, the elements are destroyed from the first to the last
-        // (`delete[]` alone would destroy them backwards)
-        for (size_t i = 0; i < size_; ++i) data_[i] = T();
-        delete[] data_;
+        destroy_(data_, data_ + size_);  // as in libstdc++: from the first to the last
+        free_(data_);
     }
 
     vector& operator=(const vector& other) {
-        if (this != &other) {
-            if (other.size_ > cap_) {
-                delete[] data_;
-                data_ = new T[other.size_]();
-                cap_ = other.size_;
-            }
-            for (size_t i = 0; i < other.size_; ++i) data_[i] = other.data_[i];
-            for (size_t i = other.size_; i < size_; ++i) data_[i] = T();
-            size_ = other.size_;
-        }
+        if (this != &other) assign_copies_(other.data_, other.size_);
         return *this;
     }
     vector& operator=(vector&& other) {
         if (this != &other) {
-            delete[] data_;
+            T* old = data_;
+            size_t old_size = size_;
             data_ = other.data_;
             size_ = other.size_;
             cap_ = other.cap_;
             other.data_ = nullptr;
             other.size_ = 0;
             other.cap_ = 0;
+            destroy_(old, old + old_size);
+            free_(old);
         }
         return *this;
+    }
+    vector& operator=(initializer_list<T> list) {
+        assign_copies_(list.begin(), list.size());
+        return *this;
+    }
+    void assign(initializer_list<T> list) { assign_copies_(list.begin(), list.size()); }
+    void assign(size_t n, const T& value) {
+        if (n > cap_) {
+            vector tmp(n, value);
+            swap(tmp);
+        } else if (n > size_) {
+            for (size_t i = 0; i < size_; ++i) data_[i] = value;
+            for (; size_ < n; ++size_) new (data_ + size_) T(value);
+        } else {
+            for (size_t i = 0; i < n; ++i) data_[i] = value;
+            erase_at_end_(data_ + n);
+        }
     }
 
     size_t size() const { return size_; }
@@ -98,93 +123,143 @@ public:
 
     void reserve(size_t n) {
         if (n <= cap_) return;
-        T* bigger = new T[n]();
-        for (size_t i = 0; i < size_; ++i) bigger[i] = std::move(data_[i]);
-        delete[] data_;
+        T* bigger = alloc_(n);
+        relocate_(data_, data_ + size_, bigger);
+        destroy_moved_(data_, data_ + size_);
+        free_(data_);
         data_ = bigger;
         cap_ = n;
     }
-    // (without copies, also for elements that can only be moved: `vector<unique_ptr<T>>`)
+    void shrink_to_fit() {  // libstdc++: a new vector from this one (`move_if_noexcept`), then swapped
+        if (cap_ == size_) return;
+        T* exact = alloc_(size_);
+        move_if_noexcept_(data_, data_ + size_, exact);
+        destroy_(data_, data_ + size_);
+        free_(data_);
+        data_ = exact;
+        cap_ = size_;
+    }
     void resize(size_t n) {
-        if (n > cap_) reserve(n);
-        for (size_t i = size_; i < n; ++i) data_[i] = T();
-        for (size_t i = n; i < size_; ++i) data_[i] = T();
-        size_ = n;
+        if (n > size_) {
+            size_t more = n - size_;
+            if (cap_ - size_ >= more) {
+                for (; size_ < n; ++size_) new (data_ + size_) T();
+            } else {
+                size_t len = new_len_(more);
+                T* bigger = alloc_(len);
+                for (size_t i = size_; i < n; ++i) new (bigger + i) T();
+                relocate_(data_, data_ + size_, bigger);
+                destroy_moved_(data_, data_ + size_);
+                replace_(bigger, n, len);
+            }
+        } else if (n < size_) {
+            erase_at_end_(data_ + n);
+        }
     }
     void resize(size_t n, const T& value) {
-        if (n > cap_) reserve(n);
-        for (size_t i = size_; i < n; ++i) data_[i] = value;
-        for (size_t i = n; i < size_; ++i) data_[i] = T();
-        size_ = n;
+        if (n > size_) {
+            size_t more = n - size_;
+            if (cap_ - size_ >= more) {
+                for (; size_ < n; ++size_) new (data_ + size_) T(value);
+            } else {
+                size_t len = new_len_(more);
+                T* bigger = alloc_(len);
+                for (size_t i = size_; i < n; ++i) new (bigger + i) T(value);
+                move_if_noexcept_(data_, data_ + size_, bigger);
+                destroy_(data_, data_ + size_);
+                replace_(bigger, n, len);
+            }
+        } else if (n < size_) {
+            erase_at_end_(data_ + n);
+        }
     }
-    void clear() {
-        for (size_t i = 0; i < size_; ++i) data_[i] = T();
-        size_ = 0;
-    }
+    void clear() { erase_at_end_(data_); }
 
     void push_back(const T& value) {
-        if (size_ == cap_) {
-            // `value` may be an element of this vector: copy it before the old array is freed
-            size_t n = cap_ == 0 ? 4 : 2 * cap_;
-            T* bigger = new T[n]();
-            for (size_t i = 0; i < size_; ++i) bigger[i] = std::move(data_[i]);
-            bigger[size_] = value;
-            delete[] data_;
-            data_ = bigger;
-            cap_ = n;
+        if (size_ != cap_) {
+            new (data_ + size_) T(value);
+            ++size_;
         } else {
-            data_[size_] = value;
+            realloc_insert_(size_, value);
         }
-        ++size_;
     }
-    void push_back(T&& value) {
-        T moved = std::move(value);  // `value` may be an element of this vector
-        if (size_ == cap_) reserve(cap_ == 0 ? 4 : 2 * cap_);
-        data_[size_] = std::move(moved);
-        ++size_;
-    }
+    void push_back(T&& value) { emplace_back(std::move(value)); }
     template <typename... Args>
     T& emplace_back(Args&&... args) {
-        push_back(T(std::forward<Args>(args)...));
+        if (size_ != cap_) {
+            new (data_ + size_) T(std::forward<Args>(args)...);
+            ++size_;
+        } else {
+            realloc_insert_(size_, std::forward<Args>(args)...);
+        }
         return data_[size_ - 1];
     }
     void pop_back() {
         --size_;
-        data_[size_] = T();
+        data_[size_].~T();
     }
 
     /// Inserts `value` before `pos`; returns a pointer to the new element.
-    T* insert(T* pos, const T& value) {
+    T* insert(const T* pos, const T& value) {
         size_t at = pos - data_;
-        T copy = value;  // `value` may be an element of this vector
-        push_back(T());
-        for (size_t i = size_ - 1; i > at; --i) data_[i] = std::move(data_[i - 1]);
-        data_[at] = std::move(copy);
+        if (size_ != cap_) {
+            if (at == size_) {
+                new (data_ + size_) T(value);
+                ++size_;
+            } else {
+                T copy(value);  // `value` may be an element of this vector
+                insert_aux_(at, std::move(copy));
+            }
+        } else {
+            realloc_insert_(at, value);
+        }
         return data_ + at;
     }
-    T* insert(T* pos, T&& value) {
+    T* insert(const T* pos, T&& value) {
         size_t at = pos - data_;
-        T moved = std::move(value);
-        push_back(T());
-        for (size_t i = size_ - 1; i > at; --i) data_[i] = std::move(data_[i - 1]);
-        data_[at] = std::move(moved);
+        if (size_ != cap_) {
+            if (at == size_) {
+                new (data_ + size_) T(std::move(value));
+                ++size_;
+            } else {
+                insert_aux_(at, std::move(value));
+            }
+        } else {
+            realloc_insert_(at, std::move(value));
+        }
+        return data_ + at;
+    }
+    /// Constructs an element from `args` before `pos`; returns a pointer to it.
+    template <typename... Args>
+    T* emplace(const T* pos, Args&&... args) {
+        size_t at = pos - data_;
+        if (size_ != cap_) {
+            if (at == size_) {
+                new (data_ + size_) T(std::forward<Args>(args)...);
+                ++size_;
+            } else {
+                T tmp(std::forward<Args>(args)...);  // `args` may refer to an element of this vector
+                insert_aux_(at, std::move(tmp));
+            }
+        } else {
+            realloc_insert_(at, std::forward<Args>(args)...);
+        }
         return data_ + at;
     }
     /// Removes the element at `pos`; returns a pointer to the element after it.
-    T* erase(T* pos) {
+    T* erase(const T* pos) {
         size_t at = pos - data_;
         for (size_t i = at; i + 1 < size_; ++i) data_[i] = std::move(data_[i + 1]);
         pop_back();
         return data_ + at;
     }
     /// Removes `[first, last)`; returns a pointer to the element after them.
-    T* erase(T* first, T* last) {
+    T* erase(const T* first, const T* last) {
         size_t at = first - data_;
         size_t n = last - first;
-        if (n == 0) return first;
+        if (n == 0) return data_ + at;
         for (size_t i = at; i + n < size_; ++i) data_[i] = std::move(data_[i + n]);
-        for (size_t i = size_ - n; i < size_; ++i) data_[i] = T();  // as libstdc++: from the front
-        size_ -= n;
+        erase_at_end_(data_ + (size_ - n));
         return data_ + at;
     }
 
@@ -204,6 +279,86 @@ private:
     T* data_;
     size_t size_;
     size_t cap_;
+
+    static T* alloc_(size_t n) { return n == 0 ? nullptr : static_cast<T*>(cpp_raw_alloc(sizeof(T) * n)); }
+    static void free_(T* p) {
+        if (p) cpp_raw_free(p);
+    }
+    static void destroy_(T* first, T* last) {
+        for (; first != last; ++first) first->~T();
+    }
+    /// libstdc++'s new capacity for `n` more elements: doubled, at least `size() + n`
+    size_t new_len_(size_t n) const { return size_ + (size_ > n ? size_ : n); }
+    void replace_(T* storage, size_t size, size_t cap) {
+        free_(data_);
+        data_ = storage;
+        size_ = size;
+        cap_ = cap;
+    }
+    void erase_at_end_(T* pos) {
+        destroy_(pos, data_ + size_);
+        size_ = pos - data_;
+    }
+    /// Into new storage, as libstdc++ does when it grows: with a `noexcept` move constructor each
+    /// element is moved and destroyed at once; otherwise copied (moved if it cannot be copied),
+    /// and `destroy_moved_` destroys the old elements afterwards.
+    static void relocate_(T* first, T* last, T* out) {
+        if constexpr (__is_nothrow_move_constructible(T)) {
+            for (; first != last; ++first) {
+                new (out) T(std::move(*first));
+                first->~T();
+                ++out;
+            }
+        } else {
+            move_if_noexcept_(first, last, out);
+        }
+    }
+    static void destroy_moved_(T* first, T* last) {
+        if constexpr (!__is_nothrow_move_constructible(T)) destroy_(first, last);
+    }
+    /// `std::move_if_noexcept` for each element; the old ones stay
+    static void move_if_noexcept_(T* first, T* last, T* out) {
+        for (; first != last; ++first) {
+            if constexpr (__is_nothrow_move_constructible(T) || !__is_copy_constructible(T))
+                new (out) T(std::move(*first));
+            else
+                new (out) T(*first);
+            ++out;
+        }
+    }
+    /// copy assignment from `n` elements at `src` (also of an `initializer_list`)
+    void assign_copies_(const T* src, size_t n) {
+        if (n > cap_) {
+            T* tmp = alloc_(n);
+            for (size_t i = 0; i < n; ++i) new (tmp + i) T(src[i]);
+            destroy_(data_, data_ + size_);
+            replace_(tmp, n, n);
+        } else if (size_ >= n) {
+            for (size_t i = 0; i < n; ++i) data_[i] = src[i];
+            erase_at_end_(data_ + n);
+        } else {
+            for (size_t i = 0; i < size_; ++i) data_[i] = src[i];
+            for (; size_ < n; ++size_) new (data_ + size_) T(src[size_]);
+        }
+    }
+    /// room for one more: the last element moves into it, the others one place back, `x` to `at`
+    void insert_aux_(size_t at, T&& x) {
+        new (data_ + size_) T(std::move(data_[size_ - 1]));
+        ++size_;
+        for (size_t i = size_ - 2; i > at; --i) data_[i] = std::move(data_[i - 1]);
+        data_[at] = std::move(x);
+    }
+    /// no room: new storage with the new element constructed first, then the old ones
+    template <typename... Args>
+    void realloc_insert_(size_t at, Args&&... args) {
+        size_t len = new_len_(1);
+        T* bigger = alloc_(len);
+        new (bigger + at) T(std::forward<Args>(args)...);
+        relocate_(data_, data_ + at, bigger);
+        relocate_(data_ + at, data_ + size_, bigger + at + 1);
+        destroy_moved_(data_, data_ + size_);
+        replace_(bigger, size_ + 1, len);
+    }
 };
 
 /// C++20 `std::erase_if(v, pred)`: removes the elements for which `pred` is true (as

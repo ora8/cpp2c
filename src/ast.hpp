@@ -363,6 +363,7 @@ struct CtorDecl {
     std::unique_ptr<Block> body;
     bool is_default = false;
     bool is_explicit = false;  // `explicit`: no implicit conversion through this constructor
+    int8_t noexcept_spec = -1;  // -1 none, 1 `noexcept` (`noexcept(true)`), 0 `noexcept(false)`, 2 other
     bool is_deleted = false;   // `= delete`
     ExprP constraint;          // constructor template: its constraints
     Span span;
