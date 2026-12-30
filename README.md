@@ -413,7 +413,14 @@ A constrained pack (`template <Concept... Ts>`, `Concept auto... xs`) requires t
 each element. A trailing `requires` may use the function's parameters. Lambdas take
 constraints like function templates (`[]<Concept T>`, `Concept auto`, `requires`).
 
-Not supported: `decltype(auto)`, constraints on non-template members of class templates
+`decltype(auto)` as the return type or for a variable deduces the type as `decltype` of the
+returned expression or the initializer: a reference for `return v[0];`, `return get_ref();` and
+`return (x);`, a value for `return x + 1;`. `std::declval<T>()` (`<utility>`, `<type_traits>`)
+is a `T&&` in unevaluated operands (`decltype(std::declval<A>().f())`).
+
+Not supported: `decltype(auto)` returning an rvalue reference (`return std::move(x);`),
+`std::declval` in alias templates (`template <typename T> using R = decltype(std::declval<T>().f());`;
+in a class template it works), constraints on non-template members of class templates
 (`void f() requires C<T>` is accepted there, but not checked).
 
 ### `<type_traits>`, variable templates and `std::boolalpha`
@@ -576,7 +583,8 @@ like user code: `vector<int>` becomes `struct _ZSt6vectorIiE` with functions suc
 `_ZNSt6vectorIiE9push_backERKi` (`std::vector<int>::push_back(const int&)`), and only the
 methods that are used.
 
-- `string`: construction from `const char*`, from characters in braces (`std::string{a, b}`,
+- `string`: construction from `const char*`, from a literal with the suffix `s` (`"abc"s`, with
+  `using namespace std::literals;` or `std::string_literals`; it may contain `\0`), from characters in braces (`std::string{a, b}`,
   as in C++ not `string(n, c)`), from two iterators (`std::string(first, last)`,
   also of a `list<char>` or a part of `views::split`), copy, `+`, `+=`, `==`/`!=`/`<`/…, also with
   `const char*`, `size`/`length`/`empty`, `[]`, `c_str`, `push_back`/`pop_back`, `substr`,
@@ -596,7 +604,9 @@ methods that are used.
   `find_first_not_of`/`find_last_not_of`, `string_view::npos`, `==`/`!=`/`<`/… (also with a
   `string` or `const char*` on either side), `<<`, `std::format`, and `hash` (the same value as
   for the equal `string`, so `unordered_map<string_view, int>` works). `std::string(sv)` is
-  explicit, as in C++; `s += sv` and `s.append(sv)` append a view. No `""sv` literals.
+  explicit, as in C++; `s += sv` and `s.append(sv)` append a view. `"abc"sv` is a
+  `string_view` (`std::string_view_literals`). Your own `operator""_x(const char*, size_t)`
+  works for string literals as well.
 - `vector<T>`: `vector()`, `vector(n)`, `vector(n, value)`, brace lists (`{1, 2, 3}`),
   `vector(first, last)` (iterators of another container or of a view), copy,
   `push_back`/`pop_back`, `[]`, `front`/`back`, `size`/`empty`/`capacity`,
@@ -959,7 +969,8 @@ std::ranges::sort(v);
 - `<numeric>`: `accumulate`, `reduce`, `transform_reduce`, `inner_product`, `partial_sum`,
   `inclusive_scan`, `exclusive_scan`, `adjacent_difference`, `iota`, `gcd`, `lcm`, `midpoint`.
 - `<iterator>`: `distance`, `advance`, `next`, `prev`, `iter_swap`, `back_inserter`,
-  `front_inserter`, `inserter`, and `std::begin`/`end`/`cbegin`/`cend`/`size`/`ssize`/
+  `front_inserter`, `inserter`, `ostream_iterator` (`std::copy(v.begin(), v.end(),
+  std::ostream_iterator<int>(std::cout, " "))`), and `std::begin`/`end`/`cbegin`/`cend`/`size`/`ssize`/
   `empty`/`data` of containers and arrays.
 - C++20 `std::erase(v, x)` and `std::erase_if(v, pred)` for `vector` and `string`.
 
@@ -1563,6 +1574,13 @@ for (typename List<T>::Iterator it = l.begin(); it.valid(); it.advance()) …
   `<cmath>`/`<cstdlib>`
 - an enum with a fixed underlying type (`enum class E`, `enum E : unsigned char`) from an
   integer in braces (C++17: `E e{3};`, `std::byte b{0x3c};`)
+- enums in namespaces, classes, functions and class templates (`Box<int>::State::Full`), and
+  declared before their values (`enum class Level : int;`). cpp2c declares the enums of a
+  function in the enclosing namespace or class, so two functions cannot have enums of the same
+  name; an enum of a class template is the same in all instances (`Box<int>::State` is
+  `Box<double>::State`), so its values cannot depend on the template's parameters
+- `nullptr` for a deduced parameter (`T = std::nullptr_t`: `make_unique<Node>(1, nullptr)`,
+  `emplace_back(nullptr)`), and variables of type `std::nullptr_t`
 - `using namespace std;` and `std::` are accepted
 
 ## How things are translated
@@ -1709,14 +1727,13 @@ Not supported: the standard library apart from `<string>`, `<vector>`, `<initial
 `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
 `<list>`, `<map>`, `<mdspan>`, `<mutex>`, `<set>`, `<shared_mutex>`, `<unordered_map>`, `<unordered_set>`, `<queue>`, `<ranges>` (only `views::iota`, `views::filter`, `views::transform`, `views::take`, `views::drop`, `views::reverse`, `views::enumerate`, `views::zip`, `views::zip_transform`, `views::chunk`, `views::slide`, `views::join`, `views::split`, `views::stride`, `views::adjacent<N>`, `views::pairwise`, `views::adjacent_transform<N>`, `views::pairwise_transform`, `views::cartesian_product`, `views::chunk_by`, `views::as_rvalue`, `views::as_const`, `views::elements<N>`, `views::keys`, `views::values`, `views::common`, `views::take_while`, `views::drop_while`, `views::counted`, `views::istream<T>`, `views::repeat`, `views::concat` (C++26), `views::cache_latest` (C++26), `views::as_input` (C++26), `ranges::less` etc. and `elements_of`), `<ratio>`, `<semaphore>`, `<stack>`, `<span>`,
 `<stop_token>`, `<string_view>`, `<syncstream>`, `<thread>`, `<tuple>` and `<variant>` (no views, …),
-`std::ostream_iterator`, the parallel algorithms (execution policies), `std::invoke` with
+`std::istream_iterator`, the parallel algorithms (execution policies), `std::invoke` with
 `std::reference_wrapper` or a smart pointer as the object, the calendar and time zones of `<chrono>`,
 `thread_local` objects (classes) and `thread_local` with an initializer that is not constant,
 conversion of `std::reference_wrapper` to `T&` (use `get()`; thread arguments are unwrapped),
 `std::atomic<T>` and `atomic_ref<T>` for classes, `wait`/`notify` of atomics other than by spinning,
 static local objects are not initialized thread-safely,
 `long double` (only as the parameter of a literal operator, where it is `double`),
-string literals with a suffix (`"abc"s`),
 `forward_as_tuple`, deduction from constructor templates (`std::tuple t;` for `tuple<>`),
 `visit` with more than three variants, `using` of a field of a base, inherited constructor
 templates, a pointer to a method of a base that is not at the start converted to one of the
@@ -1731,8 +1748,7 @@ specializations, several packs in one function template, the general comma opera
 replaced by the compiler), specializations of member templates,
 methods of nested classes of a class template outside the class,
 virtual inheritance (a base shared by several paths),
-`decltype(auto)`, enums inside functions or
-class templates, forward-declared enums, the limits of exceptions and move semantics listed above,
+the limits of exceptions and move semantics listed above,
 several conversion operators in one class (apart from `operator bool`), conversion operators to
 classes and references, pointers to arrays (references to arrays
 are supported), structured bindings of

@@ -812,7 +812,8 @@ TExprP Sema::convert(const TExprP& e, const Type& to, Span span) {
         return e;
     }
     if (to.is_prim(Prim::Bool) && (et.is(TypeKind::Ptr) || et.is(TypeKind::Array))) return e;
-    if (to.is(TypeKind::Ptr) && et.is(TypeKind::NullPtr)) return mk_text(TKind::Lit, "NULL", to);
+    if (to.is(TypeKind::Ptr) && et.is(TypeKind::NullPtr))
+        return null_value(e, mk_text(TKind::Lit, "NULL", to));
     if (is_overload_set(e)) {
         if (to.is_fn_ptr())
             if (auto f = pick_overload(e, to.elem())) return function_pointer(*f, span);
@@ -1753,6 +1754,9 @@ TExprP Sema::expr_scoped(const ast::Expr& e) {
     for (ClassId c : self_and_bases(cid))  // `Shape::Circle` (unscoped enum in a class)
         if (auto it = enum_consts_.find(classes_[c].key + "::" + e.s2); it != enum_consts_.end())
             return mk_text(TKind::Lit, std::to_string(it->second.value), it->second.ty);
+    if (e.type().kind == ast::AType::TemplateId)  // `Box<int>::capacity`: of an enum of the class template
+        if (auto it = enum_consts_.find(e.type().name + "::" + e.s2); it != enum_consts_.end())
+            return mk_text(TKind::Lit, std::to_string(it->second.value), it->second.ty);
     ClassId owner;
     StaticInfo st;
     if (!find_static(cid, e.s2, owner, st)) {
@@ -2260,7 +2264,13 @@ TExprP Sema::field_access(const TExprP& obj, const std::string& name, Span span)
         require_defined(owner, st, span);
         auto v = mk_lv(TKind::Var, st.ty, st.konst);
         v->s = st.c_name;
-        return v;
+        // `obj.count`: the object is evaluated too (and a local variable counts as used)
+        auto c = mk(TKind::Comma, v->ty);
+        c->a = obj;
+        c->b = v;
+        c->lvalue = true;
+        c->konst = v->konst;
+        return c;
     }
     if (find_methods(cls, name)) fail("method `" + name + "` must be called", span);
     fail("`" + classes_[cls].name + "` has no member `" + name + "`", span);

@@ -280,3 +280,10 @@ T __declval() {
     remove_reference_t<T>* p = nullptr;
     return *p;
 }
+
+/// `std::declval<T>()`: only in unevaluated operands (`decltype(std::declval<A>().f())`)
+template <typename T>
+add_rvalue_reference_t<T> declval() {
+    remove_reference_t<T>* p = nullptr;
+    return static_cast<add_rvalue_reference_t<T>>(*p);
+}

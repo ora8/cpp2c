@@ -596,8 +596,13 @@ void Sema::stmt_return(const ast::Stmt& s, std::vector<TStmt>& out) {
         TExprP probe = expr(*s.e);
         Type t = probe->ty;
         if (t.is(TypeKind::Array)) t = Type::ptr(t.elem(), probe->konst);
-        if (t.is(TypeKind::NullPtr) || t.is(TypeKind::Ostream)) fail("return type cannot be deduced", s.span);
-        if (cx_.auto_ref) {  // `auto&`, `const auto&`: a reference to the object of the first `return`
+        if (t.is(TypeKind::Ostream)) fail("return type cannot be deduced", s.span);
+        if (cx_.auto_ref == 3) {  // `decltype(auto)`: as `decltype(e)` (`T&` for `return v[0];`)
+            t = decltype_of(*s.e, s.flag, s.span);
+            if (t.is(TypeKind::Ref) && !t.rvalue) probe->konst = probe->konst || t.konst;
+            if (t.is(TypeKind::Ref) && t.rvalue)
+                fail("`decltype(auto)` returning `" + type_name(t) + "` is not supported", s.span);
+        } else if (cx_.auto_ref) {  // `auto&`, `const auto&`: a reference to the object of the first `return`
             t = probe->ty;
             if (t.is(TypeKind::Ref)) {
                 bool k = t.konst;
@@ -895,6 +900,16 @@ void Sema::var_decl_one(const ast::VarDecl& d, std::vector<TStmt>& out) {
         fail(std::string(what) + " needs exactly one initializer", span);
     };
     bool auto_ptr = d.ty.kind == ast::AType::Ptr && d.ty.inner && d.ty.inner->kind == ast::AType::Auto;
+    if (d.ty.kind == ast::AType::Auto && d.ty.paren) {  // `decltype(auto) r = v[0];`: as `decltype(v[0])`
+        const ast::Expr& e = single("`decltype(auto)`");
+        Type t = decltype_of(e, false, span);
+        if (t.is(TypeKind::Ref)) {
+            if (!d.aligns.empty()) fail("`alignas` cannot be applied to a reference", span);
+            TExprP v = expr(e);
+            bind_ref(d.name, v->ty, t.konst || v->konst, v, span, span, out, t.rvalue);
+            return;
+        }
+    }
     if (d.ty.kind == ast::AType::Auto || auto_ptr) {  // `auto x = v;`, `auto* p = v;`
         TExprP v = expr(single("`auto`"));
         if (!d.bindings.empty()) no_array_binding(v, span);
@@ -911,7 +926,7 @@ void Sema::var_decl_one(const ast::VarDecl& d, std::vector<TStmt>& out) {
                      classes_[v->ty.cls].name + "::*p)(int) = &" + classes_[v->ty.cls].name + "::" + v->s +
                      ";`)",
                  span);
-        if (ty.is_void() || ty.is(TypeKind::NullPtr) || ty.is(TypeKind::Ostream)) {
+        if (ty.is_void() || ty.is(TypeKind::Ostream)) {
             fail("type cannot be deduced here", span);
         }
         if (ty.is(TypeKind::Array)) ty = Type::ptr(ty.elem(), v->konst);
@@ -946,7 +961,7 @@ void Sema::var_decl_one(const ast::VarDecl& d, std::vector<TStmt>& out) {
         ref_decl(d, ty.elem(), ty.konst, out, ty.rvalue);
         return;
     }
-    if (ty.is_void() || ty.is(TypeKind::Ostream) || ty.is(TypeKind::NullPtr)) {
+    if (ty.is_void() || ty.is(TypeKind::Ostream)) {
         fail("variable of type `" + type_name(ty) + "` is not allowed", span);
     }
     if (ty.is_class()) {

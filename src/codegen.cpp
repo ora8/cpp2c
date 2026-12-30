@@ -2716,12 +2716,16 @@ private:
         // left part as a separate statement (C evaluates `a, b` in order as well)
         std::string a = expr(e->a);
         if (has_effect(e->a) && !a.empty()) {
-            if (e->a->ty.is_void() || e->a->kind == TKind::Call || e->a->kind == TKind::VCall ||
-                e->a->kind == TKind::Assign) {
+            bool name_only = std::all_of(
+                a.begin(), a.end(), [](char ch) { return std::isalnum((unsigned char)ch) || ch == '_'; });
+            if (!name_only && (e->a->ty.is_void() || e->a->kind == TKind::Call ||
+                               e->a->kind == TKind::VCall || e->a->kind == TKind::Assign)) {
                 line(strip_parens(a) + ";");
             } else {
                 line("(void)" + a + ";");
             }
+        } else if (!a.empty()) {
+            line("(void)" + a + ";");  // `k.count` of a static `count`: `k` stays used
         }
         return expr(e->b);
     }

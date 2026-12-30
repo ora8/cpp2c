@@ -407,3 +407,12 @@ template <>
 struct __is_fast_hash<hash<string>> {
     static constexpr bool value = false;
 };
+
+/// `using namespace std::string_literals;`: `"abc"s` is a `std::string`
+inline namespace literals {
+inline namespace string_literals {
+inline string operator""s(const char* s, size_t n) {
+    return string(s, n);
+}
+}  // namespace string_literals
+}  // namespace literals

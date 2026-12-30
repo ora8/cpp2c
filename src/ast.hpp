@@ -411,6 +411,7 @@ struct EnumDecl {
     std::optional<AType> underlying;
     std::vector<std::pair<std::string, ref_count_ptr<const Expr>>> items;  // value may be missing
     Span span;
+    bool opaque = false;  // only declared: `enum class E : int;` (its values may follow later)
 };
 
 struct Member {

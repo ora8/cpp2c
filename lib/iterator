@@ -81,6 +81,28 @@ back_insert_iterator<C> back_inserter(C& c) {
     return back_insert_iterator<C>(c);
 }
 
+/// `*it = v` writes `v` to the stream, followed by the delimiter (if any)
+template <typename T>
+class ostream_iterator {
+public:
+    using value_type = void;
+    using difference_type = long;
+    ostream_iterator(ostream& os) : os_(os), delim_(nullptr) {}
+    ostream_iterator(ostream& os, const char* delim) : os_(os), delim_(delim) {}
+    ostream_iterator& operator=(const T& v) {
+        os_ << v;
+        if (delim_) os_ << delim_;
+        return *this;
+    }
+    ostream_iterator& operator*() { return *this; }
+    ostream_iterator& operator++() { return *this; }
+    ostream_iterator& operator++(int) { return *this; }
+
+private:
+    ostream& os_;
+    const char* delim_;
+};
+
 /// `*it = v` inserts `v` at the front (`push_front`)
 template <typename C>
 class front_insert_iterator {

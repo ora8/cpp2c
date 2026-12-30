@@ -176,6 +176,13 @@ public:
                     // Without escapes the bytes appear verbatim in the source: a view is enough then.
                     std::string_view inner = src_.substr(open + 1, pos_ - open - 2);
                     t.text = inner == bytes ? inner : store_.keep(std::move(bytes));
+                    // `"abc"s`, `"abc"sv`: a call of `operator""s` (also `operator""_x` declared)
+                    if (is_alpha(peek()) || peek() == '_') {
+                        size_t n = 0;
+                        while (is_alnum(peek(n)) || peek(n) == '_') ++n;
+                        t.udl = src_.substr(pos_, n);
+                        for (size_t i = 0; i < n; ++i) bump();
+                    }
                 } else if (c == '\'') {
                     std::string bytes = quoted('\'');
                     if (bytes.size() != 1) fail("character literal must contain exactly one byte", span);

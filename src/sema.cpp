@@ -379,6 +379,11 @@ void Sema::note_unevaluated(const ast::Stmt& s) {
 }
 
 Type Sema::decltype_type(const ast::AType& t, Span span) {
+    return decltype_of(*t.len_expr, t.paren, span);
+}
+
+/// `decltype(e)` (`paren`: `decltype((e))`); also for `decltype(auto)`
+Type Sema::decltype_of(const ast::Expr& e, bool paren, Span span) {
     // tentative: the expression is not evaluated, its code is not used
     Ctx saved = cx_;
     struct Restore {
@@ -386,8 +391,7 @@ Type Sema::decltype_type(const ast::AType& t, Span span) {
         Ctx& saved;
         ~Restore() { ref = std::move(saved); }
     } restore{cx_, saved};
-    const ast::Expr& e = *t.len_expr;
-    if (!t.paren && e.kind == ast::EK::Name && !e.has_targs) {  // `decltype(x)`: the declared type
+    if (!paren && e.kind == ast::EK::Name && !e.has_targs) {  // `decltype(x)`: the declared type
         if (const Local* l = lookup_local(e.s1)) {
             unevaluated_names_.insert(l->c_name);
             if (l->is_rref) return Type::rref(l->ty, l->konst);
@@ -398,7 +402,7 @@ Type Sema::decltype_type(const ast::AType& t, Span span) {
     note_unevaluated(e);  // the names it uses are not evaluated: in C they may become unused
     TExprP v = expr(e);
     if (v->ty.is(TypeKind::Ostream)) return v->ty;
-    if (!t.paren && (e.kind == ast::EK::Name || e.kind == ast::EK::Member)) return v->ty;
+    if (!paren && (e.kind == ast::EK::Name || e.kind == ast::EK::Member)) return v->ty;
     if (v->xvalue) return Type::rref(v->ty, v->konst);
     if (v->lvalue) return Type::ref(v->ty, v->konst);
     (void)span;

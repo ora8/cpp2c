@@ -565,6 +565,16 @@ std::optional<FnId> Sema::pick_method(const TExprP& set, const Type& to) const {
     return std::nullopt;
 }
 
+/// `lit` (a null pointer) for `e` of type `std::nullptr_t`: a variable of that type is still
+/// evaluated (`int* p = z;`)
+TExprP Sema::null_value(const TExprP& e, TExprP lit) const {
+    if (e->kind == TKind::Lit) return lit;
+    auto c = mk(TKind::Comma, lit->ty);
+    c->a = e;
+    c->b = lit;
+    return c;
+}
+
 TExprP Sema::null_member(const Type& t) const {
     return mk_text(TKind::Lit, t.is_method_ptr() ? "NULL" : "((intptr_t)0)", t);
 }
@@ -581,7 +591,7 @@ std::optional<int> Sema::member_rank(const TExprP& e, const Type& to) const {
 }
 
 TExprP Sema::member_convert(const TExprP& e, const Type& to, Span span) {
-    if (e->ty.is(TypeKind::NullPtr)) return null_member(to);
+    if (e->ty.is(TypeKind::NullPtr)) return null_value(e, null_member(to));
     if (is_method_set(e)) {
         if (auto m = pick_method(e, to)) return method_pointer(*m, span);
         fail(

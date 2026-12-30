@@ -257,7 +257,24 @@ public:
     const Diagnostics& diagnostics() const { return diag_; }
 
 private:
+    /// an item of the program; the enums of its functions and class templates before it
     void top_item(Program& prog) {
+        size_t from = prog.items.size();
+        top_item_here(prog);
+        if (local_enums_.empty()) return;
+        std::vector<Item> enums;
+        for (auto& d : local_enums_) {
+            Item it;
+            it.kind = IK::Enum;
+            it.span = d->span;
+            it.enm = d;
+            enums.push_back(std::move(it));
+        }
+        local_enums_.clear();
+        prog.items.insert(prog.items.begin() + static_cast<long>(from),
+                          std::make_move_iterator(enums.begin()), std::make_move_iterator(enums.end()));
+    }
+    void top_item_here(Program& prog) {
         if (int tu = tu_of(span()); tu > 0) tu_ = tu;
         if (peek().is_ident("extern") &&
             peek(1).kind == TokKind::Str) {  // `extern "C"`: linkage is irrelevant here
@@ -300,11 +317,23 @@ private:
             bump();
             return namespace_def(prog, true);
         }
-        if (peek().is_ident("enum") && !is_enum(peek(1))) {
+        if (at_enum_def()) {
             Item it;
             it.kind = IK::Enum;
             it.span = span();
             it.enm = enum_decl();
+            if (it.enm->opaque) {  // its values come later: they take the declaration's place
+                if (declared_enums_.count(it.enm->name) && !opaque_enums_.count(it.enm->name)) {
+                    opaque_enums_[it.enm->name] = prog.items.size();
+                    prog.items.push_back(std::move(it));
+                }
+                return;
+            }
+            if (auto o = opaque_enums_.find(it.enm->name); o != opaque_enums_.end()) {
+                prog.items[o->second].enm = it.enm;
+                opaque_enums_.erase(o);
+                return;
+            }
             prog.items.push_back(std::move(it));
             return;
         }
@@ -416,6 +445,9 @@ private:
 
     std::vector<Token> toks_;
     size_t pos_ = 0;
+    std::vector<ref_count_ptr<const EnumDecl>> local_enums_;  // of functions and class templates
+    std::set<std::string> declared_enums_;                    // `enum class E : int;`, not yet defined
+    std::map<std::string, size_t> opaque_enums_;              // … and where in the program
     // Hash sets: for large files with thousands of classes the lookup would otherwise be expensive
     // (every identifier is looked up). The order is not needed anywhere.
     // Transparent hash function: look up directly with a token's string_view,
@@ -454,19 +486,27 @@ private:
         return resolve(n, [&](const std::string& q) { return enums_.count(q) > 0; });
     }
     bool is_enum(const Token& t) const { return t.is_ident() && enum_name(t.text).has_value(); }
+    /// `enum [class] [Name] [: type] {` or `;`: a definition or declaration (not `enum Color c;`)
+    bool at_enum_def() const {
+        if (!peek().is_ident("enum")) return false;
+        size_t k = 1;
+        if (peek(k).is_kw(Kw::Class) || peek(k).is_kw(Kw::Struct)) return true;
+        if (peek(k).is_ident()) ++k;
+        return peek(k).is_p(P::LBrace) || peek(k).is_p(P::Colon) || (k == 2 && peek(k).is_p(P::Semi));
+    }
 
-    /// `enum [class] [Name] [: type] { A, B = v, ... };`
-    ref_count_ptr<const EnumDecl> enum_decl() {
+    /// `enum [class] [Name] [: type] { A, B = v, ... };` (null: only declared, `enum class E : int;`)
+    /// `where`: "" outside functions and class templates, else what the enum is in (for messages)
+    ref_count_ptr<const EnumDecl> enum_decl(const char* where = "") {
         EnumDecl d;
         d.span = span();
         bump();  // enum
         d.scoped = eat_kw(Kw::Class) || eat_kw(Kw::Struct);
         d.scope = class_scope_.empty() ? cur_ns() : class_scope_.back();
+        std::string n;
         if (peek().is_ident()) {
-            std::string n = ident();
+            n = ident();
             d.name = d.scope.empty() ? n : d.scope + "::" + n;
-            if (enums_.count(d.name)) fail("enum `" + n + "` is defined more than once", d.span);
-            enums_.insert(d.name);
         } else if (d.scoped) {
             error("`enum class` needs a name");
         }
@@ -477,13 +517,50 @@ private:
                 fail("the underlying type of an enum must be an integer type", sp);
             d.underlying = u;
         }
-        if (at(P::Semi)) error("forward declarations of enums are not supported");
+        if (at(P::Semi)) {  // `enum class E : int;`: declared, defined later
+            if (n.empty()) error("an enum without a name cannot be declared without its values");
+            if (!d.scoped && !d.underlying)
+                error(
+                    "an `enum` without a fixed underlying type cannot be declared without its values (`enum "
+                    "E : int;`)");
+            bump();
+            if (enums_.count(d.name)) {  // declared again, or after its definition
+                d.opaque = true;
+                return make_ref_count_ptr<const EnumDecl>(std::move(d));
+            }
+            enums_.insert(d.name);
+            declared_enums_.insert(d.name);
+            d.opaque = true;
+            return make_ref_count_ptr<const EnumDecl>(std::move(d));
+        }
+        if (!n.empty()) {
+            if (enums_.count(d.name) && !declared_enums_.erase(d.name)) {
+                if (*where)
+                    fail("enum `" + n + "` is defined more than once (cpp2c declares the enums of " + where +
+                             " in the enclosing scope)",
+                         d.span);
+                fail("enum `" + n + "` is defined more than once", d.span);
+            }
+            enums_.insert(d.name);
+        }
         expect(P::LBrace);
         while (!at(P::RBrace)) {
-            std::string n = ident();
+            std::string item = ident();
             ref_count_ptr<const Expr> v;
-            if (eat(P::Assign)) v = share(cond());
-            d.items.emplace_back(std::move(n), std::move(v));
+            if (eat(P::Assign)) {
+                size_t from = pos_;
+                v = share(cond());
+                if (std::string(where) == "class templates")
+                    for (size_t i = from; i < pos_; ++i)
+                        for (const auto& scope : tparams_)
+                            if (toks_[i].is_ident() && scope.count(std::string(toks_[i].text)))
+                                fail("the value of `" + item +
+                                         "` depends on a template parameter: not supported in an enum of a "
+                                         "class "
+                                         "template",
+                                     toks_[i].span);
+            }
+            d.items.emplace_back(std::move(item), std::move(v));
             if (!eat(P::Comma)) break;
         }
         expect(P::RBrace);
@@ -1522,7 +1599,11 @@ private:
                 n.name = "()";
                 return n;
             }
-            if (t.kind == TokKind::Str && t.text.empty() && peek().is_ident()) {  // `operator""ms`
+            if (t.kind == TokKind::Str && t.text.empty() && !t.udl.empty()) {  // `operator""ms`
+                n.name = "\"\"" + std::string(t.udl);
+                return n;
+            }
+            if (t.kind == TokKind::Str && t.text.empty() && peek().is_ident()) {  // `operator"" ms`
                 n.name = "\"\"" + std::string(bump().text);
                 return n;
             }
@@ -1633,7 +1714,15 @@ private:
             Span dsp = span();
             bump();
             bump();
-            if (peek().is_kw(Kw::Auto)) fail("`decltype(auto)` is not supported", dsp);
+            if (eat_kw(Kw::Auto)) {  // `decltype(auto)`: deduced as `decltype(e)` of the initializer
+                expect(P::RParen);
+                t = AType::simple(AType::Auto);
+                t.paren = true;
+                cv(konst, vol);
+                t.vol = vol;
+                (void)dsp;
+                return {t, konst};
+            }
             t = AType::simple(AType::Decltype);
             if (at(P::LParen)) {  // `decltype((x))`: only if the parentheses enclose the whole operand
                 int depth = 0;
@@ -1659,6 +1748,17 @@ private:
             t = AType::simple(AType::TemplateId);
             t.name = template_name();
             t.targs = template_args();
+            // `Box<int>::State`: an enum of a class template (the same in all instances)
+            if (at(P::ColonColon) && peek(1).is_ident() &&
+                enums_.count(t.name + "::" + std::string(peek(1).text))) {
+                bump();
+                std::string n = t.name + "::" + std::string(bump().text);
+                t = AType::simple(AType::Enum);
+                t.name = n;
+                cv(konst, vol);
+                t.vol = vol;
+                return {t, konst};
+            }
             // `List<T>::Node`: nested class of an instance
             std::string rel;
             while (at(P::ColonColon) && peek(1).is_ident() &&
@@ -2352,13 +2452,18 @@ private:
             out.push_back(std::move(m));
             return;
         }
-        if (peek().is_ident("enum") && !is_enum(peek(1))) {
-            if (class_templates_.count(qual)) error("enums inside class templates are not supported");
+        if (at_enum_def()) {
+            if (class_templates_.count(qual)) {
+                // the same enum in all instances (`B<int>::K` is `B<double>::K`)
+                if (auto d = enum_decl("class templates"); !d->opaque) local_enums_.push_back(d);
+                return;
+            }
             Member m;
             m.kind = MK::Enum;
             m.access = access;
             m.span = sp;
             m.enm = enum_decl();
+            if (m.enm->opaque) error("enums of classes cannot be declared without their values");
             out.push_back(std::move(m));
             return;
         }
@@ -2932,8 +3037,12 @@ private:
             s->e = static_assert_rest(s->label);
             return s;
         }
-        if (peek().is_ident("enum") && !is_enum(peek(1)))
-            error("enums must be declared outside of functions");
+        if (at_enum_def()) {
+            // declared before the function (in the enclosing namespace or class)
+            if (auto d = enum_decl("functions"); !d->opaque) local_enums_.push_back(d);
+            s->kind = SK::Empty;
+            return s;
+        }
         if (eat_kw(Kw::If)) {
             s->kind = SK::If;
             s->flag = eat_word("constexpr");
@@ -3091,6 +3200,19 @@ private:
                     d.init.list = brace_list();
                     s->decls.push_back(std::move(d));
                 } else {
+                    // `return (x);`: parenthesized as a whole (for `decltype(auto)`: a reference)
+                    if (at(P::LParen)) {
+                        int depth = 0;
+                        size_t k = 0;
+                        for (;; ++k) {
+                            if (peek(k).kind == TokKind::Eof) break;
+                            if (peek(k).is_p(P::LParen))
+                                ++depth;
+                            else if (peek(k).is_p(P::RParen) && --depth == 0)
+                                break;
+                        }
+                        s->flag = peek(k + 1).is_p(P::Semi);
+                    }
                     s->e = expr();
                 }
             }
@@ -3578,7 +3700,25 @@ private:
             }
             case TokKind::Str: {
                 ExprP e = mk(EK::Str, sp);
-                while (peek().kind == TokKind::Str) e->s1 += bump().text;
+                std::string_view udl;
+                while (peek().kind == TokKind::Str) {
+                    if (!peek().udl.empty()) {
+                        if (!udl.empty() && udl != peek().udl)
+                            fail("string literals with different suffixes cannot be joined", peek().span);
+                        udl = peek().udl;
+                    }
+                    e->s1 += bump().text;
+                }
+                if (!udl.empty()) {  // `"abc"s`: `operator""s("abc", 3)`
+                    auto len = static_cast<unsigned long long>(e->s1.size());
+                    ExprP call = literal_call(std::move(e), udl, sp);
+                    ExprP n = mk(EK::Int, sp);
+                    n->ival = len;
+                    n->suf.is_unsigned = true;
+                    n->suf.longs = 1;
+                    call->args.push_back(std::move(n));
+                    return call;
+                }
                 return e;
             }
             default: break;
@@ -3792,6 +3932,17 @@ private:
             AType tid = AType::simple(AType::TemplateId);
             tid.name = template_name();
             tid.targs = template_args();
+            // `Box<int>::State::Full`: an enum of a class template (the same in all instances)
+            if (at(P::ColonColon) && peek(1).is_ident() &&
+                enums_.count(tid.name + "::" + std::string(peek(1).text)) && peek(2).is_p(P::ColonColon) &&
+                peek(3).is_ident()) {
+                bump();
+                ExprP e = mk(EK::Name, sp);
+                e->s1 = tid.name + "::" + std::string(bump().text);
+                bump();
+                e->s1 += "::" + std::string(bump().text);
+                return e;
+            }
             if (eat(P::ColonColon)) {
                 ExprP e = mk(EK::Scoped, sp);
                 e->s1 = tid.name;

@@ -141,7 +141,10 @@ TEST(concepts_and_decltype) {
     expect(
         "#include <concepts>\ntemplate <typename T> requires !std::integral<T> void f(T) {}\nint main() {}",
         "a negation in a requires clause needs parentheses");
-    expect("int main() { int x = 1; decltype(auto) y = x; }", "`decltype(auto)` is not supported");
+    expect("int main() { int x = 1; decltype(auto) y = x; y = 2.5; decltype(auto) z; }",
+           "`decltype(auto)` needs exactly one initializer");
+    expect("#include <utility>\nint g;\ndecltype(auto) f() { return std::move(g); }\nint main() { f(); }",
+           "`decltype(auto)` returning `int&&` is not supported");
     expect("template <typename T> concept C = true;\ntemplate <typename T> concept C = false;\nint main() {}",
            "concept `C` is defined more than once");
     expect("template <typename T> concept C = true;\nint main() { return C<int, int>; }",
@@ -155,8 +158,12 @@ TEST(enums) {
     expect("#include <iostream>\nenum class D { U }; int main() { std::cout << D::U; }", "cannot be printed");
     expect("enum class D : char { U = 300 }; int main() {}", "does not fit into `char`");
     expect("enum A { X }; enum B { X }; int main() {}", "`X` is declared more than once");
-    expect("int main() { enum E { Q }; }", "enums must be declared outside of functions");
-    expect("enum class D; int main() {}", "forward declarations of enums");
+    expect("void a() { enum E { Q }; }\nvoid b() { enum E { R }; }\nint main() {}",
+           "enum `E` is defined more than once (cpp2c declares the enums of functions in the enclosing scope)");
+    expect("enum D; int main() {}", "an `enum` without a fixed underlying type cannot be declared without its values");
+    expect("template <typename T> struct B { enum { size = sizeof(T) }; };\nint main() {}",
+           "the value of `size` depends on a template parameter: not supported in an enum of a class template");
+    expect("enum class D : int;\nint main() { return D::A; }", "unknown name `D::A`");
     expect("enum class D : double { U }; int main() {}", "must be an integer type");
 }
 
@@ -259,6 +266,16 @@ TEST(multiple_inheritance) {
     expect("struct P { int p; void g() {} };\nstruct Q { virtual ~Q() = default; };\nstruct R : Q, P {};\n"
            "int main() { void (R::*m)() = &P::g; }",
            "a pointer to a method of `P` cannot become one of `R` (the base class is not at the start of the object)");
+}
+
+TEST(string_literal_suffixes_and_nullptr) {
+    expect("#include <string>\n#include <string_view>\nusing namespace std::literals;\n"
+           "int main() { auto s = \"a\"s \"b\"sv; }",
+           "string literals with different suffixes cannot be joined");
+    expect("template <typename T> void f(T, T) {}\nint main() { int* p = nullptr; f(p, nullptr); }",
+           "no matching overload of `f`");
+    expect("#include <cstddef>\nint main() { std::nullptr_t z = nullptr; int i = z; }",
+           "`std::nullptr_t` cannot be converted to `int`");
 }
 
 TEST(random) {

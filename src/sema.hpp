@@ -271,7 +271,7 @@ struct Func {
     bool const_through_ref = false;  // ... whose `T&` parameter has `T = const X` (less specialized
                                      // than a template with `const T&`)
     bool auto_ret = false;       // return type `auto`: deduced from the first `return`
-    uint8_t auto_ref = 0;        // with `auto_ret`: 1 for `auto&`, 2 for `const auto&`
+    uint8_t auto_ref = 0;        // with `auto_ret`: 1 for `auto&`, 2 for `const auto&`, 3 `decltype(auto)`
     bool ret_deducing = false;
     bool lazy = false;           // translate only if used (template instances)
     int inst_depth = 0;          // template instance: how many instances led to it (safety.hpp)
@@ -336,9 +336,9 @@ struct ConstNum {
 };
 
 /// Context of the function currently being checked.
-/// a deduced return type: 0 none, 1 `auto`, 2 `auto&`, 3 `const auto&`
+/// a deduced return type: 0 none, 1 `auto`, 2 `auto&`, 3 `const auto&`, 4 `decltype(auto)`
 inline int auto_return(const ast::AType& t) {
-    if (t.kind == ast::AType::Auto) return 1;
+    if (t.kind == ast::AType::Auto) return t.paren ? 4 : 1;
     if (t.kind == ast::AType::Ref && !t.rvalue && t.inner && t.inner->kind == ast::AType::Auto)
         return t.konst ? 3 : 2;
     return 0;
@@ -880,6 +880,7 @@ private:
     std::optional<FnId> most_constrained(const std::vector<FnId>& fs) const;
     /// `decltype(expr)`.
     Type decltype_type(const ast::AType& t, Span span);
+    Type decltype_of(const ast::Expr& e, bool paren, Span span);
     /// `__remove_reference(T)` and the other type operators of `<type_traits>`.
     Type type_op(const ast::AType& t, Span span);
     /// SFINAE: do the parameter and return types of a function template resolve for `vals`?
@@ -1007,6 +1008,7 @@ private:
     TExprP member_call(ast::BinOp op, const ast::Expr& l, const ast::Expr& r, const std::vector<TExprP>& args,
                        Span span);
     TExprP null_member(const Type& t) const;
+    TExprP null_value(const TExprP& e, TExprP lit) const;
     std::optional<int> member_rank(const TExprP& e, const Type& to) const;
     TExprP member_convert(const TExprP& e, const Type& to, Span span);
     std::deque<ast::CtorDecl> inherited_ctors_;  // `using Base::Base;`: the constructors' AST

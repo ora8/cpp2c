@@ -1844,7 +1844,8 @@ bool Sema::deduce(const AType& pattern, const Type& arg, const std::set<std::str
             Type a = arg;
             if (top && a.is(TypeKind::Array)) a = Type::ptr(a.elem(), false);
             // `void` only inside (`Box<void>`, `void*`: `T = void`)
-            if (a.is(TypeKind::NullPtr) || (top && a.is_void()) || a.is(TypeKind::Ostream)) return false;
+            // `nullptr`: `T = std::nullptr_t`
+            if ((top && a.is_void()) || a.is(TypeKind::Ostream)) return false;
             if (top && a.is(TypeKind::Func)) return false;  // an overloaded function: which one?
             if (fixed.count(pattern.name)) return true;  // given explicitly: no deduction
             auto it = b.find(pattern.name);

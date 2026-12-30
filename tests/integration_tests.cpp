@@ -7608,6 +7608,313 @@ int main() {
 )cpp");
 }
 
+TEST(static_member_through_an_object) {
+    like_gpp("static_member_through_an_object", R"cpp(#include <iostream>
+
+struct K {
+    static const int v = 3;
+    static int n;
+};
+int K::n = 1;
+K make() {
+    std::cout << "made ";
+    return K();
+}
+template <typename T, T V>
+struct Constant {
+    static constexpr T value = V;
+};
+int main() {
+    K k;
+    std::cout << k.v << "\n";
+    k.n = 5;
+    K* p = &k;
+    p->n += 2;
+    std::cout << K::n << " " << make().v << "\n";
+    Constant<char, 'x'> c;
+    std::cout << c.value << "\n";
+}
+)cpp");
+}
+
+TEST(nullptr_as_a_deduced_argument) {
+    like_gpp("nullptr_as_a_deduced_argument", R"cpp(#include <cstddef>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+struct Node {
+    int v;
+    Node* next;
+    Node(int a, Node* b) : v(a), next(b) {}
+};
+struct Named {
+    const char* name;
+    Named() : name("") {}
+    Named(const char* n) : name(n ? n : "(none)") {}
+};
+template <typename T>
+void show(T x) {
+    std::cout << (x == nullptr) << " ";
+}
+template <typename T>
+bool is_null(const T& x) {
+    return x == nullptr;
+}
+template <typename... Ts>
+int count(Ts... xs) {
+    return sizeof...(xs);
+}
+int main() {
+    auto p = std::make_unique<Node>(1, nullptr);
+    auto q = std::make_shared<Node>(2, p.get());
+    std::cout << p->v << " " << (p->next == nullptr) << " " << q->next->v << "\n";
+    show(nullptr);
+    int k = 3;
+    show(&k);
+    std::cout << is_null(nullptr) << " " << count(1, nullptr, 'c') << "\n";
+    std::vector<Named> names;
+    names.emplace_back(nullptr);
+    names.emplace_back("bo");
+    for (const auto& n : names) std::cout << n.name << " ";
+    std::cout << "\n";
+    std::pair<int*, int> pr = std::make_pair(nullptr, 4);
+    std::cout << (pr.first == nullptr) << pr.second << "\n";
+    std::nullptr_t z = nullptr;
+    int* r = z;
+    std::cout << (r == nullptr) << "\n";
+    auto t = std::make_tuple(nullptr, 5);
+    std::cout << (std::get<0>(t) == nullptr) << std::get<1>(t) << "\n";
+}
+)cpp");
+}
+
+TEST(enums_in_functions_and_class_templates) {
+    like_gpp("enums_in_functions_and_class_templates", R"cpp(#include <iostream>
+#include <string>
+
+enum class Level : int;
+void report(Level l);
+enum Small : unsigned char;
+
+template <typename T>
+struct Box {
+    enum class State { Empty, Full };
+    enum { capacity = 4 };
+    State state = State::Empty;
+    T value{};
+    void put(T v) {
+        value = v;
+        state = State::Full;
+    }
+    bool full() const { return state == State::Full; }
+};
+
+struct Shape {
+    enum Kind { Circle, Square };
+    Kind kind;
+    std::string name() const {
+        enum class Size { S = 1, M, L };
+        Size s = kind == Circle ? Size::S : Size::L;
+        return std::string(kind == Circle ? "circle" : "square") + std::to_string(static_cast<int>(s));
+    }
+};
+
+enum class Level : int { Low = 1, High = 9 };
+enum Small : unsigned char { Tiny = 7 };
+
+void report(Level l) { std::cout << "level " << static_cast<int>(l) << "\n"; }
+
+int classify(int x) {
+    enum Sign { Negative = -1, Zero, Positive };
+    if (x < 0) return Negative;
+    return x == 0 ? Zero : Positive;
+}
+
+template <typename T>
+int tagged(T) {
+    enum class Tag { A = 10, B };
+    return static_cast<int>(Tag::B);
+}
+
+int main() {
+    enum class Dir { North, East, South, West };
+    Dir d = Dir::South;
+    std::cout << static_cast<int>(d) << " " << classify(-5) << classify(0) << classify(3) << "\n";
+    Box<int> b;
+    std::cout << b.full() << " ";
+    b.put(3);
+    std::cout << b.full() << " " << (b.state == Box<int>::State::Full) << " " << Box<double>::capacity << "\n";
+    Box<std::string> bs;
+    bs.put("x");
+    std::cout << bs.full() << "\n";
+    Shape s{Shape::Square};
+    std::cout << s.name() << " " << Shape{Shape::Circle}.name() << "\n";
+    report(Level::High);
+    std::cout << static_cast<int>(Tiny) << " " << tagged(1) << tagged('c') << "\n";
+}
+)cpp");
+}
+
+TEST(string_literal_suffixes) {
+    like_gpp("string_literal_suffixes", R"cpp(#include <chrono>
+#include <iostream>
+#include <map>
+#include <string>
+#include <string_view>
+#include <vector>
+
+using namespace std::literals;
+
+std::string_view first_word(std::string_view s) { return s.substr(0, s.find(' ')); }
+int operator""_twice(const char* s, std::size_t n) { return static_cast<int>(2 * n) + (s[0] == 'a'); }
+
+int main() {
+    auto s = "hello"s;
+    std::cout << s.size() << " " << s + " world" << "\n";
+    auto with_zero = "a\0b"s;
+    std::cout << with_zero.size() << "\n";
+    auto v = "one two"sv;
+    std::cout << v.size() << " " << first_word(v) << "\n";
+    std::vector<std::string> names = {"x"s, "yy"s};
+    for (const auto& n : names) std::cout << n << n.size() << " ";
+    std::cout << "\n";
+    std::map<std::string, int> m;
+    m["key"s] = 3;
+    std::cout << m["key"] << " " << ("ab" "cd"s).size() << " " << "abc"_twice << "\n";
+    auto d = 2s + 500ms;
+    std::cout << std::chrono::duration_cast<std::chrono::milliseconds>(d).count() << "\n";
+    {
+        using namespace std::string_literals;
+        std::cout << ("q"s + "r"s) << "\n";
+    }
+    std::cout << ("plain" == "plain"sv) << "\n";
+}
+)cpp");
+}
+
+TEST(decltype_auto) {
+    like_gpp("decltype_auto", R"cpp(#include <iostream>
+#include <string>
+#include <utility>
+#include <vector>
+
+int g = 5;
+int& get_ref() { return g; }
+int get_val() { return 7; }
+decltype(auto) fwd_ref() { return get_ref(); }
+decltype(auto) fwd_val() { return get_val(); }
+decltype(auto) paren_global() { return (g); }
+
+template <typename C>
+decltype(auto) first(C& c) {
+    return c[0];
+}
+template <typename F, typename... A>
+decltype(auto) call(F f, A&&... a) {
+    return f(std::forward<A>(a)...);
+}
+struct Holder {
+    std::string name = "box";
+    const std::string& get() const { return name; }
+    decltype(auto) view() const { return get(); }
+};
+int& pick(int& a, int&) { return a; }
+
+int main() {
+    fwd_ref() = 9;
+    std::cout << g << " " << fwd_val() << "\n";
+    paren_global() += 1;
+    std::cout << g << "\n";
+    std::vector<int> v = {1, 2, 3};
+    first(v) = 10;
+    std::cout << v[0] << "\n";
+    int a = 1, b = 2;
+    call(pick, a, b) = 42;
+    std::cout << a << " " << call(get_val) << "\n";
+    Holder h;
+    std::cout << h.view() << " " << (&h.view() == &h.name) << "\n";
+    decltype(auto) r = get_ref();
+    r = 100;
+    decltype(auto) x = get_val();
+    x += 1;
+    decltype(auto) cr = h.get();
+    std::cout << g << " " << x << " " << cr << "\n";
+}
+)cpp");
+}
+
+TEST(std_declval) {
+    like_gpp("std_declval", R"cpp(#include <iostream>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+struct A {
+    int f() { return 1; }
+    double g() const { return 2.5; }
+};
+template <typename T>
+struct elem {
+    using type = decltype(std::declval<T&>()[0]);
+};
+
+template <typename F, typename X>
+auto apply(F f, X x) -> decltype(f(std::declval<X>())) {
+    return f(x);
+}
+
+int main() {
+    using T = decltype(std::declval<A>().f());
+    T x = 3;
+    decltype(std::declval<const A&>().g()) y = 1.5;
+    std::cout << x << " " << y << "\n";
+    std::cout << std::is_same_v<decltype(std::declval<int>()), int&&> << std::is_same_v<decltype(std::declval<int&>()), int&>
+              << std::is_same_v<elem<std::vector<int>>::type, int&> << "\n";
+    std::cout << apply([](int v) { return v * 2; }, 21) << "\n";
+    std::cout << sizeof(std::declval<A>().g()) << "\n";
+}
+)cpp");
+}
+
+TEST(ostream_iterator) {
+    like_gpp("ostream_iterator", R"cpp(#include <algorithm>
+#include <iostream>
+#include <iterator>
+#include <list>
+#include <numeric>
+#include <sstream>
+#include <string>
+#include <vector>
+
+int main() {
+    std::vector<int> v = {3, 1, 2};
+    std::copy(v.begin(), v.end(), std::ostream_iterator<int>(std::cout, " "));
+    std::cout << "\n";
+    std::sort(v.begin(), v.end());
+    std::ranges::copy(v, std::ostream_iterator<int>(std::cout, ", "));
+    std::cout << "\n";
+    std::list<std::string> words = {"a", "bc", "def"};
+    std::ostringstream out;
+    std::copy(words.begin(), words.end(), std::ostream_iterator<std::string>(out, "|"));
+    std::cout << out.str() << "\n";
+    std::transform(v.begin(), v.end(), std::ostream_iterator<double>(std::cout), [](int x) { return x / 2.0; });
+    std::cout << "\n";
+    std::ostream_iterator<char> it(std::cout);
+    *it = 'x';
+    ++it;
+    *it++ = 'y';
+    std::cout << "\n";
+    std::partial_sum(v.begin(), v.end(), std::ostream_iterator<int>(std::cout, " "));
+    std::cout << "\n";
+}
+)cpp");
+}
+
 TEST(views_filter) {
     like_gpp("views_filter",
              R"cpp(#include <generator>
