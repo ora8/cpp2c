@@ -912,7 +912,12 @@ private:
     TExprP expr_throw(const ast::Expr& e);
     TExprP cond(const ast::Expr& e);
     TExprP name_expr(const std::string& name, Span span);
-    TExprP object_of(const ast::Expr& o, bool arrow, Span span);
+    TExprP object_of(const ast::Expr& o, bool arrow, Span span, bool stream_ok = false);
+    /// `os.precision(3)`, `os.width(5)`, `os.fill('*')`, `os.flush()`, `os.put(c)` (`os` a stream)
+    TExprP stream_call(const TExprP& os, const std::string& name, const std::vector<TExprP>& args, Span span);
+    /// a call of a built-in C function of the run time (`cpp_io_setw`)
+    TExprP builtin_call(const std::string& name, const std::vector<TExprP>& args, Span span);
+    bool io_format_ = false;  // a stream's format is changed somewhere (`tir::Program::io_format`)
     TExprP field_access(const TExprP& obj, const std::string& name, Span span);
     TExprP field_node(const TExprP& obj, const FieldInfo& f, const std::string& path, bool obj_const) const;
     VarInitP ref_field_init(const FieldInfo& f, const TExprP& v, Span span);

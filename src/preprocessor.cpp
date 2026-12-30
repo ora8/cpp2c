@@ -20,14 +20,14 @@ namespace {
 /// Standard headers that are skipped (the library is built in).
 const char* const SYSTEM_HEADERS[] = {
     "cstdio",   "cstdlib",  "cmath",    "cstring",  "cstdint", "climits", "stdio.h", "stdlib.h", "math.h",
-    "string.h", "stdint.h", "stddef.h", "limits.h", "ostream", "iomanip", "cassert", "assert.h",
+    "string.h", "stdint.h", "stddef.h", "limits.h", "ostream", "ios",     "cassert", "assert.h",
 };
 
 /// Standard headers that exist in C++ but whose library cpp2c does not provide.
 /// Including one is an error with a clear message instead of "not found".
 // clang-format off
 const char* const UNSUPPORTED_HEADERS[] = {
-    "fstream", "iosfwd", "ios", "streambuf",
+    "fstream", "iosfwd", "streambuf",
     "compare", "new", "charconv",
     "filesystem", "regex",
     "cctype", "cerrno", "cfloat", "ctime", "cstdarg", "source_location",
@@ -469,7 +469,7 @@ private:
             }
             if (!quoted && is_unsupported_header(name)) {
                 fail("standard header <" + name +
-                         "> is not supported: cpp2c's library has <iostream>, <string>, <vector>, "
+                         "> is not supported: cpp2c's library has <iostream>, <iomanip>, <string>, <vector>, "
                          "<initializer_list>, <sstream>, <format>, <print>, <functional>, <optional>, "
                          "<memory>, <utility>, <any>, <array>, <atomic>, <barrier>, <bitset>, <chrono>, "
                          "<condition_variable>, "

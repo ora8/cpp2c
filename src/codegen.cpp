@@ -121,34 +121,164 @@ static CPP_UNUSED void cpp_delete_array(void *a) {
     if (a) free((char *)a - CPP_ARRAY_HEADER);
 }
 
-/* `std::boolalpha`: the streams that print `bool` as `true`/`false` (few, so a small list) */
-static FILE *cpp_alpha_streams[64];
-static int cpp_alpha_count;
+/* The format state of the streams that changed it (`std::hex`, `std::setw(5)`, `precision`, …;
+   few, so a small list). Only programs that do so print through the `cpp_io_*` functions;
+   the others use printf directly. The output is libstdc++'s. */
+enum {
+    CPP_IO_BOOLALPHA = 1, CPP_IO_HEX = 2, CPP_IO_OCT = 4, CPP_IO_FIXED = 8, CPP_IO_SCIENTIFIC = 16,
+    CPP_IO_LEFT = 32, CPP_IO_INTERNAL = 64, CPP_IO_SHOWPOS = 128, CPP_IO_SHOWBASE = 256,
+    CPP_IO_UPPERCASE = 512, CPP_IO_SHOWPOINT = 1024
+};
+struct cpp_io {
+    FILE *f;
+    unsigned flags;
+    long width, prec;
+    char fill;
+};
+static struct cpp_io cpp_ios[64];
+static int cpp_io_count;
 
-static CPP_UNUSED bool cpp_is_boolalpha(FILE *f) {
-    for (int i = 0; i < cpp_alpha_count; ++i)
-        if (cpp_alpha_streams[i] == f) return true;
-    return false;
-}
-
-static CPP_UNUSED void cpp_set_boolalpha(FILE *f, bool on) {
-    for (int i = 0; i < cpp_alpha_count; ++i) {
-        if (cpp_alpha_streams[i] != f) continue;
-        if (!on) cpp_alpha_streams[i] = cpp_alpha_streams[--cpp_alpha_count];
-        return;
-    }
-    if (!on) return;
-    if (cpp_alpha_count == 64) {
-        fputs("cpp2c: too many streams with `std::boolalpha`\n", stderr);
+static CPP_UNUSED struct cpp_io *cpp_io_of(FILE *f, bool create) {
+    for (int i = 0; i < cpp_io_count; ++i)
+        if (cpp_ios[i].f == f) return &cpp_ios[i];
+    if (!create) return NULL;
+    if (cpp_io_count == 64) {
+        fputs("cpp2c: too many streams with a changed format\n", stderr);
         abort();
     }
-    cpp_alpha_streams[cpp_alpha_count++] = f;
+    cpp_ios[cpp_io_count] = (struct cpp_io){f, 0, 0, 6, ' '};
+    return &cpp_ios[cpp_io_count++];
+}
+/* a stream is closed (a later one may get the same address) or replaced by `to` */
+static CPP_UNUSED void cpp_io_move(FILE *f, FILE *to) {
+    for (int i = 0; i < cpp_io_count; ++i) {
+        if (cpp_ios[i].f != f) continue;
+        if (to) cpp_ios[i].f = to;
+        else cpp_ios[i] = cpp_ios[--cpp_io_count];
+        return;
+    }
+}
+static CPP_UNUSED FILE *cpp_io_setf(FILE *f, unsigned set, unsigned mask) {
+    struct cpp_io *s = cpp_io_of(f, true);
+    s->flags = (s->flags & ~mask) | set;
+    return f;
+}
+static CPP_UNUSED FILE *cpp_io_setbase(FILE *f, int base) {
+    return cpp_io_setf(f, base == 16 ? CPP_IO_HEX : base == 8 ? CPP_IO_OCT : 0, CPP_IO_HEX | CPP_IO_OCT);
+}
+static CPP_UNUSED long cpp_io_width(FILE *f, long n, bool set) {
+    struct cpp_io *s = cpp_io_of(f, set);
+    long old = s ? s->width : 0;
+    if (set) s->width = n;
+    return old;
+}
+static CPP_UNUSED long cpp_io_precision(FILE *f, long n, bool set) {
+    struct cpp_io *s = cpp_io_of(f, set);
+    long old = s ? s->prec : 6;
+    if (set) s->prec = n;
+    return old;
+}
+static CPP_UNUSED char cpp_io_fill(FILE *f, char c, bool set) {
+    struct cpp_io *s = cpp_io_of(f, set);
+    char old = s ? s->fill : ' ';
+    if (set) s->fill = c;
+    return old;
+}
+static CPP_UNUSED FILE *cpp_io_setw(FILE *f, long n) { cpp_io_width(f, n, true); return f; }
+static CPP_UNUSED FILE *cpp_io_setprecision(FILE *f, long n) { cpp_io_precision(f, n, true); return f; }
+static CPP_UNUSED FILE *cpp_io_setfill(FILE *f, char c) { cpp_io_fill(f, c, true); return f; }
+
+/* `n` characters, padded to the width (which is reset): `split` of them before the fill
+   characters with `std::internal` (a sign, `0x`) */
+static CPP_UNUSED FILE *cpp_io_put(FILE *f, const char *s, size_t n, size_t split) {
+    struct cpp_io *st = cpp_io_of(f, false);
+    long w = st ? st->width : 0;
+    if (st) st->width = 0;
+    if (w <= (long)n) {
+        fwrite(s, 1, n, f);
+        return f;
+    }
+    unsigned adj = st->flags & (CPP_IO_LEFT | CPP_IO_INTERNAL);
+    size_t before = adj == CPP_IO_LEFT ? n : adj == CPP_IO_INTERNAL ? split : 0;
+    fwrite(s, 1, before, f);
+    for (long i = (long)n; i < w; ++i) fputc(st->fill, f);
+    fwrite(s + before, 1, n - before, f);
+    return f;
+}
+static CPP_UNUSED FILE *cpp_io_write(FILE *f, const char *s, size_t n) { return cpp_io_put(f, s, n, 0); }
+static CPP_UNUSED FILE *cpp_io_putc(FILE *f, char c) { fputc(c, f); return f; }
+static CPP_UNUSED void cpp_io_str(FILE *f, const char *s) { cpp_io_put(f, s, strlen(s), 0); }
+static CPP_UNUSED void cpp_io_chr(FILE *f, char c) { cpp_io_put(f, &c, 1, 0); }
+/* in hexadecimal or octal (`showbase`: `0x`, `0`, not for 0) */
+static CPP_UNUSED void cpp_io_based(FILE *f, unsigned flags, unsigned long long u) {
+    char buf[40];
+    bool up = flags & CPP_IO_UPPERCASE;
+    const char *prefix = "";
+    if ((flags & CPP_IO_SHOWBASE) && u) prefix = (flags & CPP_IO_HEX) ? (up ? "0X" : "0x") : "0";
+    int n = snprintf(buf, sizeof buf, (flags & CPP_IO_HEX) ? (up ? "%s%llX" : "%s%llx") : "%s%llo", prefix, u);
+    cpp_io_put(f, buf, (size_t)n, strlen(prefix));
+}
+/* an integer of `bytes` bytes (in hexadecimal as that unsigned type) */
+static CPP_UNUSED void cpp_io_ll(FILE *f, long long v, int bytes) {
+    struct cpp_io *st = cpp_io_of(f, false);
+    unsigned flags = st ? st->flags : 0;
+    if (flags & (CPP_IO_HEX | CPP_IO_OCT)) {
+        unsigned long long u = (unsigned long long)v;
+        if (bytes < 8) u &= (1ULL << (bytes * 8)) - 1;
+        cpp_io_based(f, flags, u);
+        return;
+    }
+    char buf[32];
+    int n = snprintf(buf, sizeof buf, (flags & CPP_IO_SHOWPOS) ? "%+lld" : "%lld", v);
+    cpp_io_put(f, buf, (size_t)n, buf[0] == '-' || buf[0] == '+');
+}
+static CPP_UNUSED void cpp_io_ull(FILE *f, unsigned long long u) {
+    struct cpp_io *st = cpp_io_of(f, false);
+    unsigned flags = st ? st->flags : 0;
+    if (flags & (CPP_IO_HEX | CPP_IO_OCT)) {
+        cpp_io_based(f, flags, u);
+        return;
+    }
+    char buf[32];
+    int n = snprintf(buf, sizeof buf, "%llu", u);
+    cpp_io_put(f, buf, (size_t)n, 0);
+}
+static CPP_UNUSED void cpp_io_dbl(FILE *f, double v) {
+    struct cpp_io *st = cpp_io_of(f, false);
+    unsigned flags = st ? st->flags : 0;
+    long prec = st ? st->prec : 6;
+    bool up = flags & CPP_IO_UPPERCASE;
+    unsigned ff = flags & (CPP_IO_FIXED | CPP_IO_SCIENTIFIC);
+    char conv = ff == CPP_IO_FIXED ? 'f' : ff == CPP_IO_SCIENTIFIC ? 'e' : ff ? 'a' : 'g';
+    if (up) conv = (char)(conv - 'a' + 'A');
+    char fmt[16];
+    snprintf(fmt, sizeof fmt, "%%%s%s%s%c", (flags & CPP_IO_SHOWPOS) ? "+" : "",
+             (flags & CPP_IO_SHOWPOINT) ? "#" : "", ff == (CPP_IO_FIXED | CPP_IO_SCIENTIFIC) ? "" : ".*", conv);
+    char small[64];
+    char *buf = small;
+    int n = ff == (CPP_IO_FIXED | CPP_IO_SCIENTIFIC) ? snprintf(NULL, 0, fmt, v) : snprintf(NULL, 0, fmt, (int)prec, v);
+    if (n >= (int)sizeof small) buf = malloc((size_t)n + 1);
+    if (ff == (CPP_IO_FIXED | CPP_IO_SCIENTIFIC)) snprintf(buf, (size_t)n + 1, fmt, v);
+    else snprintf(buf, (size_t)n + 1, fmt, (int)prec, v);
+    size_t split = buf[0] == '-' || buf[0] == '+';
+    if (buf[split] == '0' && (buf[split + 1] == 'x' || buf[split + 1] == 'X')) split += 2;
+    cpp_io_put(f, buf, (size_t)n, split);
+    if (buf != small) free(buf);
+}
+static CPP_UNUSED void cpp_io_bool(FILE *f, bool b) {
+    struct cpp_io *st = cpp_io_of(f, false);
+    if (st && (st->flags & CPP_IO_BOOLALPHA)) cpp_io_str(f, b ? "true" : "false");
+    else cpp_io_ll(f, b, 8);
+}
+/* as libstdc++: hexadecimal with `0x` (a null pointer is `0`) */
+static CPP_UNUSED void cpp_io_ptr(FILE *f, const void *p) {
+    struct cpp_io *st = cpp_io_of(f, false);
+    unsigned flags = st ? st->flags : 0;
+    cpp_io_based(f, (flags & ~(CPP_IO_OCT | CPP_IO_UPPERCASE)) | CPP_IO_HEX | CPP_IO_SHOWBASE,
+                 (unsigned long long)(uintptr_t)p);
 }
 
-static CPP_UNUSED void cpp_print_bool(FILE *f, bool b) {
-    if (cpp_is_boolalpha(f)) fputs(b ? "true" : "false", f);
-    else fputc(b ? '1' : '0', f);
-}
+static CPP_UNUSED void cpp_print_bool(FILE *f, bool b) { fputc(b ? '1' : '0', f); }
 
 /* <sstream>: a string stream is a C stream into memory (POSIX open_memstream), so `<<`
    works as for `std::cout`. Reading parses the text written so far from a read position. */
@@ -212,7 +342,7 @@ static CPP_UNUSED bool cpp_ss_at_end(struct cpp_sstream *s) {
 
 static CPP_UNUSED void cpp_ss_free(void *p) {
     struct cpp_sstream *s = p;
-    cpp_set_boolalpha(s->out, false); /* a later stream may get the same address */
+    cpp_io_move(s->out, NULL); /* a later stream may get the same address */
     fclose(s->out);
     free(s->buf);
     free(s);
@@ -239,12 +369,11 @@ static CPP_UNUSED void cpp_ss_set(void *p, const char *text) {
     size_t n = strlen(text);
     char *copy = cpp_new(n + 1); /* `text` may point into the old buffer */
     memcpy(copy, text, n + 1);
-    bool alpha = cpp_is_boolalpha(s->out); /* the format flags stay */
-    cpp_set_boolalpha(s->out, false);
+    FILE *old = s->out;
     fclose(s->out);
     free(s->buf);
     cpp_ss_open(s, copy);
-    cpp_set_boolalpha(s->out, alpha);
+    cpp_io_move(old, s->out); /* the format state stays */
     free(copy);
 }
 
@@ -2883,6 +3012,35 @@ private:
             line("FILE *" + t + " = " + s + ";");
             s = t;
         }
+        if (p_.io_format &&
+            (e->print == PrintK::Fmt || e->print == PrintK::Str || e->print == PrintK::Bool)) {
+            // the program changes the format of a stream: through the `cpp_io_*` functions
+            if (e->print == PrintK::Str) {
+                line("cpp_io_write(" + s + ", " + c_string(e->s) + ", " + std::to_string(e->s.size()) + ");");
+                return s;
+            }
+            std::string v = strip_parens(expr(e->b));
+            std::string fn = "cpp_io_ll";
+            std::string extra;
+            if (e->print == PrintK::Bool)
+                fn = "cpp_io_bool";
+            else if (e->s == "%c")
+                fn = "cpp_io_chr";
+            else if (e->s == "%s")
+                fn = "cpp_io_str";
+            else if (e->s == "%p")
+                fn = "cpp_io_ptr";
+            else if (e->s == "%g")
+                fn = "cpp_io_dbl";
+            else if (e->s == "%u" || e->s == "%lu" || e->s == "%llu" || e->b->ty.is_prim(Prim::UShort))
+                fn = "cpp_io_ull";
+            else {  // in hexadecimal as the unsigned type of this size, as libstdc++ does
+                Prim p = e->b->ty.is_arith() ? e->b->ty.prim : Prim::Int;
+                extra = p == Prim::Short ? ", 2" : p == Prim::Long || p == Prim::LLong ? ", 8" : ", 4";
+            }
+            line(fn + "(" + s + ", " + v + extra + ");");
+            return s;
+        }
         switch (e->print) {
             case PrintK::Fmt: {
                 std::string v = expr(e->b);
@@ -2892,9 +3050,7 @@ private:
             }
             case PrintK::Str: line("fputs(" + c_string(e->s) + ", " + s + ");"); break;
             case PrintK::Bool: line("cpp_print_bool(" + s + ", " + strip_parens(expr(e->b)) + ");"); break;
-            case PrintK::BoolAlpha:
-                line("cpp_set_boolalpha(" + s + ", " + (e->flag ? "true" : "false") + ");");
-                break;
+            case PrintK::BoolAlpha: break;  // (not made any more: `cpp_io_setf`)
             case PrintK::Endl:
                 line("fputc('\\n', " + s + ");");
                 line("fflush(" + s + ");");

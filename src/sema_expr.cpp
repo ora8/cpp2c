@@ -2229,14 +2229,58 @@ TExprP Sema::name_expr(const std::string& name, Span span) {
     if (name == "cout" || name == "stdout") return mk_text(TKind::Var, "stdout", Type::ostream());
     if (name == "cerr" || name == "clog" || name == "stderr")
         return mk_text(TKind::Var, "stderr", Type::ostream());
-    if (name == "endl" || name == "boolalpha" || name == "noboolalpha")
-        fail("`" + name + "` can only be output with `<<`", span);
+    static const std::set<std::string> manipulators = {
+        "endl",       "boolalpha", "noboolalpha",  "dec",       "hex",         "oct",       "fixed",
+        "scientific", "hexfloat",  "defaultfloat", "left",      "right",       "internal",  "showpos",
+        "noshowpos",  "showbase",  "noshowbase",   "uppercase", "nouppercase", "showpoint", "noshowpoint"};
+    if (manipulators.count(name)) fail("`" + name + "` can only be output with `<<`", span);
     if (free_fns_.count(q)) return function_value(q, span);
     fail("unknown name `" + name + "`", span);
 }
 
-TExprP Sema::object_of(const ast::Expr& o, bool arrow, Span span) {
+TExprP Sema::builtin_call(const std::string& name, const std::vector<TExprP>& args, Span span) {
+    auto it = free_fns_.find(name);
+    if (it == free_fns_.end()) fail("internal: no built-in `" + name + "`", span);
+    return make_call(resolve(it->second, nullptr, args, name, span), nullptr, args, false, span);
+}
+
+TExprP Sema::stream_call(const TExprP& os, const std::string& name, const std::vector<TExprP>& args,
+                         Span span) {
+    auto want = [&](size_t lo, size_t hi) {
+        if (args.size() < lo || args.size() > hi)
+            fail("`" + name + "` of a stream takes " + std::to_string(lo) +
+                     (hi > lo ? " or " + std::to_string(hi) : std::string("")) + " argument" +
+                     (hi == 1 ? "" : "s"),
+                 span);
+    };
+    auto lit = [](const char* v, Prim p) { return mk_text(TKind::Lit, v, Type::of(p)); };
+    if (name == "flush") {
+        want(0, 0);
+        auto p = mk(TKind::Print, Type::ostream());
+        p->a = os;
+        p->print = PrintK::Flush;
+        return p;
+    }
+    if (name == "put") {  // unformatted: no padding
+        want(1, 1);
+        return builtin_call("cpp_io_putc", {os, args[0]}, span);
+    }
+    if (name == "width" || name == "precision" || name == "fill") {
+        want(0, 1);
+        io_format_ = true;
+        Prim p = name == "fill" ? Prim::Char : Prim::Long;
+        if (args.empty())
+            return builtin_call("cpp_io_" + name, {os, lit("0", p), lit("false", Prim::Bool)}, span);
+        return builtin_call("cpp_io_" + name, {os, args[0], lit("true", Prim::Bool)}, span);
+    }
+    fail("`std::ostream` has no method `" + name +
+             "` in cpp2c (there are `precision`, `width`, `fill`, `flush` and `put`)",
+         span);
+}
+
+TExprP Sema::object_of(const ast::Expr& o, bool arrow, Span span, bool stream_ok) {
     TExprP v = expr(o);
+    if (stream_ok && !arrow && v->ty.is(TypeKind::Ostream)) return v;
     if (arrow) {
         // `p->m` with an object `p`: `p.operator->()->m`, repeated while the result is an object
         for (int depth = 0; v->ty.unref().is_class() && depth < 16; ++depth)
@@ -2460,11 +2504,17 @@ TExprP Sema::call_expr(const ast::Expr& callee, const std::vector<ast::ExprP>& a
                 d->cls = t.cls;
                 return d;
             }
-            TExprP obj = qualified_object(callee, object_of(*callee.a, callee.flag, span));
+            TExprP obj = object_of(*callee.a, callee.flag, span, true);
+            if (obj->ty.is(TypeKind::Ostream)) return stream_call(obj, callee.s1, exprs(args_ast), span);
+            obj = qualified_object(callee, obj);
             ClassId oc = obj->ty.cls;
             std::vector<TExprP> margs = exprs(args_ast);
             auto ms = method_candidates(oc, callee.s1, margs, callee.has_targs, callee.targs, span);
             if (!ms) {
+                static const std::set<std::string> stream_methods = {"flush", "put", "width", "precision",
+                                                                     "fill"};
+                if (stream_methods.count(callee.s1))  // `oss.precision(3)`: of its stream
+                    if (TExprP st = as_stream(obj, span)) return stream_call(st, callee.s1, margs, span);
                 ClassId owner;
                 FieldInfo fi;
                 std::string path;
@@ -2633,10 +2683,61 @@ TExprP Sema::binary(BinOp op, const ast::Expr& l, const ast::Expr& r, Span span)
                 return make_call(resolve(it->second, nullptr, args, r.s1, span), nullptr, args, false, span);
             }
         }
-        if (r.kind == EK::Name && (r.s1 == "boolalpha" || r.s1 == "noboolalpha") && !lookup_local(r.s1)) {
-            print->print = PrintK::BoolAlpha;
-            print->flag = r.s1 == "boolalpha";
-            return print;
+        // the manipulators of <ios>: flags of the stream's format (`cpp_io_setf`)
+        if (r.kind == EK::Name && !lookup_local(r.s1) && !free_fns_.count(find_ns(r.s1))) {
+            struct Manip {
+                const char* name;
+                unsigned set, mask;
+            };
+            enum : unsigned { Alpha = 1, Hex = 2, Oct = 4, Fixed = 8, Sci = 16, Left = 32, Internal = 64 };
+            enum : unsigned { Pos = 128, Base = 256, Upper = 512, Point = 1024 };
+            static const Manip manips[] = {
+                {"dec", 0, Hex | Oct},
+                {"hex", Hex, Hex | Oct},
+                {"oct", Oct, Hex | Oct},
+                {"fixed", Fixed, Fixed | Sci},
+                {"scientific", Sci, Fixed | Sci},
+                {"hexfloat", Fixed | Sci, Fixed | Sci},
+                {"defaultfloat", 0, Fixed | Sci},
+                {"left", Left, Left | Internal},
+                {"right", 0, Left | Internal},
+                {"internal", Internal, Left | Internal},
+                {"boolalpha", Alpha, Alpha},
+                {"noboolalpha", 0, Alpha},
+                {"showpos", Pos, Pos},
+                {"noshowpos", 0, Pos},
+                {"showbase", Base, Base},
+                {"noshowbase", 0, Base},
+                {"uppercase", Upper, Upper},
+                {"nouppercase", 0, Upper},
+                {"showpoint", Point, Point},
+                {"noshowpoint", 0, Point},
+            };
+            for (const Manip& m : manips) {
+                if (r.s1 != m.name) continue;
+                io_format_ = true;
+                return builtin_call(
+                    "cpp_io_setf",
+                    {lv, mk_text(TKind::Lit, std::to_string(m.set) + "u", Type::of(Prim::UInt)),
+                     mk_text(TKind::Lit, std::to_string(m.mask) + "u", Type::of(Prim::UInt))},
+                    span);
+            }
+        }
+        // the manipulators of <iomanip>: `std::setw(5)`, `std::setfill('0')`, …
+        if (r.kind == EK::Call && r.a && r.a->kind == EK::Name && !lookup_local(r.a->s1) &&
+            !free_fns_.count(find_ns(r.a->s1))) {
+            static const std::map<std::string, std::string> iomanip = {
+                {"setw", "cpp_io_setw"},
+                {"setfill", "cpp_io_setfill"},
+                {"setprecision", "cpp_io_setprecision"},
+                {"setbase", "cpp_io_setbase"}};
+            if (auto m = iomanip.find(r.a->s1); m != iomanip.end()) {
+                if (!class_ids_.count("__iomanip"))
+                    fail("`std::" + m->first + "` needs `#include <iomanip>`", r.a->span);
+                if (r.args.size() != 1) fail("`std::" + m->first + "` takes one argument", r.span);
+                io_format_ = true;
+                return builtin_call(m->second, {lv, expr(*r.args[0])}, span);
+            }
         }
         if (r.kind == EK::Str) {
             print->print = PrintK::Str;

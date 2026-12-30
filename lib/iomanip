@@ -1,0 +1,9 @@
+// <iomanip> of cpp2c: `std::setw(n)`, `std::setfill(c)`, `std::setprecision(n)` and
+// `std::setbase(b)`. Like the manipulators of <ios> (`std::hex`, `std::fixed`, `std::left`, …)
+// they are built into the compiler: `os << std::setw(5)` sets the width of `os`'s format (see
+// the `cpp_io_*` functions in the C prelude); this header only makes them available.
+#pragma once
+
+#include <string>
+
+struct __iomanip {};

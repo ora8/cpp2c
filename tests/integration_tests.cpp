@@ -8347,6 +8347,80 @@ int main() {
 )cpp");
 }
 
+TEST(stream_manipulators_and_iomanip) {
+    like_gpp("stream_manipulators_and_iomanip", R"cpp(#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <string_view>
+
+struct Money {
+    long cents;
+};
+std::ostream& operator<<(std::ostream& os, const Money& m) {
+    return os << m.cents / 100 << '.' << std::setw(2) << std::setfill('0') << m.cents % 100 << std::setfill(' ');
+}
+
+int main() {
+    std::cout << 255 << " " << std::hex << 255 << " " << std::showbase << 255 << " " << std::uppercase << 255
+              << std::nouppercase << " " << std::oct << 8 << " " << 0 << std::dec << std::noshowbase << " " << 255
+              << "\n";
+    std::cout << std::hex << -1 << " " << short(-1) << " " << -1L << " " << 0u << " " << 4000000000u << std::dec
+              << "\n";
+    std::cout << std::setbase(16) << 4095 << std::setbase(10) << " " << std::setbase(8) << 64 << std::dec << "\n";
+    double pi = 3.14159265358979;
+    std::cout << pi << " " << std::setprecision(3) << pi << " " << std::fixed << pi << " " << std::scientific << pi
+              << " " << std::uppercase << pi << std::nouppercase << " " << std::defaultfloat << 1234567.0 << " "
+              << std::setprecision(10) << pi << std::setprecision(6) << "\n";
+    std::cout << std::fixed << std::setprecision(2) << 1.005 << " " << 2.5 << " " << -0.0 << " " << 1e10
+              << std::defaultfloat << "\n";
+    std::cout << std::showpoint << 2.0 << " " << 1.5f << std::noshowpoint << " " << 2.0 << "\n";
+    std::cout << std::showpos << 5 << " " << -5 << " " << 0 << " " << 5u << " " << 2.5 << " " << true
+              << std::noshowpos << "\n";
+    std::cout << std::hexfloat << 1.0 << " " << 0.5 << std::defaultfloat << "\n";
+    std::cout << "[" << std::setw(6) << 42 << "][" << std::left << std::setw(6) << 42 << "][" << std::right
+              << std::setw(6) << -42 << "][" << std::internal << std::setw(6) << -42 << "]\n";
+    std::cout << "[" << std::setw(8) << std::showbase << std::hex << 255 << "][" << std::internal << std::setw(8)
+              << 255 << std::dec << std::noshowbase << std::right << "]\n";
+    std::cout << std::setfill('*') << "[" << std::setw(7) << "abc" << "][" << std::left << std::setw(7)
+              << std::string("de") << "][" << std::setw(5) << std::string_view("f") << "][" << std::setw(3) << 'x'
+              << "]" << std::right << std::setfill(' ') << "\n";
+    std::cout << std::setw(5) << 1 << 2 << "|" << std::setw(4) << "" << "|\n";
+    std::cout << std::boolalpha << true << " " << false << " " << std::setw(6) << true << std::noboolalpha << " "
+              << true << "\n";
+    std::cout << std::setw(8) << 3.5 << "|" << std::internal << std::setw(8) << -3.5 << std::right << "|\n";
+    for (int i = 1; i <= 3; ++i)
+        std::cout << std::left << std::setw(8) << ("item" + std::to_string(i)) << std::right << std::setw(6)
+                  << std::fixed << std::setprecision(2) << i * 1.25 << "\n";
+    std::cout << std::defaultfloat << std::setprecision(6);
+    std::cout << Money{1205} << " " << Money{99} << "\n";
+    std::cout << std::cout.precision() << " ";
+    std::cout.precision(4);
+    std::cout << 2.0 / 3 << " " << std::cout.precision() << " " << std::cout.width() << " ";
+    std::cout.width(5);
+    std::cout.fill('-');
+    std::cout << 7 << " ";
+    std::cout.put('!');
+    std::cout.put('\n');
+    std::cout.fill(' ');
+    std::cout.flush();
+    std::ostringstream os;
+    os << std::hex << std::setw(4) << std::setfill('0') << 0xab << ":" << std::uppercase << 0xcd;
+    os.precision(2);
+    os << " " << std::dec << 3.14159;
+    std::cout << os.str() << " " << 255 << "\n";
+    std::ostringstream fresh;
+    fresh << 255 << " " << 0.5;
+    std::cout << fresh.str() << "\n";
+    unsigned char uc = 'A';
+    signed char sc = 'B';
+    std::cout << std::hex << uc << sc << 'C' << std::dec << "\n";
+    std::cerr << std::hex << 255 << "\n";
+    std::cout << 255 << "\n";
+}
+)cpp");
+}
+
 TEST(views_filter) {
     like_gpp("views_filter",
              R"cpp(#include <generator>

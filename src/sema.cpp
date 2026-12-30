@@ -323,6 +323,17 @@ void Sema::add_builtins() {
         {"cpp_os_addr", {os}, vp, false},
         {"cpp_os_flush", {os}, Type::void_(), false},
         {"cpp_os_tie", {os}, Type::void_(), false},
+        // the format of a stream: manipulators (`std::hex`, `std::setw(5)`) and `os.precision(3)`
+        {"cpp_io_setf", {os, Type::of(Prim::UInt), Type::of(Prim::UInt)}, os, false},
+        {"cpp_io_setbase", {os, i}, os, false},
+        {"cpp_io_setw", {os, Type::of(Prim::Long)}, os, false},
+        {"cpp_io_setprecision", {os, Type::of(Prim::Long)}, os, false},
+        {"cpp_io_setfill", {os, Type::of(Prim::Char)}, os, false},
+        {"cpp_io_width", {os, Type::of(Prim::Long), b}, Type::of(Prim::Long), false},
+        {"cpp_io_precision", {os, Type::of(Prim::Long), b}, Type::of(Prim::Long), false},
+        {"cpp_io_fill", {os, Type::of(Prim::Char), b}, Type::of(Prim::Char), false},
+        {"cpp_io_write", {os, cstr, ul}, os, false},  // `std::string`, `std::string_view`
+        {"cpp_io_putc", {os, Type::of(Prim::Char)}, os, false},
         // <generator>: the frame of a coroutine
         {"cpp_co_resume", {vp}, Type::void_(), false},
         {"cpp_co_done", {vp}, b, false},
@@ -2013,6 +2024,7 @@ TProgram Sema::check_all() {
         prog.thread_entry = funcs_[t->second[0]].c_name;
     prog.dyncasts = dyncasts_;
     for (const Class& c : classes_) prog.multi = prog.multi || !c.vgroups.empty();
+    prog.io_format = io_format_;
     prog.exc_types = exc_types_;
     if (type_info_class_) {
         prog.type_info_class = type_info_class_;

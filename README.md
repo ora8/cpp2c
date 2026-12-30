@@ -462,7 +462,8 @@ value parameters, default arguments and a parameter pack as their last parameter
 (`template <typename... Ts> using Row = std::tuple<int, Ts...>;`). `{}` as the argument of a
 deduced parameter does not deduce it (as in C++): `template <typename C = Less> void f(C c = {})`
 called as `f({})` takes `Less`. `std::boolalpha` and `std::noboolalpha` switch how
-`bool` values are written to a stream (`std::cout`, `std::cerr`, string streams).
+`bool` values are written to a stream (`std::cout`, `std::cerr`, string streams); see
+"Formatting of streams" for the other manipulators.
 
 Not supported: `is_const`, `is_volatile`, `void_t`, `integral_constant` with a dependent value
 type, specializations of variable templates.
@@ -627,6 +628,22 @@ methods that are used.
   `getline(stream, line)`, `str()`/`str(s)`, `good`/`fail`/`eof`/`clear`, `if (in >> x)` and
   `while (getline(in, line))`; a string stream can be passed where `std::ostream&` is expected.
   In C a stream is a POSIX `open_memstream`/`FILE *`. String streams cannot be copied (`= delete`).
+- Formatting of streams (`std::cout`, `std::cerr`, string streams), with libstdc++'s output:
+  the manipulators `std::dec`/`hex`/`oct`, `fixed`/`scientific`/`hexfloat`/`defaultfloat`,
+  `left`/`right`/`internal`, `boolalpha`, `showpos`, `showbase`, `uppercase` and `showpoint`
+  (each with its `no…`), and from `<iomanip>` `std::setw(n)`, `std::setfill(c)`,
+  `std::setprecision(n)` and `std::setbase(b)`; the methods `os.precision()`/`precision(n)`,
+  `width()`/`width(n)`, `fill()`/`fill(c)`, `flush()` and `put(c)`. The width applies to the next
+  output only (numbers, characters, strings, `bool`), as in C++; a negative number in hexadecimal
+  is that of its unsigned type (`-1` → `ffffffff`), and pointers print as `0x…` (null as `0`).
+  ```cpp
+  std::cout << std::left << std::setw(8) << name << std::right << std::fixed << std::setprecision(2)
+            << std::setw(7) << price << "  0x" << std::hex << std::setw(4) << std::setfill('0') << id;
+  ```
+  The manipulators are built into the compiler; a program that uses none of them prints with
+  `printf` directly, the others through the `cpp_io_*` functions, which keep each stream's format
+  (in a small list keyed by the `FILE *`). Not supported: `setf`/`unsetf`/`flags` and
+  `std::ios_base` flags, `setiosflags`, `std::ends`, formatting on input streams (`cin >> std::hex`).
 - `std::format(fmt, args...)`, `std::print`/`std::println` (also with `std::cout`/`std::cerr` or
   `stdout`/`stderr` as first argument, and `println()`): `{}`, `{0}`, `{{`/`}}` and the format
   specification `[[fill]align][sign][#][0][width][.precision][type]` with the types

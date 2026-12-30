@@ -331,7 +331,7 @@ inline bool operator>=(const string& a, const string& b) {
 }
 
 inline ostream& operator<<(ostream& os, const string& s) {
-    return os << s.c_str();
+    return cpp_io_write(os, s.data(), s.size());  // padded to `std::setw` as one piece
 }
 
 /// The digits of `u`, with a `-` in front for `negative`.

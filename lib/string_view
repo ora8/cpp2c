@@ -233,8 +233,7 @@ inline bool operator>=(string_view a, string_view b) {
 }
 
 inline ostream& operator<<(ostream& os, string_view s) {
-    for (size_t i = 0; i < s.size(); ++i) os << s[i];
-    return os;
+    return cpp_io_write(os, s.data(), s.size());  // padded to `std::setw` as one piece
 }
 
 template <>

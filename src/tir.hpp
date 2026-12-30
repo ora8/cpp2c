@@ -270,6 +270,7 @@ struct TProgram {
     bool multi =
         false;  // a vtable of a base not at the start: every vtable has `_top` (offset to the object)
     bool rtti = false;          // the dynamic type is asked: every vtable points to its `type_info` (`_ti`)
+    bool io_format = false;     // a stream's format is changed (`std::hex`, …): `<<` prints with `cpp_io_*`
     std::set<ClassId> typeids;  // static classes of a dynamic `typeid`: a function `cpp_typeid_K` each
     std::string bad_typeid;     // C name of the function that throws `std::bad_typeid`
     std::string thread_entry;  // <thread>: the C name of `__thread_run` (the threads' run time is needed)

@@ -268,6 +268,18 @@ TEST(multiple_inheritance) {
            "a pointer to a method of `P` cannot become one of `R` (the base class is not at the start of the object)");
 }
 
+TEST(stream_manipulators) {
+    expect("#include <iostream>\nint main() { std::cout << std::setw(4) << 1; }",
+           "`std::setw` needs `#include <iomanip>`");
+    expect("#include <iostream>\nint main() { auto m = std::hex; }", "`hex` can only be output with `<<`");
+    expect("#include <iostream>\nint main() { std::cout.setf(1); }",
+           "`std::ostream` has no method `setf` in cpp2c");
+    expect("#include <iostream>\nint main() { std::cout.precision(1, 2); }",
+           "`precision` of a stream takes 0 or 1 argument");
+    expect("#include <iomanip>\n#include <iostream>\nint main() { std::cout << std::setw(1, 2); }",
+           "`std::setw` takes one argument");
+}
+
 TEST(vector_needs_only_what_is_used) {
     expect("#include <vector>\nstruct N { N(int) {} };\nint main() { std::vector<N> v; v.emplace_back(1); v.resize(3); }",
            "`N` has no default constructor (in the instantiation of `vector<N>`)");
