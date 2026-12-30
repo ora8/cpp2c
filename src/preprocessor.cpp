@@ -355,6 +355,8 @@ private:
 
     // ----- Directives ------------------------------------------------------
 
+    std::array<std::string_view, 256> byte_text_{};  // `#embed`: the spellings of the bytes
+
     std::vector<Token> rest_of_line() {
         std::vector<Token> line;
         while (!in_.empty() && !in_.front().bol && in_.front().kind != TokKind::Eof) line.push_back(pop());
@@ -408,6 +410,7 @@ private:
         if (!active()) return;  // ignore other directives in skipped blocks
 
         if (name == "include") return include(rest, span);
+        if (name == "embed") return embed(rest, span);
         if (name == "define") return define(rest, span);
         if (name == "undef") {
             if (rest.empty() || !rest[0].is_word()) fail("macro name expected", span);
@@ -430,32 +433,134 @@ private:
         fail("unknown preprocessor directive `#" + name + "`", span);
     }
 
-    void include(std::vector<Token> toks, Span span) {
-        if (!toks.empty() && toks[0].kind != TokKind::Str && !toks[0].is_p(P::Lt)) toks = expand_all(toks);
-        if (toks.empty()) fail("`#include` expects \"file\" or <file>", span);
+    /// `"file"` or `<file>` at the start of `toks` (of `#include`, `#embed`, `__has_include`):
+    /// the name, whether it is quoted and the number of tokens it takes.
+    static std::tuple<std::string, bool, size_t> resource_name(const std::vector<Token>& toks, Span span,
+                                                               const std::string& what) {
+        if (toks.empty()) fail("`" + what + "` expects \"file\" or <file>", span);
+        if (toks[0].kind == TokKind::Str) return {std::string(toks[0].text), true, 1};
+        if (!toks[0].is_p(P::Lt)) fail("`" + what + "` expects \"file\" or <file>", span);
         std::string name;
-        bool quoted = toks[0].kind == TokKind::Str;
-        if (quoted) {
-            name = toks[0].text;
-        } else if (toks[0].is_p(P::Lt)) {
-            size_t i = 1;
-            for (; i < toks.size() && !toks[i].is_p(P::Gt); ++i) name += toks[i].raw;
-            if (i == toks.size()) fail("`>` missing in `#include`", span);
-        } else {
-            fail("`#include` expects \"file\" or <file>", span);
-        }
+        size_t i = 1;
+        for (; i < toks.size() && !toks[i].is_p(P::Gt); ++i) name += toks[i].raw;
+        if (i == toks.size()) fail("`>` missing in `" + what + "`", span);
+        return {name, false, i + 1};
+    }
+
+    /// The file `name` next to the current file (`"…"`), else in the include folders (`embed`:
+    /// in the folders of `--embed-dir`, as g++ does); empty: none.
+    fs::path find_file(const std::string& name, bool quoted, bool embed = false) const {
         std::vector<fs::path> dirs;
         if (quoted) dirs.push_back(frames_.back().dir);
-        for (const auto& d : opts_.include_dirs) dirs.emplace_back(d);
-        fs::path found;
+        for (const auto& d : embed ? opts_.embed_dirs : opts_.include_dirs) dirs.emplace_back(d);
         for (const auto& d : dirs) {
             fs::path p = d.empty() ? fs::path(name) : d / name;
             std::error_code ec;
-            if (fs::is_regular_file(p, ec)) {
-                found = p;
-                break;
+            if (fs::is_regular_file(p, ec)) return p;
+        }
+        return {};
+    }
+
+    /// The parameters of `#embed` / `__has_embed`: `limit(n)`, `prefix(…)`, `suffix(…)`,
+    /// `if_empty(…)` (also `__limit__` …). Returns false for an unknown one (with `strict`: an error).
+    struct EmbedParams {
+        std::optional<uint64_t> limit;
+        std::vector<Token> prefix, suffix, if_empty;
+    };
+    bool embed_params(const std::vector<Token>& toks, size_t i, Span span, EmbedParams& out, bool strict) {
+        while (i < toks.size()) {
+            if (!toks[i].is_word()) fail("a parameter of `#embed` expected", toks[i].span);
+            std::string p(toks[i].text);
+            Span ps = toks[i].span;
+            if (p.size() > 4 && p.starts_with("__") && p.ends_with("__")) p = p.substr(2, p.size() - 4);
+            ++i;
+            if (i < toks.size() && toks[i].is_p(P::ColonColon)) {
+                if (strict)
+                    fail("the parameter `" + p +
+                             "::" + std::string(toks[i + 1 < toks.size() ? i + 1 : i].text) +
+                             "` of `#embed` is not supported",
+                         ps);
+                return false;
+            }
+            if (i >= toks.size() || !toks[i].is_p(P::LParen)) fail("`(` expected after `" + p + "`", ps);
+            std::vector<Token> arg;
+            int depth = 0;
+            for (++i; i < toks.size(); ++i) {
+                if (toks[i].is_p(P::LParen)) ++depth;
+                if (toks[i].is_p(P::RParen) && depth-- == 0) break;
+                arg.push_back(toks[i]);
+            }
+            if (i == toks.size()) fail("`)` missing after `" + p + "(`", ps);
+            ++i;
+            if (p == "limit") {
+                int64_t n = eval_condition(arg, ps, "embed");
+                if (n < 0) fail("the `limit` of `#embed` cannot be negative", ps);
+                out.limit = static_cast<uint64_t>(n);
+            } else if (p == "prefix") {
+                out.prefix = std::move(arg);
+            } else if (p == "suffix") {
+                out.suffix = std::move(arg);
+            } else if (p == "if_empty") {
+                out.if_empty = std::move(arg);
+            } else {
+                if (strict) fail("unknown parameter `" + p + "` of `#embed`", ps);
+                return false;
             }
         }
+        (void)span;
+        return true;
+    }
+
+    /// C++26 `#embed "file"`: the bytes of the file as a list of integers `72, 105, 33`.
+    void embed(std::vector<Token> toks, Span span) {
+        if (!toks.empty() && toks[0].kind != TokKind::Str && !toks[0].is_p(P::Lt)) toks = expand_all(toks);
+        auto [name, quoted, used] = resource_name(toks, span, "#embed");
+        EmbedParams ps;
+        embed_params(toks, used, span, ps, true);
+        fs::path found = find_file(name, quoted, true);
+        if (found.empty())
+            fail(std::string("file ") + (quoted ? "\"" + name + "\"" : "<" + name + ">") +
+                     " of `#embed` not found",
+                 span);
+        bool ok = false;
+        std::string data = read_file(found, ok, span);
+        if (!ok) fail("`" + found.string() + "` cannot be read", span);
+        size_t n = ps.limit ? static_cast<size_t>(std::min<uint64_t>(*ps.limit, data.size())) : data.size();
+        std::vector<Token> out;
+        if (n == 0) {
+            out = std::move(ps.if_empty);
+        } else {
+            out = std::move(ps.prefix);
+            for (size_t k = 0; k < n; ++k) {
+                if (k) {
+                    Token c;
+                    c.kind = TokKind::P;
+                    c.p = P::Comma;
+                    c.text = c.raw = ",";
+                    c.span = span;
+                    out.push_back(std::move(c));
+                }
+                auto b = static_cast<unsigned char>(data[k]);
+                Token v;
+                v.kind = TokKind::Int;
+                v.ival = b;
+                if (byte_text_[b].empty()) byte_text_[b] = sm_.keep(std::to_string(b));
+                v.raw = v.text = byte_text_[b];
+                v.span = span;
+                v.space = k > 0;
+                out.push_back(std::move(v));
+            }
+            for (Token& t : ps.suffix) out.push_back(std::move(t));
+        }
+        for (Token& t : out) t.bol = false;
+        in_.prepend(std::move(out));
+    }
+
+    void include(std::vector<Token> toks, Span span) {
+        if (!toks.empty() && toks[0].kind != TokKind::Str && !toks[0].is_p(P::Lt)) toks = expand_all(toks);
+        auto [name, quoted, used] = resource_name(toks, span, "#include");
+        (void)used;
+        fs::path found = find_file(name, quoted);
         if (found.empty()) {
             if (is_system_header(name)) return;  // built-in library
             if (!quoted) {
@@ -471,7 +576,7 @@ private:
             if (!quoted && is_unsupported_header(name)) {
                 fail("standard header <" + name +
                          "> is not supported: cpp2c's library has <iostream>, <iomanip>, <string>, <vector>, "
-                         "<inplace_vector>, <charconv>, <new>, "
+                         "<inplace_vector>, <charconv>, <meta>, <new>, "
                          "<initializer_list>, <sstream>, <format>, <print>, <functional>, <optional>, "
                          "<memory>, <utility>, <any>, <array>, <atomic>, <barrier>, <bitset>, <chrono>, "
                          "<condition_variable>, "
@@ -778,6 +883,40 @@ private:
         // 1. replace `defined X` / `defined(X)`
         std::vector<Token> t1;
         for (size_t i = 0; i < toks.size(); ++i) {
+            // `__has_include("file")`, C++26 `__has_embed("file" limit(…))`: 0 none, 1 found, 2 empty
+            if ((toks[i].is_ident("__has_include") || toks[i].is_ident("__has_embed")) &&
+                i + 1 < toks.size() && toks[i + 1].is_p(P::LParen)) {
+                bool emb = toks[i].is_ident("__has_embed");
+                std::vector<Token> arg;
+                size_t j = i + 2;
+                for (int depth = 0; j < toks.size(); ++j) {
+                    if (toks[j].is_p(P::LParen)) ++depth;
+                    if (toks[j].is_p(P::RParen) && depth-- == 0) break;
+                    arg.push_back(toks[j]);
+                }
+                if (j == toks.size()) fail("`)` missing", toks[i].span);
+                if (!arg.empty() && arg[0].kind != TokKind::Str && !arg[0].is_p(P::Lt)) arg = expand_all(arg);
+                std::string what = emb ? "__has_embed" : "__has_include";
+                auto [name, quoted, used] = resource_name(arg, toks[i].span, what);
+                fs::path found = find_file(name, quoted, emb);
+                int64_t value = 0;
+                if (!emb) {
+                    value = !found.empty() || (!quoted && (is_system_header(name) || builtin_header(name)));
+                } else if (EmbedParams ps;
+                           !found.empty() && embed_params(arg, used, toks[i].span, ps, false)) {
+                    std::error_code ec;
+                    uintmax_t size = fs::file_size(found, ec);
+                    value = ec ? 0 : (size == 0 || (ps.limit && *ps.limit == 0)) ? 2 : 1;
+                }
+                Token v;
+                v.kind = TokKind::Int;
+                v.ival = static_cast<uint64_t>(value);
+                v.raw = value == 0 ? "0" : value == 1 ? "1" : "2";
+                v.span = toks[i].span;
+                t1.push_back(v);
+                i = j;
+                continue;
+            }
             if (!toks[i].is_ident("defined")) {
                 t1.push_back(toks[i]);
                 continue;

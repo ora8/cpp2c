@@ -18,6 +18,7 @@ PreprocessOptions pp_options(const CompileOptions& opts) {
     PreprocessOptions p;
     p.file_name = opts.file_name;
     p.include_dirs = opts.include_dirs;
+    p.embed_dirs = opts.embed_dirs;
     p.defines = opts.defines;
     return p;
 }
@@ -115,7 +116,10 @@ std::string compile_here(const std::vector<SourceFile>& srcs, const CompileOptio
             library[f] =
                 path.starts_with("<") && std::ranges::find(mains, static_cast<int>(f)) == mains.end();
         }
-        TProgram tir = analyze(parse(std::move(tokens), std::move(file_tu)), std::move(library));
+        std::vector<std::string> paths;
+        for (size_t f = 0; f < sm.size(); ++f) paths.push_back(sm.path(static_cast<int>(f)));
+        TProgram tir = analyze(parse(std::move(tokens), std::move(file_tu)), std::move(library),
+                               std::move(paths), opts.contract_semantic);
         return generate(tir);
     });
 }

@@ -1738,6 +1738,16 @@ private:
             typename_kw = true;
         }
         if (peek().is_ident("enum") && is_enum(peek(1))) bump();  // `enum Color c;`
+        if (at(P::SpliceOpen) || (peek().is_kw(Kw::Typename) && peek(1).is_p(P::SpliceOpen))) {
+            eat_kw(Kw::Typename);  // C++26 `typename [: r :]`: the type that `r` reflects
+            bump();
+            t = AType::simple(AType::Splice);
+            t.len_expr = share(expr());
+            expect(P::SpliceClose);
+            t.konst = konst;
+            t.vol = vol;
+            return {t, konst};
+        }
         // `typename T::name`: a nested class or member type of a template parameter
         if (peek().is_kw(Kw::Typename) && is_type_param(peek(1)) && peek(2).is_p(P::ColonColon) &&
             peek(3).is_ident()) {
@@ -2299,7 +2309,9 @@ private:
             else
                 break;
         }
+        contracts(f.contracts);
         if (eat_word("requires")) f.constraint = requires_clause();
+        contracts(f.contracts);
         if (eat(P::Assign)) {
             if (eat_kw(Kw::Delete)) {
                 f.is_deleted = true;
@@ -2317,12 +2329,46 @@ private:
         return f;
     }
 
+    /// C++26 contracts after a function's declarator: `pre(cond)`, `post(cond)`, `post(r: cond)`.
+    void contracts(std::vector<Contract>& out) {
+        for (;;) {
+            bool post = peek().is_ident("post");
+            if (!(post || peek().is_ident("pre")) || !peek(1).is_p(P::LParen)) return;
+            Contract c;
+            c.post = post;
+            c.span = span();
+            bump();
+            bump();
+            if (post && peek().is_ident() && peek(1).is_p(P::Colon)) {
+                c.result = std::string(bump().text);
+                bump();
+            }
+            size_t from = pos_;
+            c.cond = assign();
+            c.text = source_text(from, pos_);
+            expect(P::RParen);
+            out.push_back(std::move(c));
+        }
+    }
+
+    /// The tokens `from` … `to` (exclusive) as written (for messages at run time).
+    std::string source_text(size_t from, size_t to) const {
+        std::string s;
+        for (size_t i = from; i < to && i < toks_.size(); ++i) {
+            if (i > from && toks_[i].space) s += ' ';
+            s += toks_[i].raw.empty() ? toks_[i].text : toks_[i].raw;
+        }
+        return s;
+    }
+
     CtorDecl ctor_rest(Span sp) {
         CtorDecl c;
         c.span = sp;
         c.params = params();
         c.noexcept_spec = skip_noexcept();
+        contracts(c.contracts);
         if (eat_word("requires")) c.constraint = requires_clause();
+        contracts(c.contracts);
         if (eat(P::Assign)) {
             if (eat_kw(Kw::Delete)) {
                 c.is_deleted = true;
@@ -3010,7 +3056,7 @@ private:
             VarDecl d;
             d.name = name;
             d.ty = ty;
-            d.konst = k;
+            d.konst = k || spec.is_constexpr;  // `template for (constexpr auto m : …)`
             d.maybe_unused = maybe_unused;
             d.bindings = std::move(bindings);
             d.span = sp;
@@ -3183,6 +3229,17 @@ private:
             s->e = static_assert_rest(s->label);
             return s;
         }
+        if (peek().is_ident("contract_assert") && peek(1).is_p(P::LParen)) {  // C++26
+            bump();
+            bump();
+            s->kind = SK::ContractAssert;
+            size_t from = pos_;
+            s->e = assign();
+            s->label = source_text(from, pos_);
+            expect(P::RParen);
+            expect(P::Semi);
+            return s;
+        }
         if ((peek().is_kw(Kw::Class) || peek().is_kw(Kw::Struct) || peek().is_ident("union")) &&
             peek(1).is_ident() &&
             (peek(2).is_p(P::LBrace) || peek(2).is_p(P::Colon) || peek(2).is_ident("final"))) {
@@ -3272,6 +3329,14 @@ private:
             expect(P::RParen);
             expect(P::Semi);
             return s;
+        }
+        if (peek().is_kw(Kw::Template) && peek(1).is_kw(Kw::For)) {  // C++26 expansion statement
+            bump();
+            StmtP r = stmt();
+            if (r->kind != SK::ForRange)
+                fail("`template for` needs a range: `template for (auto x : range)`", s->span);
+            r->flag = true;
+            return r;
         }
         if (eat_kw(Kw::For)) {
             s->kind = SK::For;
@@ -3705,6 +3770,12 @@ private:
                 n = mk(EK::Member, sp);
                 n->flag = arrow;
                 n->a = std::move(e);
+                if (eat(P::SpliceOpen)) {  // C++26 `obj.[: m :]`: the member that `m` reflects
+                    n->b = expr();
+                    expect(P::SpliceClose);
+                    e = std::move(n);
+                    continue;
+                }
                 if (eat(P::Tilde)) {  // explicit destructor call `x.~T()`
                     n->s1 = "~";
                     n->set_type(cast_type());
@@ -3750,6 +3821,35 @@ private:
             }
             e = std::move(n);
         }
+    }
+
+    /// The operand of `^^`: a type (`^^int`, `^^const char*`, `^^std::vector<int>`), or the name
+    /// of a namespace, variable, function, enumerator or member (`^^Person::age`): an `AType`
+    /// `Class` with the qualified name, or `Nested` (`inner::name`) for a member of a type.
+    AType reflect_operand() {
+        if (looks_like_type() && !(is_enum(peek()) && peek(1).is_p(P::ColonColon))) {
+            auto [base, k0] = base_type(false);
+            auto [t0, k] = declarator_type(base, k0);
+            no_declarator_name();
+            AType t = array_suffix(std::move(t0));
+            if (k && t.kind != AType::Ptr && t.kind != AType::Ref) t.konst = true;  // `^^const int`
+            while (at(P::ColonColon) && peek(1).is_ident()) {
+                bump();
+                AType n = AType::simple(AType::Nested);
+                n.name = bump().text;
+                n.inner = make_ref_count_ptr<const AType>(std::move(t));
+                t = std::move(n);
+            }
+            return t;
+        }
+        AType t = AType::simple(AType::Class);
+        eat(P::ColonColon);
+        t.name = ident();
+        while (at(P::ColonColon) && peek(1).is_ident()) {
+            bump();
+            t.name += "::" + std::string(bump().text);
+        }
+        return t;
     }
 
     /// `[captures] <tparams> (params) mutable -> ret { body }`
@@ -3843,6 +3943,17 @@ private:
     ExprP primary() {
         Span sp = span();
         const Token& t = peek();
+        if (eat(P::CaretCaret)) {  // C++26 reflection `^^T`, `^^x`, `^^Class::member`
+            ExprP e = mk(EK::Reflect, sp);
+            e->set_type(reflect_operand());
+            return e;
+        }
+        if (eat(P::SpliceOpen)) {  // C++26 splice `[: r :]`
+            ExprP e = mk(EK::Splice, sp);
+            e->a = expr();
+            expect(P::SpliceClose);
+            return e;
+        }
         if (peek().is_ident("typeid") && peek(1).is_p(P::LParen)) {  // `typeid(type)` or `typeid(expr)`
             bump();
             ExprP e = mk(EK::Typeid, sp);

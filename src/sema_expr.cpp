@@ -1161,7 +1161,8 @@ TExprP Sema::make_call(FnId f, TExprP obj, const std::vector<TExprP>& args, bool
     const Func func = funcs_[f];
     if (func.is_deleted) fail(deleted_message(func), span);
     bool dispatch = func.is_virtual && !qualified && !func.is_static;
-    if (!func.is_defined() && !dispatch) fail("`" + func.name + "` is declared but not defined", span);
+    if (!func.is_defined() && !dispatch && !is_meta_fn(func))
+        fail("`" + func.name + "` is declared but not defined", span);
     if (func.cls) check_access(*func.cls, func.access, func.name, span);
     std::vector<TArg> targs = build_args(f, args, span);
     bool sret = func.ret.is_class();
@@ -1679,7 +1680,13 @@ VarInitP Sema::init_for(const Type& ty, const ast::Init& init, Span span) {
 
 TExprP Sema::expr(const ast::Expr& e) {
     check_stack(e.span);
-    return visit_expr(e);
+    if (const_eval_depth_ > 0 || !meta_included()) return visit_expr(e);
+    // C++26 reflection (sema_meta.cpp): splices of members and functions, and values computed
+    // at compile time from reflections (`std::meta::identifier_of(m)`)
+    if (TExprP r = meta_rewrite(e)) return r;
+    TExprP r = visit_expr(e);
+    if (needs_meta_eval(r)) return meta_value_expr(const_num(e), r->ty, e.span);
+    return r;
 }
 
 TExprP Sema::expr_int(const ast::Expr& e) { return int_literal(e.ival, e.suf, e.span); }

@@ -131,6 +131,9 @@ enum class P : uint8_t {
     Ellipsis,
     DotStar,
     ArrowStar,
+    CaretCaret,   // C++26 reflection `^^x`
+    SpliceOpen,   // `[:` of a splice `[: r :]`
+    SpliceClose,  // `:]`
 };
 
 const char* kw_name(Kw k);

@@ -67,6 +67,8 @@ C code to standard output:
 | `--cc <cc>`   | choose the C compiler (default: `$CC`, otherwise `cc`)                   |
 | `--max-memory <MiB>` | memory limit of the translation (default: 4096; `0` = none)       |
 | `-I <dir>`    | search path for `#include` (repeatable, also `-Idir`)                    |
+| `--embed-dir=<dir>` | search path for `#embed` (repeatable), as with g++                 |
+| `-fcontract-evaluation-semantic=<s>` | C++26 contracts: `enforce` (default), `observe`, `quick_enforce` or `ignore`, as with g++ |
 | `-D NAME[=V]` | define a macro (also `-DNAME=V`)                                         |
 | `-E`          | run only the preprocessor and print the result                           |
 
@@ -163,7 +165,7 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
 - `#include "file"` searches relative to the including file, then in the `-I` paths;
   `#include <file>` searches in the `-I` paths. Known standard headers (`<iostream>`,
   `<cmath>`, `<cctype>`, …) are skipped, the library is built in. `<string>`, `<vector>`, `<charconv>`,
-  `<inplace_vector>`, `<new>`,
+  `<inplace_vector>`, `<meta>`, `<new>`,
   `<initializer_list>`, `<sstream>`, `<format>`, `<print>`, `<functional>`, `<iostream>`,
   `<istream>`, `<optional>`, `<memory>`, `<exception>`, `<stdexcept>`, `<utility>`, `<any>`,
   `<algorithm>`, `<iterator>`, `<numeric>`, `<random>`, `<array>`, `<atomic>`, `<barrier>`, `<bitset>`, `<chrono>`, `<condition_variable>`, `<cstddef>`, `<deque>`, `<expected>`, `<flat_map>`, `<flat_set>`, `<future>`, `<generator>`, `<latch>`, `<limits>`,
@@ -177,6 +179,11 @@ Like in a real compiler, the preprocessor works on tokens, before the parser:
   (`#define x x + 1` expands exactly once).
 - `#if`, `#elif`, `#else`, `#endif`, `#ifdef`, `#ifndef`, `defined(X)`; expressions with all
   operators of the C language (without side effects), unknown names become 0
+- `#embed "file"` (**C++26**) gives the bytes of a file as a list of numbers, for an
+  initializer (`const unsigned char logo[] = { ⏎ #embed "logo.png" ⏎ };`). It searches next
+  to the including file, then in the `--embed-dir` folders (as g++, not in the `-I` paths);
+  parameters `limit(n)`, `prefix(…)`, `suffix(…)`, `if_empty(…)` (also `__limit__` …).
+  `__has_embed("file")` is 0 (not found), 1 or 2 (empty), `__has_include("file")` 0 or 1.
 - `#error`, `#warning`, `#pragma once`; other pragmas and `#line` are ignored
 - predefined: `__cplusplus` (201703L), `__FILE__`, `__LINE__`, `__cpp2c__`
 - line continuation with `\` at the end of a line
@@ -543,6 +550,96 @@ An endless loop or recursion ends with an error. The function is translated as u
 so it can still be called at run time.
 
 `alignof(T)` gives the alignment of a type, as `sizeof(T)` its size.
+
+### Contracts (**C++26**)
+
+```cpp
+int isqrt(const int x) pre(x >= 0) post(r: r * r <= x && (r + 1) * (r + 1) > x) { … }
+
+struct Account {
+    int balance = 0;
+    void withdraw(int amount) pre(amount > 0) pre(amount <= balance) post(balance >= 0);
+};
+…
+contract_assert(a.balance == 7);
+```
+
+- `pre(cond)` is checked when the function is entered (a constructor: before its members are
+  initialized), `post(cond)` and `post(r: cond)` at each `return` and at the end of the body,
+  after the result is made (`r` names it) and the locals are gone; `contract_assert(cond);` where
+  it stands. Also on declarations (`void deposit(int amount) pre(amount > 0);` and the
+  definition elsewhere), constructors, methods and templates.
+- as in C++, a parameter by value used in a postcondition must be `const`
+- a violation prints the same message as g++ (`-fcontracts`) on standard error and ends the
+  program with `abort()`:
+
+  ```text
+  contract violation in function void Account::withdraw(int) at account.cpp:4: amount <= balance
+  [assertion_kind: pre, semantic: enforce, mode: predicate_false, terminating: yes]
+  terminate called without an active exception
+  ```
+- `-fcontract-evaluation-semantic=observe` reports and continues, `quick_enforce` only aborts,
+  `ignore` does not check (the conditions are still checked by the compiler). In the C code
+  it is the macro `CPP_CONTRACT_SEMANTIC` (1 observe, 2 enforce, 3 quick_enforce).
+- in a function run at compile time, a false `contract_assert` is an error
+
+Not supported: contracts of lambdas and destructors, `post(r: …)` of functions with a deduced
+return type (`auto`), and violation handlers of your own (`handle_contract_violation`).
+
+### Static reflection (**C++26**, `<meta>`)
+
+```cpp
+enum class Level { low, medium = 10, high };
+
+template <typename E>
+std::string to_string(E value) {
+    template for (constexpr auto e : std::define_static_array(std::meta::enumerators_of(^^E)))
+        if (value == [:e:]) return std::string(std::meta::identifier_of(e));
+    return "<unnamed>";
+}
+
+template <typename T>
+void print(const T& obj) {
+    constexpr auto ctx = std::meta::access_context::unchecked();
+    template for (constexpr auto m : std::define_static_array(std::meta::nonstatic_data_members_of(^^T, ctx)))
+        std::cout << std::meta::identifier_of(m) << ": " << obj.[:m:] << "\n";
+}
+```
+
+- `^^x` reflects a type (`^^int`, `^^const char*`, `^^T`), a namespace, a global or local
+  variable, a function, an enumerator or a member (`^^Person::age`, `^^Shape::area`)
+- splices: `[: r :]` is the variable, function, enumerator or static member that `r` reflects
+  (`[:^^shop::twice:](21)`, `value == [:e:]`), `obj.[: m :]` / `p->[: m :]` a member of an
+  object (also a method: `s.[:area:]()`), `typename [: r :]` a type (`using B = typename [: type_of(b) :];`)
+- expansion statements `template for`: the body once for each element of a list of
+  reflections, a brace list (`template for (constexpr int k : {1, 2, 3})`, each element may have
+  its own type), a tuple, a C array or an aggregate (`template for (auto v : point)`);
+  `break` and `continue` work as in a loop
+- `std::meta`: `identifier_of`, `has_identifier`, `display_string_of`, `type_of`, `parent_of`,
+  `dealias`, `remove_cvref`/`remove_const`/`remove_reference`/`remove_pointer`,
+  `members_of`, `nonstatic_data_members_of`, `static_data_members_of`, `bases_of`,
+  `enumerators_of`, `access_context::current()`/`unprivileged()`/`unchecked()`, `size_of`,
+  `alignment_of`, `offset_of(m).bytes`, the predicates `is_type`, `is_namespace`,
+  `is_variable`, `is_function`, `is_enumerator`, `is_nonstatic_data_member`,
+  `is_static_member`, `is_base`, `is_class_member`, `is_public`/`is_protected`/`is_private`,
+  `is_const`, `is_class_type`, `is_union_type`, `is_enum_type`, `is_scoped_enum_type`,
+  `is_pointer_type`, `is_reference_type`, `is_arithmetic_type`, `is_integral_type`,
+  `is_floating_point_type`, `is_same_type`; `==`/`!=` of reflections; and
+  `std::define_static_array`
+- functions of your own that take or return reflections (`consteval std::meta::info
+  member_named(std::meta::info type, std::string_view name)`) are run at compile time, also with
+  a range-based `for` over `members_of(…)`; they are not translated to C
+
+A reflection exists only while cpp2c translates the program: wherever the program uses one, the
+result is put into the C code as a constant (`identifier_of(m)` becomes the string literal,
+`is_public(m)` 0 or 1). Differences from g++: `members_of` lists the data members, then the
+static members, then the methods (not in declaration order, and without the implicitly
+declared ones); `display_string_of` of a library type is cpp2c's name (`std::string`, not
+`std::__cxx11::basic_string<char>`); sizes and offsets are those of cpp2c's library classes.
+Not supported: splicing templates (`[: r :]<int>`), `substitute`, `reflect_constant`,
+`extract`, `define_aggregate`, annotations, reflections of function parameters and template
+arguments, reflections as template arguments, and expansion statements over structured
+binding packs.
 
 ### `alignas`
 
@@ -1373,6 +1470,9 @@ in a cleanup stack while they exist, and the jump destroys everything registered
 changed before a `longjmp`. Programs without `throw` and `try` get none of this.
 
 **Other language features from this work**
+- global arrays of numbers with an initializer: `const int primes[] = {2, 3, 5};` (the length
+  from the list), `double w[3] = {0.5};` (the rest is 0), `const char greeting[] = "hello";`;
+  their values must be constants
 - global objects of class type and global arrays of them (`const Command table[] = {{"add",
   add}, …};`, the length from the list), and static fields that are objects or arrays of objects
   (`static Registry instance;` with `Registry Registry::instance;`, `static inline Point
@@ -1857,6 +1957,8 @@ declared without an alias (`int (*pick(char))(int)`), typedefs of function types
 methods of partial specializations outside the class, forward declarations of
 specializations, several packs in one function template, an overloaded `operator,`,
 structured binding packs (C++26 `auto [x, ...rest] = t;`), `static` structured bindings,
+the parts of reflection listed under "Static reflection",
+global arrays of pointers with an initializer, the parts of contracts listed under "Contracts",
 structured bindings of arrays, a range-based `for` with an init statement,
 member class templates (`layout_right::mapping` of `<mdspan>` is
 replaced by the compiler), specializations of member templates,

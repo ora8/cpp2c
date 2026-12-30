@@ -3,6 +3,7 @@
 
 #include <algorithm>
 
+#include "codegen.hpp"
 #include "sema.hpp"
 
 namespace cpp2c::sema {
@@ -437,6 +438,7 @@ TExprP Sema::brace_range(const ast::Expr& list, const std::string& name, std::ve
 }
 
 void Sema::stmt_for_range(const ast::Stmt& s, std::vector<TStmt>& out, TExprP range_value) {
+    if (s.flag) return stmt_expansion(s, out);  // C++26 `template for` (sema_meta.cpp)
     Span span = s.span;
     Span espan = s.e ? s.e->span : span;
     ScopeGuard g(cx_);
@@ -529,11 +531,25 @@ void Sema::stmt_block(const ast::Stmt& s, std::vector<TStmt>& out) {
 
 void Sema::stmt_break(const ast::Stmt& s, std::vector<TStmt>& out) {
     if (cx_.loops == 0) fail("`break`/`continue` outside of a loop", s.span);
+    if (!cx_.expansion_loops.empty() && cx_.loops == cx_.expansion_loops.back()) {  // in `template for`
+        TStmt t = stmt_of(TSK::Goto);
+        t.name = cx_.expansion_break.back();
+        expansion_used_.insert(t.name);
+        out.push_back(std::move(t));
+        return;
+    }
     out.push_back(stmt_of(TSK::Break));
 }
 
 void Sema::stmt_continue(const ast::Stmt& s, std::vector<TStmt>& out) {
     if (cx_.loops == 0) fail("`break`/`continue` outside of a loop", s.span);
+    if (!cx_.expansion_loops.empty() && cx_.loops == cx_.expansion_loops.back()) {
+        TStmt t = stmt_of(TSK::Goto);
+        t.name = cx_.expansion_continue.back();
+        expansion_used_.insert(t.name);
+        out.push_back(std::move(t));
+        return;
+    }
     out.push_back(stmt_of(TSK::Continue));
 }
 
@@ -595,6 +611,113 @@ void Sema::stmt_co_return(const ast::Stmt& s, std::vector<TStmt>& out) {
 }
 
 void Sema::stmt_return(const ast::Stmt& s, std::vector<TStmt>& out) {
+    stmt_return_value(s, out);
+    // C++26: the postconditions are checked after the result is made and the locals are gone
+    if (!cx_.posts.empty() && !out.empty() &&
+        (out.back().kind == TSK::Return || out.back().kind == TSK::ReturnClass))
+        out.back().body = cx_.posts;
+}
+
+void Sema::stmt_contract_assert(const ast::Stmt& s, std::vector<TStmt>& out) {
+    out.push_back(contract_check(*s.e, s.label, "assert", s.span));
+}
+
+TStmt Sema::contract_check(const ast::Expr& cond, const std::string& text, const char* kind, Span span) {
+    TExprP c = this->cond(cond);
+    if (contract_semantic == 0) return stmt_of(TSK::Block);  // `ignore`: checked by the compiler only
+    std::string file = span.file >= 0 && static_cast<size_t>(span.file) < file_paths.size()
+                           ? file_paths[static_cast<size_t>(span.file)]
+                           : "<input>";
+    std::string fn = cx_.fid ? contract_fn_name(funcs_[*cx_.fid]) : "";
+    TStmt s = stmt_of(TSK::If);
+    s.e = c;
+    s.has_else = true;
+    s.els.push_back(
+        expr_stmt(mk_text(TKind::Lit,
+                          "cpp_contract_violation(" + c_string(fn) + ", " + c_string(file) + ", " +
+                              std::to_string(span.line) + ", " + c_string(text) + ", \"" + kind + "\")",
+                          Type::void_())));
+    return s;
+}
+
+/// The function as g++ names it in the message of a contract violation (`void Account::withdraw(int)`).
+std::string Sema::contract_fn_name(const Func& f) {
+    auto name = [&](const Type& t) {  // a class of the library is in `std`
+        std::string n = type_name(t);
+        Type b = t.is(TypeKind::Ref) || t.is(TypeKind::Ptr) ? t.elem() : t;
+        if (b.is_class() && in_library(classes_[b.cls].span)) {
+            size_t at = n.starts_with("const ") ? 6 : 0;
+            n.insert(at, "std::");
+        }
+        return n;
+    };
+    std::string s;
+    if (f.kind != FnKind::Ctor && f.kind != FnKind::Dtor) s = name(f.ret) + " ";
+    if (f.cls)
+        s += classes_[*f.cls].name + "::";
+    else if (!f.ns.empty() && !f.name.starts_with(f.ns + "::"))
+        s += f.ns + "::";
+    s += f.name + "(";
+    for (size_t i = 0; i < f.params.size(); ++i) s += (i ? ", " : "") + name(f.params[i].ty);
+    s += ")";
+    if (f.is_const) s += " const";
+    return s;
+}
+
+/// C++26: the checks of the preconditions of `fid` (at its start); its postconditions go to
+/// `cx_.posts`. The result of `post(r: …)` is `_post_r` (`*_ret` for a class).
+std::vector<TStmt> Sema::contract_setup(FnId fid) {
+    std::vector<TStmt> pre;
+    const Func& f = funcs_[fid];
+    if (!f.contracts) return pre;
+    for (const ast::Contract& k : *f.contracts) {
+        if (!k.post) {
+            pre.push_back(contract_check(*k.cond, k.text, "pre", k.span));
+            continue;
+        }
+        for (const Param& p : f.params) {  // as in C++: the caller cannot see a later change
+            if (!p.name || p.konst || p.ty.is(TypeKind::Ref)) continue;
+            const std::string& t = k.text;
+            for (size_t at = t.find(*p.name); at != std::string::npos; at = t.find(*p.name, at + 1)) {
+                auto word = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+                if ((at == 0 || !word(t[at - 1])) &&
+                    (at + p.name->size() == t.size() || !word(t[at + p.name->size()])))
+                    fail("a value parameter used in a postcondition must be `const`: `" + *p.name + "`",
+                         k.span);
+            }
+        }
+        cx_.scopes.emplace_back();
+        if (k.result) {
+            if (f.auto_ret)
+                fail("`post(" + *k.result + ": …)` of a function with a deduced return type is not supported",
+                     k.span);
+            if (f.ret.is_void() || f.kind == FnKind::Ctor || f.kind == FnKind::Dtor)
+                fail("`post(" + *k.result + ": …)` needs a function with a result", k.span);
+            Local l;
+            l.konst = true;
+            if (f.ret.is_class()) {
+                l.ty = f.ret;
+                l.c_name = "_ret";
+                l.mode = LocalMode::Deref;
+            } else if (f.ret.is(TypeKind::Ref)) {
+                l.ty = f.ret.elem();
+                l.konst = f.ret.konst;
+                l.c_name = "_post_r";
+                l.mode = LocalMode::Deref;
+                l.is_ref = true;
+            } else {
+                l.ty = f.ret;
+                l.c_name = "_post_r";
+            }
+            cx_.scopes.back()[*k.result] = l;
+        }
+        cx_.posts.push_back(contract_check(*k.cond, k.text, "post", k.span));
+        cx_.scopes.pop_back();
+    }
+    return pre;
+}
+
+void Sema::stmt_return_value(const ast::Stmt& s, std::vector<TStmt>& out) {
     if (cx_.co_value) fail("a coroutine ends with `co_return;`, not with `return`", s.span);
     if (cx_.auto_ret && !s.decls.empty()) fail("return type cannot be deduced from `{...}`", s.span);
     if (cx_.auto_ret && s.e) {
@@ -898,6 +1021,27 @@ void Sema::bind_members(const ast::VarDecl& d, std::vector<TStmt>& out) {
 void Sema::var_decl_one(const ast::VarDecl& d, std::vector<TStmt>& out) {
     if (d.is_static) return static_local(d, out);
     Span span = d.span;
+    // C++26 `constexpr auto r = ^^T;`: a reflection exists only at compile time. The variable
+    // is not translated; constant expressions evaluate its initializer (`const_init`).
+    if (meta_info_cls_ && d.bindings.empty() && d.init.kind == ast::Init::Assign &&
+        maybe_meta(*d.init.expr)) {
+        Type ty;
+        if (d.ty.kind == ast::AType::Auto) {
+            ++const_eval_depth_;
+            struct Dec {
+                int& d;
+                ~Dec() { --d; }
+            } dec{const_eval_depth_};
+            ty = expr(*d.init.expr)->ty.unref();
+        } else {
+            ty = resolve_type(d.ty, span);
+        }
+        if (is_meta_type(ty)) {
+            declare_local(d.name, ty, true, LocalMode::Direct, span);
+            cx_.scopes.back().at(d.name).const_init = &d.init;
+            return;
+        }
+    }
     auto single = [&](const char* what) -> const ast::Expr& {
         if (d.init.kind == ast::Init::Assign) return *d.init.expr;
         if ((d.init.kind == ast::Init::Paren || d.init.kind == ast::Init::Brace) && d.init.list.size() == 1) {
@@ -1227,6 +1371,7 @@ TFunction Sema::check_function_body(FnId fid) {
     }
     const Body& b = *f.body;
     fill_body(b.block);  // deferred body of a template instance
+    std::vector<TStmt> pre = contract_setup(fid);
     if (f.kind == FnKind::Ctor) {
         static const std::vector<ast::MemInit> none;
         tf.body = ctor_prologue(*f.cls, b.inits ? *b.inits : none, f.span);
@@ -1241,6 +1386,10 @@ TFunction Sema::check_function_body(FnId fid) {
     }
     for (const auto& [l, sp] : cx_.gotos)
         if (!cx_.labels.count(l)) fail("label `" + l + "` is not defined", sp);
+    if (!pre.empty()) tf.body.insert(tf.body.begin(), pre.begin(), pre.end());
+    if (!cx_.posts.empty() && (f.kind == FnKind::Ctor || f.ret.is_void()) &&
+        (tf.body.empty() || tf.body.back().kind != TSK::Return))
+        tf.body.insert(tf.body.end(), cx_.posts.begin(), cx_.posts.end());  // the end of the body
     if (f.auto_ret) {
         // the return type is now fixed (without `return`: void)
         Type ret = cx_.ret;

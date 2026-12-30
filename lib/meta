@@ -1,0 +1,92 @@
+// <meta> of cpp2c: C++26 static reflection (P2996). `^^x` makes a `std::meta::info`, a value
+// that exists only at compile time; `[: r :]` (a splice) turns it back into the type, value,
+// variable, function or member it reflects, and `template for` goes through lists of them.
+//
+// The functions below are only declared: cpp2c evaluates them while it translates the program
+// (sema: `Sema::meta_call`), and puts the results into the C code as constants (a name as a
+// string literal, `is_public(m)` as 0 or 1). None of them is called at run time.
+#pragma once
+
+#include <string_view>
+#include <vector>
+
+namespace meta {
+
+/// A reflection: a type, namespace, variable, function, enumerator, member or base class.
+struct info {
+    int __id;
+};
+bool operator==(info a, info b);
+bool operator!=(info a, info b);
+
+/// From which scope members are visible: `current()` (where the call is written),
+/// `unprivileged()` (public members only) or `unchecked()` (all members).
+struct access_context {
+    int __kind;
+    static access_context current();
+    static access_context unprivileged();
+    static access_context unchecked();
+};
+
+struct member_offset {
+    long bytes;
+    long bits;
+    long total_bits() const { return bytes * 8 + bits; }
+};
+
+// ----- names -----------------------------------------------------------------------------
+bool has_identifier(info r);
+string_view identifier_of(info r);
+string_view display_string_of(info r);
+
+// ----- what a reflection is --------------------------------------------------------------
+bool is_type(info r);
+bool is_namespace(info r);
+bool is_variable(info r);
+bool is_function(info r);
+bool is_enumerator(info r);
+bool is_nonstatic_data_member(info r);
+bool is_static_member(info r);
+bool is_base(info r);
+bool is_class_member(info r);
+bool is_public(info r);
+bool is_protected(info r);
+bool is_private(info r);
+bool is_const(info r);
+bool is_class_type(info r);
+bool is_union_type(info r);
+bool is_enum_type(info r);
+bool is_scoped_enum_type(info r);
+bool is_pointer_type(info r);
+bool is_reference_type(info r);
+bool is_arithmetic_type(info r);
+bool is_integral_type(info r);
+bool is_floating_point_type(info r);
+bool is_same_type(info a, info b);
+
+// ----- related reflections ---------------------------------------------------------------
+info type_of(info r);
+info parent_of(info r);
+info dealias(info r);
+info remove_cvref(info r);
+info remove_const(info r);
+info remove_reference(info r);
+info remove_pointer(info r);
+
+// ----- members ---------------------------------------------------------------------------
+vector<info> members_of(info r, access_context ctx);
+vector<info> nonstatic_data_members_of(info r, access_context ctx);
+vector<info> static_data_members_of(info r, access_context ctx);
+vector<info> bases_of(info r, access_context ctx);
+vector<info> enumerators_of(info type_enum);
+
+// ----- layout ----------------------------------------------------------------------------
+size_t size_of(info r);
+size_t alignment_of(info r);
+member_offset offset_of(info r);
+
+}  // namespace meta
+
+/// `std::define_static_array(members_of(...))`: the reflections as a list `template for` can
+/// go through (in cpp2c simply the same list)
+vector<meta::info> define_static_array(vector<meta::info> v);

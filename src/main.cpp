@@ -37,6 +37,9 @@ Options:
       --max-memory <MiB>  memory limit of the translation (default: 4096; 0 = none)
   -I <dir>       search path for `#include` (may be repeated, also `-Idir`)
   -D <name>[=<value>]  define a macro (also `-Dname=value`)
+  --embed-dir=<dir>    a folder where `#embed` looks for files (as `-I` for `#include`)
+  -fcontract-evaluation-semantic=<s>
+                       C++26 contracts: ignore, observe, enforce (default) or quick_enforce
   -E             run only the preprocessor and print the result
   -h, --help     show this help
 )";
@@ -48,6 +51,8 @@ struct Options {
     bool preprocess_only = false;
     std::vector<std::string> include_dirs;
     std::vector<std::pair<std::string, std::string>> defines;
+    int contract_semantic = 2;
+    std::vector<std::string> embed_dirs;
     std::string cc = "cc";
     bool help = false;
     uint64_t max_memory_mib = 4096;
@@ -93,6 +98,25 @@ std::expected<Options, std::string> parse_args(int argc, char** argv) {
                 opts.defines.emplace_back(d, "");
             else
                 opts.defines.emplace_back(d.substr(0, eq), d.substr(eq + 1));
+        } else if (a == "--embed-dir" && i + 1 < argc) {
+            opts.embed_dirs.emplace_back(argv[++i]);
+        } else if (a.starts_with("--embed-dir=")) {
+            opts.embed_dirs.emplace_back(a.substr(12));
+        } else if (a.starts_with("-fcontract-evaluation-semantic=")) {
+            std::string_view v = a.substr(a.find('=') + 1);
+            if (v == "ignore")
+                opts.contract_semantic = 0;
+            else if (v == "observe")
+                opts.contract_semantic = 1;
+            else if (v == "enforce")
+                opts.contract_semantic = 2;
+            else if (v == "quick_enforce")
+                opts.contract_semantic = 3;
+            else
+                return std::unexpected(
+                    std::format("`-fcontract-evaluation-semantic=` needs ignore, observe, enforce or "
+                                "quick_enforce, not `{}`",
+                                v));
         } else if (a.starts_with('-')) {
             return std::unexpected(std::format("unknown or incomplete option `{}`", a));
         } else {
@@ -193,6 +217,8 @@ int main(int argc, char** argv) {
     copts.file_name = srcs[0].name;
     copts.include_dirs = opts.include_dirs;
     copts.defines = opts.defines;
+    copts.contract_semantic = opts.contract_semantic;
+    copts.embed_dirs = opts.embed_dirs;
     std::vector<std::string> warnings;
     copts.warnings = &warnings;
     std::optional<rlimit> memory_limit = limit_memory(opts.max_memory_mib);

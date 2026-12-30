@@ -310,6 +310,61 @@ TEST(cpp26_library) {
            "no matching overload of `ranges::views::indices`");
 }
 
+TEST(embed) {
+    expect("const char a[] = {\n#embed \"nothing.bin\"\n};\nint main() {}",
+           "file \"nothing.bin\" of `#embed` not found");
+    expect("const char a[] = {\n#embed \"x.bin\" size(3)\n};\nint main() {}",
+           "unknown parameter `size` of `#embed`");
+    expect("const char a[] = {\n#embed \"x.bin\" limit(-1)\n};\nint main() {}",
+           "the `limit` of `#embed` cannot be negative");
+    expect("const char a[] = {\n#embed \"x.bin\" gnu::offset(1)\n};\nint main() {}",
+           "the parameter `gnu::offset` of `#embed` is not supported");
+    expect("const char a[] = {\n#embed\n};\nint main() {}",
+           "`#embed` expects \"file\" or <file>");
+    expect("const char a[2] = {1, 2, 3};\nint main() {}",
+           "too many initializers for `char[2]`");
+    expect("const char a[3] = \"hello\";\nint main() {}",
+           "the string is too long for `char[3]`");
+    expect("struct P { int x; };\nP* ps[2] = {nullptr, nullptr};\nint main() {}",
+           "global arrays of `P*` with an initializer are not supported");
+}
+
+TEST(contracts) {
+    expect("void f(int x) post(r: r > 0) { (void)x; }\nint main() { f(1); }",
+           "`post(r: …)` needs a function with a result");
+    expect("int f(int x) post(x > 0) { return x; }\nint main() { return f(1) - 1; }",
+           "a value parameter used in a postcondition must be `const`: `x`");
+    expect("constexpr int half(int v) { contract_assert(v % 2 == 0); return v / 2; }\nstatic_assert(half(3) == 1);\nint main() {}",
+           "contract violation: `v % 2 == 0`");
+    expect("auto f(const int x) post(r: r > 0) { return x; }\nint main() { return f(1) - 1; }",
+           "of a function with a deduced return type is not supported");
+    expect("int f(const int x) post(r: r = 2) { return x; }\nint main() { return f(1) - 1; }",
+           "assignment to a `const` value");
+    expect("int main() { contract_assert(nothing); }",
+           "unknown name `nothing`");
+}
+
+TEST(reflection) {
+    expect("struct P { int x; };\nint main() { auto r = ^^P; (void)r; }",
+           "`^^` needs `#include <meta>`");
+    expect("#include <meta>\nint main() { return [:^^int:]; }",
+           "is not a value: use `typename [: r :]`");
+    expect("#include <meta>\nstruct P { int x; };\nint main() { P p{1}; return p.[:^^int:]; }",
+           "`obj.[: r :]` needs a reflection of a member");
+    expect("#include <meta>\n#include <iostream>\nint main() { std::cout << std::meta::identifier_of(^^int); }",
+           "`int` has no identifier");
+    expect("#include <meta>\nint main() { template for (auto x : 5) (void)x; return 0; }",
+           "`template for` needs a list of reflections");
+    expect("#include <meta>\nint v = 1;\nint main() { typename [:^^v:] k = 2; return k; }",
+           "`typename [: r :]` needs a reflection of a type");
+    expect("#include <meta>\nstruct P { int x; };\nint main() { P p{1}; return [:^^P::x:]; }",
+           "can only be spliced with an object");
+    expect("#include <meta>\nint main() { return std::meta::enumerators_of(^^int).size(); }",
+           "needs a reflection of an enumeration");
+    expect("#include <meta>\nint main() { auto r = ^^nothing; (void)r; }",
+           "`nothing` is not a type, namespace, variable, function, enumerator or member");
+}
+
 TEST(charconv) {
     expect("#include <charconv>\nint main() { char b[8]; std::to_chars(b, b + 8, true); }",
            "`std::to_chars` of a `bool` is deleted");

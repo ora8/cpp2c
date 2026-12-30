@@ -125,6 +125,10 @@ struct Type {
     bool is_void() const { return kind == TypeKind::Void; }
     bool is_arith() const { return kind == TypeKind::Prim; }
     bool is_integer() const { return kind == TypeKind::Prim && cpp2c::is_integer(prim); }
+    bool is_char_like() const {  // `char`, `signed char`, `unsigned char` (arrays of them take a string)
+        return kind == TypeKind::Prim && enm == 0 &&
+               (prim == Prim::Char || prim == Prim::SChar || prim == Prim::UChar);
+    }
     bool is_pointer() const { return kind == TypeKind::Ptr || kind == TypeKind::NullPtr; }
     bool is_scalar() const { return is_arith() || is_pointer() || kind == TypeKind::Member; }
     /// A pointer to a data member (an offset; -1: null) or to a method

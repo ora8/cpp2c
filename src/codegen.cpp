@@ -233,6 +233,25 @@ static CPP_UNUSED char *cpp_from_chars_fp(const char *first, const char *last, d
     return (char *)p;
 }
 
+/* C++26 contracts: a violated `pre`, `post` or `contract_assert`, reported as g++ does
+   (CPP_CONTRACT_SEMANTIC: 1 observe, 2 enforce, 3 quick_enforce) */
+#ifndef CPP_CONTRACT_SEMANTIC
+#define CPP_CONTRACT_SEMANTIC 2
+#endif
+static CPP_UNUSED void cpp_contract_violation(const char *fn, const char *file, int line, const char *text,
+                                              const char *kind) {
+    fflush(stdout); /* what the program printed so far stays (as with g++) */
+    if (CPP_CONTRACT_SEMANTIC == 3) abort();
+    fprintf(stderr,
+            "contract violation in function %s at %s:%d: %s\n[assertion_kind: %s, semantic: %s, mode: "
+            "predicate_false, terminating: %s]\n",
+            fn, file, line, text, kind, CPP_CONTRACT_SEMANTIC == 1 ? "observe" : "enforce",
+            CPP_CONTRACT_SEMANTIC == 1 ? "no" : "yes");
+    if (CPP_CONTRACT_SEMANTIC == 1) return;
+    fputs("terminate called without an active exception\n", stderr);
+    abort();
+}
+
 /* storage without objects (`std::vector`); out of memory ends the program as `std::bad_alloc` does */
 static CPP_UNUSED void *cpp_raw_alloc(unsigned long n) {
     void *p = malloc(n ? n : 1);
@@ -1393,6 +1412,9 @@ public:
 
     std::string run() {
         out_ = PRELUDE;
+        if (p_.contract_semantic != 2)  // `-fcontract-evaluation-semantic=`
+            out_.insert(out_.find('\n') + 1,
+                        "#define CPP_CONTRACT_SEMANTIC " + std::to_string(p_.contract_semantic) + "\n");
         if (p_.exceptions) out_ += EXCEPTIONS;
         if (p_.coroutines) out_ += COROUTINES;
         if (p_.statics) out_ += STATICS;
@@ -2506,6 +2528,20 @@ private:
     void tstmt_return(const TStmt& s) {
         bool cleanup = !temps_.empty() || has_epilogue_;
         for (const auto& sc : scopes_) cleanup = cleanup || !sc.empty();
+        if (s.e && !s.body.empty()) {  // C++26 postconditions: they see the result as `_post_r`
+            std::string val = expr(s.e);
+            line("{");
+            ++indent_;
+            line(decl(ret_, "_post_r") + " = " + val + ";");
+            end_full_expr();
+            destroy_scopes_from(0);
+            stmts(s.body);
+            if (has_epilogue_) stmts(*epilogue_);
+            line("return _post_r;");
+            --indent_;
+            line("}");
+            return;
+        }
         if (s.e) {
             std::string val = expr(s.e);
             if (cleanup || !temps_.empty()) {
@@ -2521,6 +2557,7 @@ private:
             return;
         }
         destroy_scopes_from(0);
+        stmts(s.body);  // C++26 postconditions
         if (has_epilogue_) {
             epilogue_used_ = true;
             line("goto _epilogue;");
@@ -2551,6 +2588,7 @@ private:
         class_into(s.e, "(*_ret)");
         end_full_expr();
         destroy_scopes_from(0);
+        stmts(s.body);  // C++26 postconditions
         line("return;");
     }
 

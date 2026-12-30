@@ -16,9 +16,12 @@ struct CompileOptions {
     /// Name of the main file (for messages, `__FILE__` and `#include "..."`)
     std::string file_name = "<input>";
     std::vector<std::string> include_dirs;                      // -I
+    std::vector<std::string> embed_dirs;                        // --embed-dir (for `#embed`)
     std::vector<std::pair<std::string, std::string>> defines;  // -D NAME[=VALUE]
     /// If set, `#warning` messages end up here.
     std::vector<std::string>* warnings = nullptr;
+    /// C++26 contracts (`-fcontract-evaluation-semantic=`): 0 ignore, 1 observe, 2 enforce, 3 quick_enforce
+    int contract_semantic = 2;
 };
 
 /// One source file of a program.

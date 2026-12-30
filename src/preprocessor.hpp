@@ -53,6 +53,7 @@ private:
 struct PreprocessOptions {
     std::string file_name = "<input>";
     std::vector<std::string> include_dirs;
+    std::vector<std::string> embed_dirs;  // `--embed-dir`: where `#embed` looks (as g++)
     /// `-D NAME` or `-D NAME=VALUE`
     std::vector<std::pair<std::string, std::string>> defines;
 };

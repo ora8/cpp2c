@@ -33,7 +33,10 @@ namespace cpp2c {
 
 /// Runs the complete semantic analysis. Throws `CompileError`.
 /// `library[file]`: the file is one of cpp2c's library headers (`<string>` …).
-TProgram analyze(const ast::Program& program, std::vector<bool> library = {});
+/// `paths`: the file of each file id (for the messages of contract violations);
+/// `contract_semantic`: C++26 contracts 0 ignore, 1 observe, 2 enforce, 3 quick_enforce.
+TProgram analyze(const ast::Program& program, std::vector<bool> library = {},
+                 std::vector<std::string> paths = {}, int contract_semantic = 2);
 
 namespace sema {
 
@@ -267,6 +270,7 @@ struct Func {
     Access access = Access::Public;
     std::optional<size_t> slot;
     std::optional<Body> body;
+    const std::vector<ast::Contract>* contracts = nullptr;  // C++26 `pre`/`post`
     std::optional<Implicit> implicit;
     bool builtin = false, variadic = false;
     bool from_template = false;  // instance of a function template
@@ -324,6 +328,11 @@ struct ConstNum {
     bool uns = false;     // integer: a 64-bit unsigned value (`i` holds its bits)
     int64_t i = 0;
     double d = 0;
+    // C++26 reflection (sema_meta.cpp): a `std::meta::info` (`i`: index into `Sema::refls_`), a
+    // list of values (`vector<info>`, a `member_offset`), or a string (`identifier_of(r)`)
+    enum class Meta : uint8_t { None, Info, List, Str } meta = Meta::None;
+    std::shared_ptr<const std::vector<ConstNum>> list;
+    std::shared_ptr<const std::string> str;
     ConstNum() = default;
     ConstNum(int64_t v) : i(v) {}  // NOLINT: integers are the common case
     static ConstNum real(double v, bool single = false) {
@@ -359,6 +368,10 @@ struct Ctx {
     Type ret;
     std::vector<std::map<std::string, Local>> scopes{1};
     int loops = 0;
+    // C++26 `template for` around the code: `loops` inside it and its labels for `break` and
+    // `continue` (gotos: the body is repeated, not a loop in C)
+    std::vector<int> expansion_loops;
+    std::vector<std::string> expansion_break, expansion_continue;
     std::string fn_name;
     std::string ns;   // namespace whose names are visible without qualification
     int tu = 0;       // several source files: the one of the code (its internal names are visible)
@@ -375,6 +388,7 @@ struct Ctx {
     std::optional<Type> co_value;  // a coroutine: the type of its values (`T` of `generator<T>`)
     int co_yields = 0;             // its resume points so far
     int tries = 0;                 // depth of `try` blocks (no `co_yield` in them)
+    std::vector<TStmt> posts;      // C++26: checks of the postconditions (run at each `return`)
 };
 
 /// Result of overload ranking: function and rank per argument.
@@ -393,6 +407,8 @@ public:
     TProgram run(const ast::Program& program);
     /// Files of cpp2c's library: their global objects are only constructed when used.
     std::vector<bool> library_files;
+    std::vector<std::string> file_paths;  // by file id
+    int contract_semantic = 2;            // as `analyze`
 
 private:
     std::vector<Class> classes_;
@@ -480,6 +496,71 @@ private:
     /// Without the cache `Fib<N - 1>::value + Fib<N - 2>::value` is evaluated exponentially often.
     std::map<std::pair<ClassId, std::string>, ConstNum> static_values_;
     class ConstEval;  // visitor that evaluates constant expressions (sema_template.cpp)
+
+    // ----- C++26 reflection (sema_meta.cpp) -----------------------------------------------
+public:
+    /// What a `std::meta::info` reflects.
+    struct Refl {
+        enum Kind : uint8_t {
+            TypeK,
+            NamespaceK,
+            VariableK,     // a global or local variable (`qual`: its name)
+            FunctionK,     // a free function (`qual`)
+            FieldK,        // a non-static data member (`cls`, `index` into its `fields`)
+            StaticFieldK,  // a static data member (`cls`)
+            MethodK,       // a member function (`cls`, `fid`)
+            EnumeratorK,   // `qual`: the key in `enum_consts_`, `value`
+            BaseK,         // the `index`-th direct base class of `cls` (`ty`)
+        } kind = TypeK;
+        Type ty;  // TypeK, BaseK: the type; else the type of the entity
+        ClassId cls = 0;
+        std::string name;  // identifier
+        std::string qual;  // how to name it in an expression
+        int64_t value = 0;
+        size_t index = 0;
+        FnId fid = 0;
+        Access access = Access::Public;
+        bool local = false;
+    };
+
+private:
+    std::vector<Refl> refls_;
+    std::map<std::string, size_t> refl_ids_;  // one index per entity (so `==` compares indices)
+    std::vector<ConstNum> meta_pool_;         // values of `EK::MetaConst` nodes
+    std::deque<ast::ExprP> meta_nodes_;       // expressions made by the reflection code
+    std::deque<ast::Init> meta_inits_;        // initializers of `template for` variables
+    int const_eval_depth_ = 0;                // > 0: in `ConstEval` (no run-time translation)
+    std::optional<ClassId> meta_info_cls_;    // `meta::info` once <meta> is included
+    size_t add_refl(const Refl& r, const std::string& key);
+    size_t reflect(const ast::AType& t, Span span);
+    std::optional<size_t> reflect_member(ClassId cls, const std::string& name);
+    size_t reflect_type(const Type& t);
+    ConstNum meta_info(size_t refl) const;
+    const Refl& refl_of(const ConstNum& v, Span span) const;
+    ConstNum meta_call(const Func& f, const std::vector<ConstNum>& args, Span span);
+    bool is_meta_type(const Type& t) const;
+    bool is_string_view(const Type& t) const { return t.is_class() && classes_[t.cls].key == "string_view"; }
+    bool maybe_meta(const ast::Expr& e) const;
+    bool is_meta_fn(const Func& f) const;
+    bool meta_included();
+    TExprP meta_rewrite(const ast::Expr& e);
+    bool needs_meta_eval(const TExprP& r) const;
+    TExprP meta_value_expr(const ConstNum& v, const Type& ty, Span span);
+    ast::ExprP splice_expr(const ConstNum& v, Span span);
+    ast::Expr* keep(ast::ExprP e);
+    uint64_t field_offset(ClassId cls, size_t index);
+    std::string refl_display(const Refl& r) const;
+    void stmt_expansion(const ast::Stmt& s, std::vector<TStmt>& out);
+    std::set<std::string> expansion_used_;     // labels that a `break`/`continue` jumps to
+    std::deque<ast::VarDecl> meta_decls_;      // declarations made by `template for`
+    ast::ExprP copy_expr(const ast::Expr& e);  // a deep copy (sema_template.cpp)
+
+public:
+    TExprP expr_reflect(const ast::Expr& e);
+    TExprP expr_splice(const ast::Expr& e);
+    TExprP expr_meta_const(const ast::Expr& e);
+
+private:
     // Function calls in constant expressions: the body is run at compile time.
     std::unordered_map<std::string, ConstNum>* const_frame_ = nullptr;  // values of the running call's locals
     std::unordered_map<const ast::Expr*, FnId> const_callees_;         // calls in bodies run so far
@@ -696,6 +777,8 @@ private:
         bool scoped = false;
         bool fixed = false;  // `enum E : T` or `enum class`: `E e{1};` is allowed (C++17)
         Span span;           // of the declaration (in a library header: in `std`)
+        /// the enumerators in declaration order: identifier and key in `enum_consts_`
+        std::vector<std::pair<std::string, std::string>> items;
     };
     struct EnumConst {
         Type ty;
@@ -975,6 +1058,11 @@ private:
     void stmt_case(const ast::Stmt& s, std::vector<TStmt>& out);
     void stmt_goto(const ast::Stmt& s, std::vector<TStmt>& out);
     void stmt_label(const ast::Stmt& s, std::vector<TStmt>& out);
+    void stmt_contract_assert(const ast::Stmt& s, std::vector<TStmt>& out);
+    void stmt_return_value(const ast::Stmt& s, std::vector<TStmt>& out);
+    TStmt contract_check(const ast::Expr& cond, const std::string& text, const char* kind, Span span);
+    std::string contract_fn_name(const Func& f);
+    std::vector<TStmt> contract_setup(FnId fid);
     void stmt_static_assert(const ast::Stmt& s, std::vector<TStmt>& out);
     void stmt_co_yield(const ast::Stmt& s, std::vector<TStmt>& out);
     void stmt_co_return(const ast::Stmt& s, std::vector<TStmt>& out);

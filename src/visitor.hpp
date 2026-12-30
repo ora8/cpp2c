@@ -92,6 +92,9 @@ public:
             case EK::Trait: return self.expr_trait(e, args...);
             case EK::VarTemplateId: return self.expr_var_template_id(e, args...);
             case EK::PackIndex: return self.expr_pack_index(e, args...);
+            case EK::Reflect: return self.expr_reflect(e, args...);
+            case EK::Splice: return self.expr_splice(e, args...);
+            case EK::MetaConst: return self.expr_meta_const(e, args...);
         }
         detail::bad_kind();
     }
@@ -131,6 +134,9 @@ public:
     R expr_trait(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
     R expr_var_template_id(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
     R expr_pack_index(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
+    R expr_reflect(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
+    R expr_splice(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
+    R expr_meta_const(this auto& self, const Expr& e, Args... a) { return self.expr_default(e, a...); }
 };
 
 /// Visitor over statements (`SK`). Handlers: `stmt_<kind>(const Stmt&, Args...)`.
@@ -157,6 +163,7 @@ public:
             case SK::Goto: return self.stmt_goto(s, args...);
             case SK::Label: return self.stmt_label(s, args...);
             case SK::StaticAssert: return self.stmt_static_assert(s, args...);
+            case SK::ContractAssert: return self.stmt_contract_assert(s, args...);
             case SK::CoYield: return self.stmt_co_yield(s, args...);
             case SK::CoReturn: return self.stmt_co_return(s, args...);
         }
@@ -181,6 +188,7 @@ public:
     R stmt_goto(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
     R stmt_label(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
     R stmt_static_assert(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
+    R stmt_contract_assert(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
     R stmt_co_yield(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
     R stmt_co_return(this auto& self, const Stmt& s, Args... a) { return self.stmt_default(s, a...); }
 };

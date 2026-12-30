@@ -268,7 +268,8 @@ struct Subst {
                 r.inner = make_ref_count_ptr<const AType>(std::move(in));
                 return r;
             }
-            case AType::Decltype: r.len_expr = share(expr(*t.len_expr)); return r;
+            case AType::Decltype:
+            case AType::Splice: r.len_expr = share(expr(*t.len_expr)); return r;
             case AType::TypeOp: r.targs = targs(t.targs); return r;
             case AType::Auto: r.targs = targs(t.targs); return r;
             case AType::Array: {
@@ -685,6 +686,15 @@ struct Subst {
         r.is_static = f.is_static;
         r.is_final = f.is_final;
         if (f.constraint) r.constraint = expr(*f.constraint);
+        for (const auto& k : f.contracts) {  // C++26 `pre`/`post`
+            Contract n;
+            n.post = k.post;
+            n.result = k.result;
+            n.cond = expr(*k.cond);
+            n.text = k.text;
+            n.span = k.span;
+            r.contracts.push_back(std::move(n));
+        }
         r.ns = f.ns;
         r.span = f.span;
         return r;
@@ -710,6 +720,15 @@ struct Subst {
         r.delete_reason = c.delete_reason;
         r.is_deleted = c.is_deleted;
         if (c.constraint) r.constraint = expr(*c.constraint);
+        for (const auto& k : c.contracts) {  // C++26 `pre`/`post`
+            Contract n;
+            n.post = k.post;
+            n.result = k.result;
+            n.cond = expr(*k.cond);
+            n.text = k.text;
+            n.span = k.span;
+            r.contracts.push_back(std::move(n));
+        }
         r.span = c.span;
         return r;
     }
@@ -842,7 +861,40 @@ CompileError with_context(const CompileError& e, const std::string& ctx) {
 /// handler is not a constant expression.
 class Sema::ConstEval : public ast::ExprVisitor<ConstNum> {
 public:
-    explicit ConstEval(Sema& s) : s_(s) {}
+    explicit ConstEval(Sema& s) : s_(s) { ++s_.const_eval_depth_; }
+    ~ConstEval() { --s_.const_eval_depth_; }
+    ConstEval(const ConstEval&) = delete;
+    ConstEval& operator=(const ConstEval&) = delete;
+
+    // ----- C++26 reflection (sema_meta.cpp)
+    ConstNum expr_reflect(const Expr& e) { return s_.meta_info(s_.reflect(e.type(), e.span)); }
+    ConstNum expr_meta_const(const Expr& e) { return s_.meta_pool_.at(e.ival); }
+    ConstNum expr_splice(const Expr& e) {
+        return visit_expr(*s_.keep(s_.splice_expr(visit_expr(*e.a), e.span)));
+    }
+    ConstNum expr_str(const Expr& e) {
+        ConstNum v;
+        v.meta = ConstNum::Meta::Str;
+        v.str = std::make_shared<const std::string>(e.s1);
+        return v;
+    }
+    // `list[i]` of a `vector<std::meta::info>`
+    ConstNum expr_index(const Expr& e) {
+        ConstNum l = visit_expr(*e.a);
+        if (l.meta != ConstNum::Meta::List) return expr_default(e);
+        int64_t i = integer(visit_expr(*e.b), *e.b);
+        if (i < 0 || static_cast<size_t>(i) >= l.list->size())
+            fail("index out of range at compile time", e.span);
+        return (*l.list)[static_cast<size_t>(i)];
+    }
+    // `offset_of(m).bytes`
+    ConstNum expr_member(const Expr& e) {
+        if (e.b || !e.a) return expr_default(e);
+        ConstNum o = visit_expr(*e.a);
+        if (o.meta == ConstNum::Meta::List && o.list->size() == 2 && (e.s1 == "bytes" || e.s1 == "bits"))
+            return (*o.list)[e.s1 == "bytes" ? 0 : 1];
+        return expr_default(e);
+    }
 
     ConstNum expr_concept_id(const Expr& e) { return s_.concept_satisfied(e.s1, e.targs, e.span) ? 1 : 0; }
     ConstNum expr_requires(const Expr& e) { return s_.requires_satisfied(*e.req) ? 1 : 0; }
@@ -992,6 +1044,12 @@ public:
     }
 
     ConstNum binop(BinOp op, const ConstNum& l, const ConstNum& r, const Expr& e) {
+        if (l.meta != ConstNum::Meta::None || r.meta != ConstNum::Meta::None) {  // reflections, names
+            if ((op != BinOp::Eq && op != BinOp::Ne) || l.meta != r.meta)
+                fail("only `==` and `!=` compare reflections and strings at compile time", e.span);
+            bool eq = l.meta == ConstNum::Meta::Str ? *l.str == *r.str : l.i == r.i;
+            return op == BinOp::Eq ? eq : !eq;
+        }
         if (op == BinOp::And) return l.truthy() && r.truthy();
         if (op == BinOp::Or) return l.truthy() || r.truthy();
         if (l.is_float || r.is_float) {
@@ -1092,8 +1150,31 @@ public:
 
     /// `f(args)`: free functions and static methods on numbers.
     ConstNum expr_call(const Expr& e) {
+        if (s_.meta_info_cls_ && e.a && e.a->kind == EK::Member && !e.a->b && e.args.empty() &&
+            (e.a->s1 == "size" || e.a->s1 == "empty" || e.a->s1 == "total_bits") &&
+            s_.is_meta_type(s_.expr(*e.a->a)->ty)) {  // `members_of(r).size()`
+            ConstNum l = visit_expr(*e.a->a);
+            if (l.meta == ConstNum::Meta::List) {
+                ConstNum n(static_cast<int64_t>(e.a->s1 == "empty" ? l.list->empty() : l.list->size()));
+                n.uns = e.a->s1 == "size";
+                return n;
+            }
+        }
+        if (s_.meta_info_cls_ && e.a && e.a->kind == EK::Member && !e.a->b && e.args.empty() &&
+            e.a->s1 == "total_bits") {  // `offset_of(m).total_bits()`
+            ConstNum o = visit_expr(*e.a->a);
+            if (o.meta == ConstNum::Meta::List && o.list->size() == 2)
+                return (*o.list)[0].i * 8 + (*o.list)[1].i;
+        }
         FnId fid = callee(e);
         const Func f = s_.funcs_[fid];
+        if (s_.is_meta_fn(f)) {
+            std::vector<ConstNum> vals;
+            if (f.kind == FnKind::Method && !f.is_static && e.a && e.a->kind == EK::Member)
+                vals.push_back(visit_expr(*e.a->a));
+            for (const auto& a : e.args) vals.push_back(visit_expr(*a));
+            return s_.meta_call(f, vals, e.span);
+        }
         if (f.builtin && f.name.starts_with("__builtin_")) {  // infinity and NaN
             bool single = f.name.back() == 'f';
             double v = f.name.starts_with("__builtin_nan") ? std::numeric_limits<double>::quiet_NaN()
@@ -1101,7 +1182,7 @@ public:
             return single ? ConstNum::real(static_cast<float>(v), true) : ConstNum::real(v);
         }
         const Type ret_ty = f.ret.is(TypeKind::Ref) ? f.ret.elem() : f.ret;
-        if (!ret_ty.is_arith())
+        if (!ret_ty.is_arith() && !s_.is_meta_type(ret_ty) && !s_.is_string_view(ret_ty))
             fail(
                 "`" + f.name +
                     "` cannot be evaluated at compile time: only functions that return numbers are supported",
@@ -1216,7 +1297,9 @@ private:
         for (size_t i = 0; i < f.params.size(); ++i) {
             const Param& p = f.params[i];
             Type t = p.ty.is(TypeKind::Ref) ? p.ty.elem() : p.ty;
-            if (!t.is_arith()) fail(what + ": only parameters that are numbers are supported", span);
+            if (!t.is_arith() && !s_.is_meta_type(t) && !s_.is_string_view(t))
+                fail(what + ": only parameters that are numbers, reflections or `string_view` are supported",
+                     span);
             if (p.name) declare(*p.name, t, p.konst, convert(vals[i], t), p.span);
         }
         std::optional<ConstNum> ret;
@@ -1279,6 +1362,9 @@ private:
         switch (s.kind) {
             case SK::Empty: return Flow::Next;
             case SK::StaticAssert: s_.check_static_assert(*s.e, s.label, s.span); return Flow::Next;
+            case SK::ContractAssert:  // C++26: a violation at compile time is an error
+                if (visit_expr(*s.e).i == 0) fail("contract violation: `" + s.label + "`", s.span);
+                return Flow::Next;
             case SK::Expr: visit_expr(*s.e); return Flow::Next;
             case SK::Decl:
                 for (const auto& d : s.decls) {
@@ -1288,7 +1374,7 @@ private:
                                                                              : d.init.list[0].get();
                     Type t = d.ty.kind == AType::Auto && init ? s_.expr(*init)->ty.unref()
                                                               : s_.resolve_type(d.ty, d.span);
-                    if (!t.is_arith())
+                    if (!t.is_arith() && !s_.is_meta_type(t) && !s_.is_string_view(t))
                         fail(
                             "only variables that are numbers are supported in a function evaluated at "
                             "compile time",
@@ -1358,6 +1444,25 @@ private:
                 }
                 return Flow::Next;
             }
+            case SK::ForRange: {  // over a list of reflections (`members_of(r)`)
+                ConstNum l = visit_expr(*s.e);
+                if (l.meta != ConstNum::Meta::List || !s_.meta_info_cls_)
+                    fail("a range-based `for` at compile time is only supported over a list of reflections",
+                         s.span);
+                for (const ConstNum& x : *l.list) {
+                    tick(s.span);
+                    s_.cx_.scopes.emplace_back();
+                    struct Pop {
+                        Ctx& cx;
+                        ~Pop() { cx.scopes.pop_back(); }
+                    } pop{s_.cx_};
+                    declare(s.decls.at(0).name, Type::class_(*s_.meta_info_cls_), true, x, s.span);
+                    Flow fl = exec_sub(*s.s2, ret);
+                    if (fl == Flow::Break) break;
+                    if (fl == Flow::Return) return fl;
+                }
+                return Flow::Next;
+            }
             case SK::Break: return Flow::Break;
             case SK::Continue: return Flow::Continue;
             case SK::Return:
@@ -1399,6 +1504,11 @@ int64_t Sema::const_value(const Expr& e) {
 
 ConstNum Sema::const_num(const Expr& e) {
     return ConstEval(*this).visit_expr(e);
+}
+
+ast::ExprP Sema::copy_expr(const Expr& e) {
+    Subst s;
+    return s.expr(e);
 }
 
 ConstNum Sema::const_convert(const ConstNum& v, const Type& t) {
@@ -1884,6 +1994,7 @@ FnId Sema::instantiate_function(const std::string& name, size_t index, const std
     f.delete_reason = fd.delete_reason;
     if (!fd.body && !fd.is_deleted) fail("function templates must be defined at their declaration", fd.span);
     if (fd.body) f.body = Body{nullptr, fd.body.get()};
+    if (!fd.contracts.empty()) f.contracts = &fd.contracts;
     f.from_template = true;
     f.from_variadic = !tparams.empty() && tparams.back().is_pack;
     f.lazy = true;
@@ -2793,6 +2904,7 @@ FnId Sema::instantiate_member_template(ClassId c, size_t k, const std::vector<Te
             f.is_explicit = mt.ctor->is_explicit;  // the declaration in the class carries `explicit`
             f.params = resolve_params(item->ctor.params);
             f.body = Body{&item->ctor.inits, item->ctor.body.get()};
+            if (!item->ctor.contracts.empty()) f.contracts = &item->ctor.contracts;
         } else {
             const FuncDecl& src = mt.def_func ? *mt.def_func : *mt.func;
             if (!src.body) fail("member template `" + mt.name + "` is declared but not defined", span);
@@ -2806,6 +2918,7 @@ FnId Sema::instantiate_member_template(ClassId c, size_t k, const std::vector<Te
             f.is_static = mt.func->is_static;
             f.is_const = mt.func->is_const;
             f.body = Body{nullptr, item->func.body.get()};
+            if (!item->func.contracts.empty()) f.contracts = &item->func.contracts;
         }
     } catch (const CompileError& e) {
         throw with_context(e, ctx);

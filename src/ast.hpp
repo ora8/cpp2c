@@ -45,6 +45,7 @@ struct AType {
         TypeOp,      // built-in type operator `__remove_reference(T)` (name, targs)
         MemberPtr,   // pointer to a member `T C::*` (inner = T, targs[0] = C; konst: `const T` or a
                      // `const` method)
+        Splice,      // C++26 `typename [: r :]`: the type the reflection `r` (len_expr) stands for
     };
     std::string name;                     // Class, TParam, TemplateId
     std::string len_param;                // array whose length is a template parameter `T a[N]`
@@ -186,6 +187,9 @@ enum class EK : uint8_t {
     Trait,          // `__is_same(T, U)` (s1 = name, targs = types): built-in type trait
     VarTemplateId,  // `name<targs>` of a constant variable template (s1 = qualified name)
     PackIndex,      // C++26 `pack...[b]` (a = the pack's name)
+    Reflect,        // C++26 `^^x`: the operand as a type or name (type)
+    Splice,         // C++26 `[: a :]`: the entity that the reflection `a` stands for
+    MetaConst,      // a compile-time value made by sema (ival: index into its pool)
 };
 
 /// One requirement of a requires expression.
@@ -289,14 +293,15 @@ enum class SK {
     Continue,
     Return,  // e (may be missing); `return {...}`: decls[0].init
     Empty,
-    Try,           // try block catches
-    Switch,        // switch (e) s1
-    Case,          // label `case e:`; flag: `default:`
-    Goto,          // goto label
-    Label,         // `label:`
-    StaticAssert,  // `static_assert(e, "label");` (label: the message, may be empty)
-    CoYield,       // `co_yield e;` (a coroutine of `std::generator`)
-    CoReturn,      // `co_return;`
+    Try,             // try block catches
+    Switch,          // switch (e) s1
+    Case,            // label `case e:`; flag: `default:`
+    Goto,            // goto label
+    Label,           // `label:`
+    StaticAssert,    // `static_assert(e, "label");` (label: the message, may be empty)
+    ContractAssert,  // C++26 `contract_assert(e);` (label: the condition as written)
+    CoYield,         // `co_yield e;` (a coroutine of `std::generator`)
+    CoReturn,        // `co_return;`
 };
 
 /// `catch (T name) { ... }`; `catch (...)` has `all`.
@@ -316,7 +321,7 @@ struct Stmt {
     Block block;
     std::vector<Catch> catches;  // Try
     std::string label;           // Goto, Label
-    bool flag = false;           // If: `if constexpr`; Case: `default`
+    bool flag = false;           // If: `if constexpr`; Case: `default`; ForRange: C++26 `template for`
 };
 
 struct FnName {
@@ -331,6 +336,15 @@ struct ParamDecl {
     AType ty;
     bool konst = false;
     ExprP def;
+    Span span;
+};
+
+/// C++26 contract of a function: `pre(cond)`, `post(cond)` or `post(r: cond)`.
+struct Contract {
+    bool post = false;
+    std::optional<std::string> result;  // `post(r: …)`: the name of the result
+    ExprP cond;
+    std::string text;  // the condition as written (for the message of a violation)
     Span span;
 };
 
@@ -350,6 +364,7 @@ struct FuncDecl {
     ExprP constraint;         // template: its constraints (`requires`, `template <C T>`, `C auto x`)
     std::string ns;           // free function: the namespace it is declared in (`a::b`; empty: global)
     bool extern_c = false;    // declared in `extern "C"`: its C name is not mangled
+    std::vector<Contract> contracts;  // C++26 `pre`/`post`
     Span span;
 };
 
@@ -370,6 +385,7 @@ struct CtorDecl {
     bool is_deleted = false;   // `= delete`
     std::string delete_reason;  // C++26 `= delete("reason")`
     ExprP constraint;          // constructor template: its constraints
+    std::vector<Contract> contracts;  // C++26 `pre`/`post`
     Span span;
 };
 

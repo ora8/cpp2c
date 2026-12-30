@@ -5,14 +5,20 @@
 #include <functional>
 #include <unordered_set>
 
+#include "codegen.hpp"
 #include "sema.hpp"
 
 namespace cpp2c {
 
-TProgram analyze(const ast::Program& program, std::vector<bool> library) {
+TProgram analyze(const ast::Program& program, std::vector<bool> library, std::vector<std::string> paths,
+                 int contract_semantic) {
     sema::Sema s;
     s.library_files = std::move(library);
-    return s.run(program);
+    s.file_paths = std::move(paths);
+    s.contract_semantic = contract_semantic;
+    TProgram p = s.run(program);
+    p.contract_semantic = contract_semantic;
+    return p;
 }
 
 namespace sema {
@@ -482,6 +488,15 @@ Type Sema::resolve_type(const ast::AType& t, Span span) {
         case ast::AType::Ostream: return Type::ostream();
         case ast::AType::Auto: fail("`auto` is not allowed here", span);
         case ast::AType::Decltype: return decltype_type(t, span);
+        case ast::AType::Splice: {  // C++26 `typename [: r :]`
+            const Refl& r = refl_of(const_num(*t.len_expr), span);
+            if (r.kind != Refl::TypeK && r.kind != Refl::BaseK)
+                fail("`typename [: r :]` needs a reflection of a type, not of `" + refl_display(r) + "`",
+                     span);
+            Type ty = r.ty;
+            if (t.konst) ty.konst = true;
+            return ty;
+        }
         case ast::AType::TypeOp: return type_op(t, span);
         case ast::AType::Class: {
             auto it = class_ids_.find(t.name);
@@ -585,7 +600,7 @@ void Sema::declare_enum(const ast::EnumDecl& d) {
     bool fixed = d.scoped || d.underlying;
     Prim u = d.underlying ? resolve_type(*d.underlying, d.span).prim : Prim::Int;
     auto id = static_cast<uint32_t>(enums_.size() + 1);
-    enums_.push_back(EnumInfo{d.name.empty() ? "(anonymous enum)" : d.name, u, d.scoped, fixed, d.span});
+    enums_.push_back(EnumInfo{d.name.empty() ? "(anonymous enum)" : d.name, u, d.scoped, fixed, d.span, {}});
     if (!d.name.empty()) enum_ids_[d.name] = id;
     std::string saved = enum_scope_;
     enum_scope_ = d.scoped ? d.name : d.scope;
@@ -620,6 +635,7 @@ void Sema::declare_enum(const ast::EnumDecl& d) {
             enum_consts_[k] = EnumConst{t, value};
             keys.push_back(k);
         }
+        if (!names.empty()) enums_[id - 1].items.emplace_back(n, names.back());
     }
     if (!fixed && !all_int) {
         u = all_uint ? Prim::UInt : Prim::Long;
@@ -860,9 +876,15 @@ void Sema::declare_item(const ast::Item& item) {
                 if (d.is_extern) continue;
                 // `Command table[] = {{…}, {…}};`: the length from the initializer list
                 if (ty.is(TypeKind::Array) && ty.len == 0) {
-                    if (d.init.kind != ast::Init::Brace || d.init.list.empty())
-                        fail("array without a length needs an initializer list", d.span);
-                    ty = Type::array(ty.elem(), d.init.list.size());
+                    const ast::Expr* str = d.init.kind == ast::Init::Assign ? d.init.expr.get() : nullptr;
+                    if (str && str->kind == ast::EK::Str &&
+                        ty.elem().is_char_like()) {  // `char s[] = "abc";`
+                        ty = Type::array(ty.elem(), str->s1.size() + 1);
+                    } else {
+                        if (d.init.kind != ast::Init::Brace || d.init.list.empty())
+                            fail("array without a length needs an initializer list", d.span);
+                        ty = Type::array(ty.elem(), d.init.list.size());
+                    }
                 }
                 const bool object_array = ty.is(TypeKind::Array) && ty.elem().is_class();
                 if (d.is_thread_local && (ty.is_class() || object_array))
@@ -941,6 +963,7 @@ FnId Sema::declare_free(const ast::FuncDecl& f) {
         if (f.body) {
             if (e.body) fail("`" + name + "` is defined more than once", f.span);
             e.body = Body{nullptr, f.body.get()};
+            if (!f.contracts.empty()) e.contracts = &f.contracts;
             // The definition's parameter names are the ones the body uses.
             for (size_t i = 0; i < params.size(); ++i) {
                 e.params[i].name = params[i].name;
@@ -971,6 +994,7 @@ FnId Sema::declare_free(const ast::FuncDecl& f) {
     func.is_deleted = f.is_deleted;
     func.delete_reason = f.delete_reason;
     if (f.body) func.body = Body{nullptr, f.body.get()};
+    if (!f.contracts.empty()) func.contracts = &f.contracts;
     FnId id = add_func(std::move(func));
     free_fns_[name].push_back(id);
     if (declarations_done_) name_late_free(id);  // e.g. `friend` in a late template instance
@@ -1271,6 +1295,7 @@ FnId Sema::declare_method(ClassId id, const ast::FuncDecl& f, Access access) {
     func.is_final = f.is_final;
     func.access = access;
     if (f.body) func.body = Body{nullptr, f.body.get()};
+    if (!f.contracts.empty()) func.contracts = &f.contracts;
     return add_func(std::move(func));
 }
 
@@ -1310,6 +1335,7 @@ void Sema::declare_ctor(ClassId id, const ast::CtorDecl& c, Access access) {
             fail("`= default` only for default, copy and move constructors", c.span);
     } else if (c.body) {
         f.body = Body{&c.inits, c.body.get()};
+        if (!c.contracts.empty()) f.contracts = &c.contracts;
     }
     FnId fid = add_func(std::move(f));
     Class& cls = classes_[id];
@@ -1807,6 +1833,7 @@ void Sema::attach_out_of_line(const ast::Item& item, bool replace) {
             copy_names(g.params, params);
             g.def_span = span;
             if (f.body) g.body = Body{nullptr, f.body.get()};
+            if (!f.contracts.empty()) g.contracts = &f.contracts;
             return;
         }
         case ast::OOK::Ctor: {
@@ -1823,6 +1850,7 @@ void Sema::attach_out_of_line(const ast::Item& item, bool replace) {
             copy_names(g.params, params);
             g.def_span = span;
             g.body = Body{&item.ctor.inits, item.ctor.body.get()};
+            if (!item.ctor.contracts.empty()) g.contracts = &item.ctor.contracts;
             return;
         }
         case ast::OOK::Dtor: {
@@ -1939,6 +1967,10 @@ TProgram Sema::check_all() {
             if (done[fid]) continue;
             const Func& f = funcs_[fid];
             if (f.builtin || f.is_deleted || (f.is_pure && !f.body) || (f.lazy && !f.used)) continue;
+            if (meta_info_cls_ &&
+                (is_meta_type(f.ret) || std::any_of(f.params.begin(), f.params.end(),
+                                                    [&](const Param& p) { return is_meta_type(p.ty); })))
+                continue;  // C++26: takes or returns reflections, only evaluated at compile time
             bool needed;
             if (!f.implicit) {
                 needed = f.body.has_value();
@@ -2079,10 +2111,28 @@ TExprP Sema::constant_init(const Type& ty, const ast::Init* init, bool konst, Sp
         if (konst) fail("`const` variable must be initialized", span);
         return nullptr;
     }
+    if (ty.is(TypeKind::Array)) {  // `const unsigned char data[] = {72, 105};` (also from `#embed`)
+        const Type el = ty.elem();
+        if (init->kind == ast::Init::Assign && init->expr->kind == ast::EK::Str && el.is_char_like()) {
+            if (init->expr->s1.size() + 1 > ty.len)
+                fail("the string is too long for `" + type_name(ty) + "`", init->expr->span);
+            return mk_text(TKind::Lit, c_string(init->expr->s1), ty);
+        }
+        if (init->kind != ast::Init::Brace) fail("an array is initialized with a list `{…}`", span);
+        if (!el.is_arith())
+            fail("global arrays of `" + type_name(el) + "` with an initializer are not supported", span);
+        if (init->list.size() > ty.len) fail("too many initializers for `" + type_name(ty) + "`", span);
+        std::string text = "{";
+        for (size_t i = 0; i < init->list.size(); ++i) {
+            ConstNum v = const_convert(const_num(*init->list[i]), el);
+            text += (i ? ", " : "") + const_text(v, el, init->list[i]->span);
+        }
+        text += init->list.empty() ? "0}" : "}";
+        return mk_text(TKind::Lit, text, ty);
+    }
     if (init->kind == ast::Init::Assign) e = init->expr.get();
     else if (init->list.size() == 1) e = init->list[0].get();
     else fail("global variables need a single constant value", span);
-    if (ty.is(TypeKind::Array)) fail("global arrays cannot be initialized", span);
     if (ty.is_integer() || (ty.is_arith() && konst)) {
         // compile-time constant, e.g. `static const int value = N * Factorial<N - 1>::value;`,
         // `int size = fib(7);` or `constexpr double r = root(2.0);` (a function call cannot

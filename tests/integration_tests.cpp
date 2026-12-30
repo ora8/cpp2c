@@ -9251,6 +9251,464 @@ int main() {
 )cpp", "", false, "c++26");
 }
 
+TEST(reflection_basics) {
+    like_gpp("reflection_basics", R"cpp(#include <meta>
+#include <iostream>
+struct P { int x; double y; };
+enum class Color { red, green, blue };
+template <typename E>
+constexpr std::string_view name_of(E e) {
+    template for (constexpr auto m : std::define_static_array(std::meta::enumerators_of(^^E)))
+        if (e == [:m:]) return std::meta::identifier_of(m);
+    return "?";
+}
+int main() {
+    std::cout << std::meta::identifier_of(^^P) << "\n";
+    std::cout << name_of(Color::green) << "\n";
+    P p{1, 2.5};
+    template for (constexpr auto m : std::define_static_array(std::meta::nonstatic_data_members_of(^^P, std::meta::access_context::unchecked())))
+        std::cout << std::meta::identifier_of(m) << "=" << p.[:m:] << "\n";
+}
+)cpp", "", false, "c++26 -freflection");
+}
+
+TEST(reflection_enums_struct_printing_and_template_for) {
+    like_gpp("reflection_enums_struct_printing_and_template_for", R"cpp(#include <iostream>
+#include <meta>
+#include <string>
+#include <tuple>
+
+enum class Level { low, medium = 10, high };
+
+template <typename E>
+    requires std::is_enum_v<E>
+std::string to_string(E value) {
+    template for (constexpr auto e : std::define_static_array(std::meta::enumerators_of(^^E))) {
+        if (value == [:e:]) return std::string(std::meta::identifier_of(e));
+    }
+    return "<unnamed>";
+}
+
+template <typename E>
+bool from_string(std::string_view s, E& out) {
+    template for (constexpr auto e : std::define_static_array(std::meta::enumerators_of(^^E))) {
+        if (s == std::meta::identifier_of(e)) {
+            out = [:e:];
+            return true;
+        }
+    }
+    return false;
+}
+
+struct Point {
+    int x;
+    int y;
+};
+
+struct Employee {
+    std::string name;
+    int id;
+    double salary;
+    Point office;
+};
+
+template <typename T>
+void print(const T& obj, int depth = 0) {
+    constexpr auto ctx = std::meta::access_context::unchecked();
+    std::cout << std::meta::identifier_of(^^T) << " {";
+    bool first = true;
+    template for (constexpr auto m : std::define_static_array(std::meta::nonstatic_data_members_of(^^T, ctx))) {
+        if (!first) std::cout << ",";
+        first = false;
+        std::cout << " " << std::meta::identifier_of(m) << ": ";
+        if constexpr (std::meta::is_class_type(std::meta::type_of(m)) &&
+                      std::meta::type_of(m) != ^^std::string)
+            print(obj.[:m:], depth + 1);
+        else
+            std::cout << obj.[:m:];
+    }
+    std::cout << " }";
+    if (depth == 0) std::cout << "\n";
+}
+
+template <typename T>
+constexpr std::size_t member_count() {
+    return std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()).size();
+}
+
+consteval bool has_member(std::meta::info type, std::string_view name) {
+    template for (constexpr auto m : std::define_static_array(std::meta::nonstatic_data_members_of(^^Employee, std::meta::access_context::unchecked())))
+        if (std::meta::identifier_of(m) == name) return true;
+    return false;
+}
+
+struct Shape {
+    double w = 2, h = 3;
+    double area() const { return w * h; }
+};
+
+int main() {
+    std::cout << to_string(Level::medium) << " " << to_string(Level::high) << " " << to_string(Level(4)) << "\n";
+    Level l = Level::low;
+    std::cout << from_string("high", l) << " " << static_cast<int>(l) << " " << from_string("huge", l) << "\n";
+
+    Employee e{"Ann", 7, 5000.5, {3, 4}};
+    print(e);
+    print(Point{1, 2});
+    std::cout << member_count<Employee>() << member_count<Point>() << "\n";
+    static_assert(member_count<Point>() == 2);
+    static_assert(std::meta::is_enum_type(^^Level) && std::meta::is_scoped_enum_type(^^Level));
+
+    Shape s;
+    constexpr auto area = ^^Shape::area;
+    std::cout << s.[:area:]() << " " << std::meta::identifier_of(area) << "\n";
+    s.[:^^Shape::w:] = 5;
+    std::cout << s.area() << "\n";
+
+    typename [:std::meta::type_of(^^Employee::salary):] pay = 1.5;
+    std::cout << pay * 2 << "\n";
+
+    std::tuple<int, std::string, double> t{1, "two", 3.5};
+    template for (auto v : t) std::cout << v << " ";
+    std::cout << "\n";
+    Point p{8, 9};
+    template for (auto v : p) std::cout << v << ";";
+    std::cout << "\n";
+    int sum = 0;
+    template for (constexpr int k : {1, 2, 3, 4, 5}) {
+        if (k == 2) continue;
+        if (k == 5) break;
+        sum += k;
+    }
+    std::cout << sum << "\n";
+}
+)cpp", "", false, "c++26 -freflection");
+}
+
+TEST(reflection_consteval_helpers) {
+    like_gpp("reflection_consteval_helpers", R"cpp(#include <iostream>
+#include <meta>
+#include <string>
+
+struct Config {
+    int width = 640;
+    int height = 480;
+    bool fullscreen = false;
+    std::string title = "demo";
+};
+
+consteval bool has_member(std::meta::info type, std::string_view name) {
+    for (auto m : std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked()))
+        if (std::meta::identifier_of(m) == name) return true;
+    return false;
+}
+
+consteval std::meta::info member_named(std::meta::info type, std::string_view name) {
+    for (auto m : std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked()))
+        if (std::meta::identifier_of(m) == name) return m;
+    return ^^void;
+}
+
+consteval std::size_t count_ints(std::meta::info type) {
+    std::size_t n = 0;
+    for (auto m : std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked()))
+        if (std::meta::type_of(m) == ^^int) ++n;
+    return n;
+}
+
+template <typename T>
+void set_int(T& obj, std::string_view name, int value) {
+    template for (constexpr auto m : std::define_static_array(std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()))) {
+        if constexpr (std::meta::type_of(m) == ^^int) {
+            if (std::meta::identifier_of(m) == name) obj.[:m:] = value;
+        }
+    }
+}
+
+int main() {
+    static_assert(has_member(^^Config, "width"));
+    static_assert(!has_member(^^Config, "depth"));
+    Config c;
+    c.[:member_named(^^Config, "height"):] = 1080;
+    std::cout << c.height << " " << count_ints(^^Config) << "\n";
+    set_int(c, "width", 1920);
+    std::cout << c.width << "x" << c.height << " " << c.title << "\n";
+    constexpr auto t = member_named(^^Config, "title");
+    std::cout << std::meta::display_string_of(t) << " " << std::meta::is_public(t) << "\n";
+}
+)cpp", "", false, "c++26 -freflection");
+}
+
+TEST(reflection_namespaces_bases_and_splices) {
+    like_gpp("reflection_namespaces_bases_and_splices", R"cpp(#include <iostream>
+#include <meta>
+
+namespace shop {
+int stock = 12;
+int twice(int x) { return 2 * x; }
+struct Item {
+    static int created;
+    int price = 3;
+};
+int Item::created = 5;
+}  // namespace shop
+
+struct Named {
+    const char* name = "base";
+};
+struct Sized {
+    int size = 4;
+};
+struct Box : Named, Sized {
+    int depth = 9;
+};
+
+template <typename T>
+void dump_bases(const T& obj) {
+    template for (constexpr auto b : std::define_static_array(std::meta::bases_of(^^T, std::meta::access_context::unchecked()))) {
+        using B = typename [:std::meta::type_of(b):];
+        const B& part = obj;
+        std::cout << std::meta::identifier_of(std::meta::type_of(b)) << ":";
+        template for (constexpr auto m : std::define_static_array(std::meta::nonstatic_data_members_of(^^B, std::meta::access_context::unchecked())))
+            std::cout << " " << std::meta::identifier_of(m) << "=" << part.[:m:];
+        std::cout << "\n";
+    }
+}
+
+int main() {
+    std::cout << [:^^shop::stock:] << " " << [:^^shop::twice:](21) << " " << [:^^shop::Item::created:] << "\n";
+    [:^^shop::stock:] += 1;
+    std::cout << shop::stock << " " << std::meta::identifier_of(^^shop) << " " << std::meta::is_namespace(^^shop) << "\n";
+    std::cout << std::meta::identifier_of(std::meta::parent_of(^^shop::Item)) << " "
+              << std::meta::is_static_member(^^shop::Item::created) << std::meta::is_variable(^^shop::stock)
+              << std::meta::is_function(^^shop::twice) << "\n";
+    int local = 7;
+    constexpr auto rl = ^^local;
+    [:rl:] = 70;
+    std::cout << local << " " << std::meta::identifier_of(rl) << "\n";
+    Box b;
+    dump_bases(b);
+    constexpr auto nb = std::meta::bases_of(^^Box, std::meta::access_context::current()).size();
+    std::cout << nb << " "
+              << std::meta::is_same_type(std::meta::type_of(^^Box::depth), ^^int) << std::meta::is_same_type(^^int, ^^const int) << std::meta::display_string_of(^^const int) << "\n";
+}
+)cpp", "", false, "c++26 -freflection");
+}
+
+TEST(contracts) {
+    like_gpp("contracts", R"cpp(#include <iostream>
+#include <string>
+#include <vector>
+
+int isqrt(const int x) pre(x >= 0) post(r: r * r <= x && (r + 1) * (r + 1) > x) {
+    int r = 0;
+    while ((r + 1) * (r + 1) <= x) ++r;
+    return r;
+}
+
+struct Stack {
+    std::vector<int> items;
+    void push(int v) post(!items.empty()) { items.push_back(v); }
+    int pop() pre(!items.empty()) post(r: r >= 0) {
+        int v = items.back();
+        items.pop_back();
+        return v;
+    }
+    const int& top() const pre(!items.empty()) post(r: r == items.back()) { return items.back(); }
+    std::size_t size() const { return items.size(); }
+};
+
+struct Account {
+    int balance = 0;
+    void deposit(int amount) pre(amount > 0);
+    int withdraw(const int amount) pre(amount <= balance) post(r: r == amount);
+};
+void Account::deposit(int amount) { balance += amount; }
+int Account::withdraw(const int amount) {
+    balance -= amount;
+    return amount;
+}
+
+int twice(int v) pre(v < 1000);
+int twice(int v) { return 2 * v; }
+
+struct Range {
+    int lo, hi;
+    Range(int a, int b) pre(a <= b) : lo(a), hi(b) { std::cout << "Range " << lo << ".." << hi << "\n"; }
+    int width() const post(r: r >= 0) { return hi - lo; }
+};
+
+std::string greet(const std::string& name) pre(!name.empty()) post(r: r.size() > name.size()) {
+    return "Hello, " + name;
+}
+
+template <typename T>
+T clamp_to(T v, const T lo, const T hi) pre(lo <= hi) post(r: lo <= r && r <= hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+void count_down(int n) pre(n >= 0) {
+    while (n > 0) {
+        contract_assert(n > 0);
+        std::cout << n-- << " ";
+        if (n == 1) {
+            std::cout << "(early) ";
+            return;
+        }
+    }
+    std::cout << "\n";
+}
+
+constexpr int half(int v) {
+    contract_assert(v % 2 == 0);
+    return v / 2;
+}
+
+int main() {
+    std::cout << isqrt(17) << " " << isqrt(0) << " " << isqrt(100) << "\n";
+    Stack s;
+    s.push(3);
+    s.push(5);
+    std::cout << s.top() << " " << s.pop() << " " << s.size() << "\n";
+    Range r(2, 9);
+    std::cout << r.width() << "\n";
+    std::cout << greet("Ann") << "\n";
+    std::cout << clamp_to(15, 0, 10) << clamp_to(-3, 0, 10) << clamp_to(4.5, 0.0, 10.0) << "\n";
+    Account acc;
+    acc.deposit(50);
+    std::cout << acc.withdraw(20) << " " << acc.balance << " " << twice(21) << "\n";
+    count_down(4);
+    std::cout << "\n";
+    static_assert(half(8) == 4);
+    std::cout << half(10) << "\n";
+}
+)cpp", "", false, "c++26 -fcontracts");
+}
+
+TEST(contract_violation_reports_like_gpp) {
+    std::string src = R"(#include <iostream>
+struct Account {
+    int balance = 0;
+    void withdraw(int amount) pre(amount > 0) pre(amount <= balance) post(balance >= 0) { balance -= amount; }
+};
+int main() {
+    Account a{10};
+    a.withdraw(3);
+    std::cout << a.balance << "\n";
+    a.withdraw(20);
+    std::cout << "after\n";
+})";
+    auto run_with = [&](int semantic) {
+        cpp2c::CompileOptions opts;
+        opts.file_name = "account.cpp";
+        opts.contract_semantic = semantic;
+        fs::path d = work_dir("contract-violation");
+        write_file(d / "prog.c", cpp2c::compile(src, opts));
+        RunResult build = run(quote(cc()) + " -std=c11 -Wall -Wextra -Werror -o " + quote((d / "prog").string()) +
+                              " " + quote((d / "prog.c").string()) + " -lm 2>&1");
+        CHECK_EQ(build.out, std::string(""));
+        return run("(" + quote((d / "prog").string()) + ") 2>&1");
+    };
+    RunResult enforce = run_with(2);
+    CHECK(enforce.code != 0);  // abort
+    CHECK_EQ(enforce.out, std::string("7\n"
+                                      "contract violation in function void Account::withdraw(int) at account.cpp:4: "
+                                      "amount <= balance\n"
+                                      "[assertion_kind: pre, semantic: enforce, mode: predicate_false, terminating: yes]\n"
+                                      "terminate called without an active exception\n"));
+    RunResult observe = run_with(1);
+    CHECK_EQ(observe.code, 0);
+    CHECK_EQ(observe.out, std::string("7\n"
+                                      "contract violation in function void Account::withdraw(int) at account.cpp:4: "
+                                      "amount <= balance\n"
+                                      "[assertion_kind: pre, semantic: observe, mode: predicate_false, terminating: no]\n"
+                                      "contract violation in function void Account::withdraw(int) at account.cpp:4: "
+                                      "balance >= 0\n"
+                                      "[assertion_kind: post, semantic: observe, mode: predicate_false, terminating: no]\n"
+                                      "after\n"));
+    RunResult ignore = run_with(0);
+    CHECK_EQ(ignore.code, 0);
+    CHECK_EQ(ignore.out, std::string("7\nafter\n"));
+}
+
+TEST(embed) {  // C++26 `#embed`: the bytes of a file as a list of numbers
+    like_gpp_files("embed", {{"main.cpp", R"cpp(#include <iostream>
+#include <string>
+#include <vector>
+
+constexpr unsigned char hello[] = {
+#embed "hello.txt"
+};
+const unsigned char bytes[] = {
+#embed "bytes.bin" prefix(9, ) suffix(, 10)
+};
+const char text[] = {
+#embed "hello.txt" limit(2) suffix(, 0)
+};
+const int empty[] = {
+#embed "empty.bin" if_empty(42)
+};
+#if __has_embed("hello.txt") == 1 && __has_embed("empty.bin") == 2 && __has_embed("nothing.bin") == 0
+const bool has = true;
+#else
+const bool has = false;
+#endif
+#define FILE_NAME "hello.txt"
+int main() {
+    static_assert(sizeof(hello) == 4);
+    std::cout << sizeof(hello) << " " << hello[0] << hello[1] << hello[2] << " " << int(hello[3]) << "\n";
+    for (unsigned char b : bytes) std::cout << int(b) << " ";
+    std::cout << "\n" << text << " " << empty[0] << " " << has << "\n";
+    std::vector<int> v{
+#embed FILE_NAME
+    };
+    int sum = 0;
+    for (int x : v) sum += x;
+    std::cout << v.size() << " " << sum << "\n";
+    std::string s(reinterpret_cast<const char*>(hello), sizeof(hello));
+    std::cout << s;
+}
+)cpp"},
+                             {"hello.txt", "Hi!\n"},
+                             {"empty.bin", ""},
+                             {"bytes.bin", std::string("\x00\x01\xff\x7f\x80", 5)}});
+}
+
+TEST(global_arrays_of_numbers) {
+    like_gpp("global_arrays_of_numbers", R"cpp(#include <iostream>
+#include <string_view>
+
+const int primes[] = {2, 3, 5, 7, 11};
+int counters[4] = {1, 2};
+double weights[3] = {0.5, 1.5};
+const char greeting[] = "hello";
+char buffer[8] = "abc";
+namespace cfg {
+constexpr unsigned short ports[] = {80, 443, 8080};
+long big[2] = {-1, 1L << 40};
+}  // namespace cfg
+constexpr int sum_primes() {
+    int s = 0;
+    for (int p : primes) s += p;
+    return s;
+}
+
+int main() {
+    std::cout << sizeof(primes) / sizeof(primes[0]) << " " << primes[4] << "\n";
+    counters[3] = 9;
+    for (int c : counters) std::cout << c << " ";
+    std::cout << "\n" << weights[1] + weights[2] << " " << greeting << " " << sizeof(greeting) << "\n";
+    buffer[3] = 'd';
+    std::cout << buffer << " " << std::string_view(greeting).size() << "\n";
+    for (auto p : cfg::ports) std::cout << p << ",";
+    std::cout << " " << cfg::big[0] << " " << cfg::big[1] << "\n";
+    std::cout << sum_primes() << "\n";
+}
+)cpp");
+}
+
 TEST(views_filter) {
     like_gpp("views_filter",
              R"cpp(#include <generator>
